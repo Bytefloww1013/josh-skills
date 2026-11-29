@@ -45,7 +45,7 @@ python3 "<bmode directory>/scripts/assets.py" resolve workflows pre-review.md
 python3 "<bmode directory>/scripts/assets.py" --owner "<docs-review directory>" resolve references criteria.md
 ```
 
-The final example checks `.byte-stack/references/docs-review/criteria.md`, then `references/criteria.md` in docs-review. Its criteria are optional. Bmode's own keys are unprefixed. New workflows, references and scripts become reachable when a playbook or skill names them. Host, user and checkout rules apply to every asset.
+`list-playbooks` prints one line per playbook: its key, its `Use when` description and where the file is, `repo` or `bundled`. A playbook or workflow key may leave off `.md`; `resolve` adds it. The final example checks `.byte-stack/references/docs-review/criteria.md`, then `references/criteria.md` in docs-review. Its criteria are optional. Bmode's own keys are unprefixed. New workflows, references and scripts become reachable when a playbook or skill names them. Host, user and checkout rules apply to every asset.
 
 ## Capture a verified workflow
 

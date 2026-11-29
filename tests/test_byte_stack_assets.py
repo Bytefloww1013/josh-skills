@@ -80,6 +80,37 @@ class AssetTests(unittest.TestCase):
         (d / key).write_text("")
         self.assertIn("empty asset", self.assets("resolve", "playbooks", key, code=2))
 
+    def test_key_without_md_and_listed_source(self):
+        bundled = self.assets("resolve", "playbooks", "investigation.md")
+        self.assertEqual(self.assets("resolve", "playbooks", "investigation"), bundled)
+        d = self.local / "playbooks"
+        d.mkdir(parents=True)
+        override = d / "investigation.md"
+        override.write_text("Follow the local instructions.")
+        (d / "custom.md").write_text("Use when: verify custom selection\n")
+        self.assertEqual(self.assets("resolve", "playbooks", "investigation").strip(), f"repo\t{override}")
+        self.assertIn(f"repo\t{d / 'custom.md'}", self.assets("resolve", "playbooks", "custom"))
+        workflow = self.local / "workflows/checks/preflight.md"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("Run the checks.")
+        self.assertEqual(self.assets("resolve", "workflows", "checks/preflight").strip(), f"repo\t{workflow}")
+        # Hostile neighbours of a key without `.md` are still refused, and no other kind gains the suffix.
+        for key in ["", "..", "../outside", "x/..", "x/", "/outside", "a\\b", "c:x"]:
+            with self.subTest(key=key):
+                self.assertIn("invalid asset key", self.assets("resolve", "playbooks", key, code=2))
+        for key in ["bug-fix.txt", "bug-fix.", "notes.md.bak"]:
+            with self.subTest(key=key):
+                self.assertIn("expected a Markdown key", self.assets("resolve", "playbooks", key, code=2))
+        self.assertIn("unknown references key: explorer-prompt",
+                      self.assets("--owner", SKILLS / "how", "resolve", "references", "explorer-prompt", code=1))
+        # The listing ends each line with the file's source; an override without a trigger keeps the bundled one.
+        listed = self.assets("list-playbooks").splitlines()
+        self.assertIn("custom.md\tverify custom selection\trepo", listed)
+        self.assertTrue(any(line.startswith("investigation.md\tAnswer a read-only") and line.endswith("\trepo")
+                            for line in listed))
+        self.assertTrue(any(line.startswith("bug-fix.md\t") and line.endswith("\tbundled") for line in listed))
+        self.assertIn("checks/preflight.md\t\trepo", self.assets("list", "workflows").splitlines())
+
     def test_frontmatter_triggers_and_malformed_frontmatter(self):
         d = self.local / "playbooks"
         d.mkdir(parents=True)

@@ -121,8 +121,19 @@ def inspect_file(path, kind):
     return fm_trigger or body_trigger
 
 
+def lookup_key(kind, key):
+    """Return the key to resolve: a playbook or workflow named without its `.md` gets it added."""
+    if kind not in ("playbooks", "workflows") or key.endswith(".md"):
+        return key
+    # Check the key as given first, so the added suffix can't turn an unsafe part ("", "..") into a safe one.
+    validate_key("references", key)
+    if "." in key.rsplit("/", 1)[-1]:
+        return key
+    return f"{key}.md"
+
+
 def resolve(cwd, kind, key, owner=SKILL):
-    parts = validate_key(kind, key)
+    parts = validate_key(kind, lookup_key(kind, key))
     for source, base in roots(cwd, kind, owner):
         path = checked(base, parts)
         try:
@@ -135,7 +146,7 @@ def resolve(cwd, kind, key, owner=SKILL):
 
 def catalog(cwd, kind, owner):
     entries = {}
-    for _, base in reversed(list(roots(cwd, kind, owner))):
+    for source, base in reversed(list(roots(cwd, kind, owner))):
         if not base.exists():
             continue
         if not base.is_dir():
@@ -147,10 +158,11 @@ def catalog(cwd, kind, owner):
             checked(base, key.parts)
             if path.is_dir() or (kind in ("playbooks", "workflows") and path.suffix != ".md"):
                 continue
-            trigger = inspect_file(path, kind) or entries.get(str(key), "")
+            # A repo file without a trigger keeps the bundled file's, but is listed as the repo's.
+            trigger = inspect_file(path, kind) or entries.get(str(key), ("", ""))[1]
             if kind == "playbooks" and not trigger:
                 raise ValueError(f"missing 'Use when: ' description: {path}")
-            entries[str(key)] = trigger
+            entries[str(key)] = (source, trigger)
     return entries
 
 
@@ -179,8 +191,8 @@ def main():
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
         else:
-            for key, trigger in sorted(catalog(args.cwd, kind, owner).items()):
-                print(f"{key}\t{trigger}".rstrip())
+            for key, (source, trigger) in sorted(catalog(args.cwd, kind, owner).items()):
+                print(f"{key}\t{trigger}\t{source}")
     except (OSError, ValueError) as error:
         parser.exit(2, f"{error}\n")
 
