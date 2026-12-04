@@ -19,7 +19,7 @@ jobs:
     with:
       default-model: opencode-go/muse-spark-1.3-contributor
       fallback-model: opencode-go/deepseek-v4-pro
-      complex-model: opencode-go/glm-5.3
+      complex-model: opencode-go/hy4
       timeout-minutes: 10
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
