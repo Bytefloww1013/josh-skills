@@ -16,5 +16,10 @@ jobs:
       id-token: write
       actions: read
     uses: ./.github/workflows/opencode-review.yml
+    with:
+      default-model: opencode-go/muse-spark-1.3-contributor
+      fallback-model: opencode-go/deepseek-v4-pro
+      complex-model: opencode-go/glm-5.3
+      timeout-minutes: 10
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
