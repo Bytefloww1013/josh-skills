@@ -60,6 +60,18 @@ def matches(source, file):
     return file == source or file.startswith(source.rstrip("/") + "/")
 
 
+def normalized(path: str) -> str:
+    """Resolve `.` and `..` in a repo-relative path without touching the disk."""
+    parts: list[str] = []
+    for part in Path(path).as_posix().split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part not in ("", "."):
+            parts.append(part)
+    return "/".join(parts)
+
+
 def named_files(doc, text, files):
     """The repo files a doc's text names in backticks or link targets, relative to the repo root or the doc's folder."""
     found = set()
@@ -70,15 +82,7 @@ def named_files(doc, text, files):
         if not raw or "://" in raw:
             continue
         for candidate in (raw.lstrip("/"), str((folder / raw).as_posix())):
-            norm = str(Path(candidate).as_posix())
-            parts = []
-            for part in norm.split("/"):
-                if part == "..":
-                    if parts:
-                        parts.pop()
-                elif part not in ("", "."):
-                    parts.append(part)
-            norm = "/".join(parts)
+            norm = normalized(candidate)
             if norm in files:
                 found.add(norm)
             elif norm and any(f.startswith(norm + "/") for f in files):
