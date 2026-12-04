@@ -88,6 +88,6 @@ The pre-push review skill is `review-loop`. Delegation inherits the host default
 
 Claude Code derives the version from Git. Antigravity and Codex use explicit manifest versions. Keep the three skill sets in one source directory. Codex declares its own hook list to prevent discovery of the Claude Code hooks. See [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins) and the [asset discovery decision](../../docs/adr/byte-stack-assets.md).
 
-Run `python3 tests/test_byte_stack_distribution.py`, `python3 tests/test_byte_stack_assets.py`, `python3 tests/test_byte_stack_capture.py`, `python3 -I tests/test_byte_stack_extract.py`, `python3 plugins/byte-stack/hooks/check-handoff-guard.py`, and `python3 tests/test_antigravity_plugin_install.py` from the source checkout.
+Run `python3 tests/test_byte_stack_distribution.py`, `python3 tests/test_byte_stack_assets.py`, `python3 tests/test_byte_stack_capture.py`, `python3 -I tests/test_byte_stack_extract.py`, `python3 tests/test_byte_stack_pr_review_status.py`, `python3 plugins/byte-stack/hooks/check-handoff-guard.py`, and `python3 tests/test_antigravity_plugin_install.py` from the source checkout.
 
 For an opt-in end-to-end check, run `python3 tests/check_byte_stack_claude_live.py` with a signed-in Claude Code CLI. It uses four model turns, installs into a temporary profile, and verifies tool results for both playbook origins and two init runs.

@@ -1,0 +1,218 @@
+"""Run from any directory with python3 tests/test_byte_stack_pr_review_status.py.
+
+Covers bmode's scripts/pr_review_status.py: what blocks a merge (running or failed checks, requested changes, unresolved
+threads, a draft or closed PR), what it prints to read (reviews on the head, comments since the head commit), and its exit
+codes. A fake `gh` on PATH answers with the PR given in FAKE_PR and records its arguments.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "plugins/byte-stack/skills/bmode/scripts/pr_review_status.py"
+HEAD = "a" * 40
+OLD = "b" * 40
+
+FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_CALLS"
+case "$1 $2" in
+  "repo view") echo "owner/current" ;;
+  "api graphql") [ -n "$FAKE_FAIL" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$FAKE_PR" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"""
+
+
+def pull_request(**changes):
+    pr = {
+        "number": 7, "url": "https://github.com/owner/repo/pull/7", "state": "OPEN", "isDraft": False,
+        "headRefOid": HEAD, "reviewDecision": None,
+        "commits": {"nodes": [{"commit": {"committedDate": "2026-12-04T10:00:00Z", "statusCheckRollup": {"contexts": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SKIPPED"},
+                {"__typename": "StatusContext", "context": "legacy", "state": "SUCCESS"},
+            ]}}}}]},
+        "reviews": {"pageInfo": {"hasPreviousPage": False}, "nodes": [
+            {"author": {"login": "opencode-agent"}, "state": "COMMENTED", "url": "https://x/r1",
+             "submittedAt": "2026-12-04T10:05:00Z", "commit": {"oid": HEAD},
+             "body": "<!-- pr-review-skill -->\n<!-- pr-review-skill-run: x -->\nNo new actionable findings."},
+            {"author": {"login": "opencode-agent"}, "state": "COMMENTED", "url": "https://x/r0",
+             "submittedAt": "2026-12-03T10:05:00Z", "commit": {"oid": OLD}, "body": "Old head finding."},
+        ]},
+        "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [
+            {"id": "T_done", "isResolved": True, "isOutdated": False, "path": "a.py", "line": 3, "originalLine": 3,
+             "comments": {"nodes": [{"author": {"login": "bot"}, "body": "fixed already", "url": "https://x/c0"}]}},
+        ]},
+        "comments": {"nodes": [
+            {"author": {"login": "bot"}, "body": "before the head", "url": "https://x/i0", "createdAt": "2026-12-04T09:00:00Z"},
+            {"author": {"login": "bot"}, "body": "after the head", "url": "https://x/i1", "createdAt": "2026-12-04T11:00:00Z"},
+        ]},
+    }
+    for key, value in changes.items():
+        pr[key] = value
+    return pr
+
+
+def contexts(pr):
+    return pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
+
+
+def thread(thread_id, outdated=False, line=12):
+    return {"id": thread_id, "isResolved": False, "isOutdated": outdated, "path": "src/x.py", "line": line,
+            "originalLine": 12, "comments": {"nodes": [
+                {"author": {"login": "opencode-agent"}, "body": "<!-- m -->\nNull deref when x is empty.\nMore.",
+                 "url": "https://x/c1"}]}}
+
+
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (bin_dir / "gh").chmod(0o755)
+        self.calls = self.tmp / "calls"
+        self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_PR": str(self.tmp / "pr.json"), "FAKE_CALLS": str(self.calls)}
+        self.env.pop("FAKE_FAIL", None)
+
+    def run_status(self, pr, *args, code=None):
+        reply = {"data": {"repository": {"pullRequest": pr}}}
+        (self.tmp / "pr.json").write_text(json.dumps(reply), encoding="utf-8")
+        argv = args or ("https://github.com/owner/repo/pull/7",)
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), *argv], env=self.env, capture_output=True,
+                                text=True)
+        if code is not None:
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def report(self, pr):
+        return json.loads(self.run_status(pr, "https://github.com/owner/repo/pull/7", "--json").stdout)
+
+
+class ClearTests(StatusTest):
+    def test_clean_pr_is_clear_and_prints_the_head_review_without_markers(self):
+        out = self.run_status(pull_request(), code=0).stdout
+        self.assertIn("CLEAR", out)
+        self.assertIn("No new actionable findings.", out)
+        self.assertNotIn("pr-review-skill", out)
+
+    def test_reviews_on_older_heads_are_left_out(self):
+        report = self.report(pull_request())
+        self.assertEqual([r["url"] for r in report["reviews_on_head"]], ["https://x/r1"])
+
+    def test_only_comments_since_the_head_commit_are_listed(self):
+        report = self.report(pull_request())
+        self.assertEqual([c["body"] for c in report["comments_since_head"]], ["after the head"])
+
+    def test_resolved_threads_do_not_block(self):
+        self.assertEqual(self.report(pull_request())["threads"], [])
+
+    def test_no_checks_at_all_is_clear(self):
+        pr = pull_request()
+        pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+        self.run_status(pr, code=0)
+
+
+class BlockerTests(StatusTest):
+    def assert_blocked(self, pr, text):
+        result = self.run_status(pr, code=1)
+        self.assertIn("BLOCKED", result.stdout)
+        self.assertIn(text, result.stdout)
+        return result.stdout
+
+    def test_unresolved_thread_blocks_and_names_its_id_and_place(self):
+        pr = pull_request()
+        pr["reviewThreads"]["nodes"].append(thread("T_open"))
+        out = self.assert_blocked(pr, "1 unresolved review thread(s)")
+        self.assertIn("src/x.py:12 by opencode-agent: Null deref when x is empty.", out)
+        self.assertIn("thread T_open", out)
+
+    def test_outdated_unresolved_thread_still_blocks(self):
+        pr = pull_request()
+        pr["reviewThreads"]["nodes"].append(thread("T_old", outdated=True, line=None))
+        out = self.assert_blocked(pr, "1 unresolved review thread(s)")
+        self.assertIn("src/x.py:12 (outdated)", out)
+
+    def test_running_check_blocks(self):
+        for node in ({"__typename": "CheckRun", "name": "OpenCode PR review", "status": "IN_PROGRESS", "conclusion": None},
+                     {"__typename": "CheckRun", "name": "OpenCode PR review", "status": "QUEUED", "conclusion": None},
+                     {"__typename": "StatusContext", "context": "OpenCode PR review", "state": "PENDING"}):
+            with self.subTest(node=node):
+                pr = pull_request()
+                contexts(pr)["nodes"].append(node)
+                self.assert_blocked(pr, "checks still running: OpenCode PR review")
+
+    def test_failed_check_blocks(self):
+        for conclusion in ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"):
+            with self.subTest(conclusion=conclusion):
+                pr = pull_request()
+                contexts(pr)["nodes"].append(
+                    {"__typename": "CheckRun", "name": "review", "status": "COMPLETED", "conclusion": conclusion})
+                self.assert_blocked(pr, f"checks failed: review ({conclusion.lower()})")
+
+    def test_failed_status_context_blocks(self):
+        pr = pull_request()
+        contexts(pr)["nodes"].append({"__typename": "StatusContext", "context": "deploy", "state": "ERROR"})
+        self.assert_blocked(pr, "checks failed: deploy (error)")
+
+    def test_requested_changes_block(self):
+        self.assert_blocked(pull_request(reviewDecision="CHANGES_REQUESTED"), "a reviewer requested changes")
+
+    def test_draft_and_closed_prs_block(self):
+        self.assert_blocked(pull_request(isDraft=True), "the PR is a draft")
+        self.assert_blocked(pull_request(state="MERGED"), "the PR is merged")
+
+    def test_every_blocker_is_listed(self):
+        pr = pull_request(reviewDecision="CHANGES_REQUESTED")
+        pr["reviewThreads"]["nodes"] += [thread("T1"), thread("T2")]
+        report = self.report(pr)
+        self.assertFalse(report["clear"])
+        self.assertEqual(report["blockers"], ["a reviewer requested changes", "2 unresolved review thread(s)"])
+
+
+class ErrorTests(StatusTest):
+    def test_more_threads_than_one_query_returns_is_an_error(self):
+        pr = pull_request()
+        pr["reviewThreads"]["pageInfo"]["hasNextPage"] = True
+        self.assertIn("more checks, reviews or threads", self.run_status(pr, code=2).stderr)
+
+    def test_bad_argument_is_an_error_and_calls_nothing(self):
+        for arg in ("abc", "0", "https://github.com/owner/repo/issues/7", "7; rm -rf /"):
+            with self.subTest(arg=arg):
+                self.assertIn("expected a PR number", self.run_status(pull_request(), arg, code=2).stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_bad_repo_is_an_error(self):
+        self.assertIn("expected --repo OWNER/NAME", self.run_status(pull_request(), "7", "--repo", "x", code=2).stderr)
+
+    def test_gh_failure_is_an_error(self):
+        self.env["FAKE_FAIL"] = "1"
+        self.assertIn("HTTP 502", self.run_status(pull_request(), code=2).stderr)
+
+    def test_missing_pr_is_an_error(self):
+        self.assertIn("no pull request owner/repo#7", self.run_status(None, code=2).stderr)
+
+
+class TargetTests(StatusTest):
+    def test_number_uses_the_current_checkout_repo(self):
+        self.run_status(pull_request(), "7", code=0)
+        calls = self.calls.read_text(encoding="utf-8")
+        self.assertIn("repo view", calls)
+        self.assertIn("owner=owner name=current number=7", calls.replace("-F ", ""))
+
+    def test_number_with_repo_skips_the_lookup(self):
+        self.run_status(pull_request(), "7", "--repo", "acme/tool", code=0)
+        calls = self.calls.read_text(encoding="utf-8")
+        self.assertNotIn("repo view", calls)
+        self.assertIn("owner=acme name=tool number=7", calls.replace("-F ", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
