@@ -17,15 +17,14 @@ name: OpenCode review
 on:
   workflow_call:
     inputs:
-      # Provisional picks until the candidate rating on past PRs settles them.
       default-model:
         description: Default tier model, provider/model
         type: string
-        default: opencode-go/deepseek-v4.1-flash
+        default: opencode-go/hy4-flash
       fallback-model:
         description: Fallback tier model, provider/model; a different provider from default-model
         type: string
-        default: opencode-go/hy4-flash
+        default: opencode-go/deepseek-v4.1-flash
       complex-model:
         description: Complex tier model, provider/model
         type: string
@@ -39,9 +38,9 @@ on:
         type: number
         default: 20
       timeout-minutes:
-        description: Minutes each tier's OpenCode run may take
+        description: Minutes each tier's OpenCode run may take; Hy4 took up to 41 minutes on a large PR
         type: number
-        default: 30
+        default: 45
     secrets:
       OPENCODE_API_KEY:
         required: true

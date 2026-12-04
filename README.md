@@ -82,7 +82,7 @@ jobs:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
 ```
 
-Inputs, all optional: `default-model`, `fallback-model` and `complex-model` (`provider/model`), `large-diff-lines` (default 500), `large-diff-files` (default 20) and `timeout-minutes` (default 30). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+Inputs, all optional: `default-model` (default `opencode-go/hy4-flash`), `fallback-model` (`opencode-go/deepseek-v4.1-flash`), `complex-model` (`opencode-go/hy4`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
 
 ### BPHS
 
