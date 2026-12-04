@@ -1,0 +1,11 @@
+interface:
+  display_name: Byte Docs Review
+  short_description: Check docs against the code they describe.
+  default_prompts:
+    - "$byte-docs-review pr --no-post"
+    - "$byte-docs-review full docs"
+
+policy:
+  allow_implicit_invocation: true
+
+dependencies: []

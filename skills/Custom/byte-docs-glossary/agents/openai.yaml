@@ -1,0 +1,11 @@
+interface:
+  display_name: Byte Docs Glossary
+  short_description: Build, grow or audit GLOSSARY.md from repo quotes.
+  default_prompts:
+    - "$byte-docs-glossary add <term>"
+    - "$byte-docs-glossary audit"
+
+policy:
+  allow_implicit_invocation: true
+
+dependencies: []
