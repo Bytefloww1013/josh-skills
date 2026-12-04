@@ -1,0 +1,11 @@
+interface:
+  display_name: Byte Docs Add
+  short_description: Add a how-to, directive, reference or skill doc.
+  default_prompts:
+    - "$byte-docs-add how-to <topic>"
+    - "$byte-docs-add skill <name>"
+
+policy:
+  allow_implicit_invocation: true
+
+dependencies: []

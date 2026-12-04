@@ -32,6 +32,22 @@ To verify Antigravity installation and hook behavior in an isolated `HOME` (requ
 python3 tests/test_antigravity_plugin_install.py
 ```
 
+### Docs skills
+
+`skills/Custom/` holds three standalone docs skills that work in any repo and under Claude Code, Codex and Antigravity. Each one quotes the repo word for word, drops what a script can't find, and has an independent subagent try to refute what is left. Their scripts need only Python 3.
+
+- **byte-docs-review**: checks docs against the code they describe, for a PR (`pr`) or the whole repo (`full`), and posts what survives.
+- **byte-docs-glossary**: builds, grows or audits a repo's `GLOSSARY.md`, writing nothing until the user approves.
+- **byte-docs-add**: adds a how-to, directive, reference or skill doc in the repo's own folders and shape, after checking the repo doesn't already cover it.
+
+Install them into a repo for all three agents (`.claude/skills/` for Claude Code, `.agents/skills/` for Codex and Antigravity):
+
+```
+npx skills add Bytefloww1013/josh-skills -s byte-docs-glossary -s byte-docs-review -s byte-docs-add -a claude-code -a codex -a antigravity --copy -y
+```
+
+Test them with `python3 tests/test_byte_docs_skills.py`.
+
 ### BPHS
 
 `bphs/` holds BrightPath Human Services work skills, one folder per skill.
