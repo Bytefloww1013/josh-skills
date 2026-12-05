@@ -17,4 +17,4 @@ jobs:
       actions: read
     uses: ./.github/workflows/opencode-review.yml
     with:
-      opencode-client-id: sk_95caefc9-f32b-4bac-982c-c9c77c3f8a70
+      opencode-client-id: sk_d3f672de-cf6c-4f72-bf23-45929ff0ee6c
