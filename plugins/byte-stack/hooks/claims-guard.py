@@ -70,21 +70,21 @@ def cut_heredocs(cmd):
     return HEREDOC_SUB.sub(swap, cmd), bodies
 
 
-def expand(value, bodies, files=True):
+def expand(value, bodies, literal=True):
     """The literal text of a flag value, ("file", path) for `$(cat <path>)`, or None when the shell computes it.
 
     The value is checked for expansions before a literal heredoc body is put in, so a `$` in that body stays text.
-    With `files` False (an outer shell expanded the command, so the inner one parses the file's text again),
-    `$(cat <path>)` is computed too.
+    With `literal` False (an outer shell may expand the command first, so its quotes prove nothing), `$(cat <path>)`
+    and a heredoc body holding a `$` or backquote are computed too.
     """
-    m = FILE_SUB.fullmatch(value) if files else None
+    m = FILE_SUB.fullmatch(value) if literal else None
     if m:
         return ("file", m.group(1).translate(UNMARK))
     if OPAQUE.search(value):
         return None
     for key, text in bodies.items():
         if key in value:
-            if text is None:
+            if text is None or (not literal and OPAQUE.search(text)):
                 return None
             value = value.replace(key, text)
     return value.translate(UNMARK)
@@ -196,7 +196,7 @@ def check_inline(checker, label, text, title, cwd):
     return refuse(label, [f"the inline title or body holds checkable facts: {shown}"])
 
 
-def check_post(checker, label, flags, stage, bodies, cwd, files=True):
+def check_post(checker, label, flags, stage, bodies, cwd, literal=True):
     """The deny reason for one recognized gh post, else None."""
     title = flags.get("title", "")
     title = expand(title, bodies) if title else ""
@@ -205,14 +205,14 @@ def check_post(checker, label, flags, stage, bodies, cwd, files=True):
         path = flags["body_file"]
         if path == "-":
             stdin = "\n".join(stage["stdin"])
-            if not stage["stdin"] or (not stage["literal"] and OPAQUE.search(stdin)):
+            if not stage["stdin"] or ((not stage["literal"] or not literal) and OPAQUE.search(stdin)):
                 return refuse(label, ["the body comes from standard input the hook can't read"])
             return check_inline(checker, label, stdin.translate(UNMARK), title, cwd)
         if OPAQUE.search(path):
             return refuse(label, ["the body file path is computed by the shell"])
         return check_file(checker, label, path.translate(UNMARK), title, cwd)
     if "body" in flags:
-        body = expand(flags["body"], bodies, files)
+        body = expand(flags["body"], bodies, literal)
         if body is None:
             return refuse(label, ["the body is computed by the shell, so the hook can't read it"])
         if isinstance(body, tuple):
@@ -261,9 +261,10 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None, mark=MARK):
                 flag = next((k for k, a in enumerate(words) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
                 if flag is not None and flag + 1 < len(words):
                     # The inner command is shell source again: a marked `$` in it is one the inner shell expands.
-                    # An unmarked one the outer shell expands first, so inner single quotes around it prove nothing.
+                    # An unmarked one, or a heredoc cut out of it, the outer shell may expand first, so inner quotes
+                    # around it prove nothing.
                     raw = words[flag + 1]
-                    inner = None if mark is None or OPAQUE.search(raw) else MARK
+                    inner = None if mark is None or OPAQUE.search(raw) or any(key in raw for key in bodies) else MARK
                     reason = classify(checker, drift, raw.translate(UNMARK), cwd, depth + 1, bodies, inner)
                     if reason:
                         return reason
@@ -275,7 +276,7 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None, mark=MARK):
                 continue
             label, flags = post
             try:
-                reason = check_post(checker, label, flags, stage, bodies, cwd, files=mark is not None)
+                reason = check_post(checker, label, flags, stage, bodies, cwd, literal=mark is not None)
             except Exception:
                 reason = refuse(label, [INTERNAL_ERROR])  # a recognized post the gate couldn't check is not let through
             if reason:

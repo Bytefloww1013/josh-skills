@@ -497,7 +497,10 @@ class LiteralBodyTests(Fixture):
         for command, says in (("""bash -c "gh pr comment 3 --body '$X'" """, "computed"),
                               ("""bash -c "gh pr comment 3 --body '$(cat draft.md)'" """, "computed"),
                               ("""sh -c "gh issue comment 12 --body '`cat draft.md`'" """, "computed"),
-                              ("""bash -c "gh pr comment 3 --body 'in 2.1.0'" """, "2.1.0")):
+                              ("""bash -c "gh pr comment 3 --body 'in 2.1.0'" """, "2.1.0"),
+                              ("bash -c \"gh pr comment 3 --body \\\"$(cat <<'EOF'\n$(cat draft.md)\nEOF\n)\\\"\"", "computed"),
+                              ("bash -c \"gh pr comment 3 --body \\\"\\$(cat <<'EOF'\n$X\nEOF\n)\\\"\"", "computed"),
+                              ("bash -c \"gh issue comment 12 -F - <<'EOF'\n$X\nEOF\"", "standard input")):
             with self.subTest(command=command):
                 self.assertIn(says, self.hook(command.strip()) or "")
         self.assertIsNone(self.hook(r"""bash -c 'gh pr comment 3 --body '\''Mention $PATH here'\'''"""))
