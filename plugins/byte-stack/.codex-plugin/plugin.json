@@ -5,7 +5,7 @@
     "name": "Bytefloww1013"
   },
   "repository": "https://github.com/Bytefloww1013/josh-skills",
-  "version": "2.4.4",
+  "version": "2.4.5",
   "skills": "./skills/",
   "hooks": [],
   "onboardingSkill": "./skills/init/SKILL.md"

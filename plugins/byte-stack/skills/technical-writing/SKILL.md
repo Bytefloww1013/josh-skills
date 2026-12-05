@@ -1,6 +1,6 @@
 ---
 name: technical-writing
-description: "Layered technical-writing standard: Diátaxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use when writing or reviewing docs, plans, RFCs, READMEs, ADRs, skill docs, issue and PR bodies, or commit messages, or when asked for technical writing. Not for product UI strings."
+description: "Layered technical-writing standard: Diátaxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use when writing or reviewing any Markdown file (docs, plans, RFCs, READMEs, ADRs, skill docs), issue and PR bodies, or commit messages, or when asked for technical writing, then run unslop on the result. Not for product UI strings, which go through unslop alone."
 disable-model-invocation: false
 ---
 
@@ -90,9 +90,9 @@ Don't mix modes: no reference tables inside a tutorial, no tutorial hand-holding
 
 ## Voice and repo specifics
 
-- Apply the `byte-stack:unslop` skill to every doc this skill touches. That skill owns the slop-pattern catalog: AI vocabulary, filler, hedging, formatting tells.
+- When this skill is done with a file, run the `byte-stack:unslop` skill on it as a separate pass. That skill owns the slop-pattern catalog: AI vocabulary, filler, hedging, formatting tells.
 - PR descriptions and commit messages are writing too. Every layer except Diátaxis applies to them. A PR body is a briefing that a reviewer can read in under a minute. Do not paste swarm logs, SHA lists, or metric tables. Link them.
-- Product UI strings are not documentation. Use your product's copy guidelines for those.
+- Product UI strings are not documentation. Use your product's copy guidelines for those, then run the `byte-stack:unslop` skill on them.
 - Indent code snippets with tabs. Write real paths. Make every count or tree claim true at the commit that lands it, and include the command that regenerates it.
 
 ## Worked example
