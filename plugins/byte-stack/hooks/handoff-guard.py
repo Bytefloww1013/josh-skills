@@ -24,14 +24,18 @@ Coordinator budget (josh-skills #49): a main thread with 2 or more Task, Agent o
 handoff point is min(handoff, COORDINATOR_AT) (default 200000; 0 turns the budget off), with one CONTEXT BUDGET notice at 60% and
 one at 85%. At 100% the pending block above runs, and the guard writes <session_id>.wrap-up: from then on PreToolUse denies Task,
 Agent and MCP delegate tools for the rest of the session, after a compaction too, so the next issue starts in a fresh session
-(josh-skills #25). Delete the marker to clear it. The role, the notices sent and the output ledger live in <session_id>.budget.
+(josh-skills #25). Delete the marker to clear it. A session that becomes a coordinator after an ordinary handoff, past its budget,
+gets the marker and a CONTEXT BUDGET 100% notice once, its saved handoff kept. The role, the notices sent and the output ledger
+live in <session_id>.budget; each change to it runs under an flock on <session_id>.budget.lock (parallel hooks lost updates).
   PostToolUse                    a Bash result over HANDOFF_OUTPUT_AT bytes (default 4096; 0 turns the cap off) is cut to its first
                                  3/4 and last 1/4 with a truncated marker (updatedToolOutput). The bytes kept of each Bash and Read
                                  result add up in the ledger the budget notices print.
   PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A report under a
-                                 runs/ or reports/ folder with a ## Summary block: a whole-file Read is narrowed to the block, and a
-                                 whole-file cat or a sed range over REPORT_SED_LINES lines (or with no numeric bound) is denied with
-                                 the check-report.py --summary command.
+                                 runs/ or reports/ folder with a valid ## Summary block (summary_block, as check-report.py): a
+                                 whole-file Read is narrowed to the block, and a Bash cat or sed that prints more than
+                                 REPORT_SED_LINES lines of it (or has no numeric bound) is denied with the check-report.py --summary
+                                 command. A leading `cd DIR &&` moves where paths resolve; stdout sent to a file, or piped into wc,
+                                 rg -c, grep -c, or head or tail of REPORT_SED_LINES lines or fewer, doesn't count as printed.
 There is no update step and no Stop handler: a finished `-p` task never needed the compaction, and an interactive session's next
 prompt carries the notice.
 Context size is the last main-thread response's, counting only its last model iteration (an advisor call adds more; see
@@ -48,7 +52,7 @@ so every project that enables the plugin has the guard. A project may also commi
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (bphs-connect does: cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
 """
-import json, math, os, re, shlex, subprocess, sys, time
+import contextlib, json, math, os, re, shlex, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -82,7 +86,9 @@ TIERS = (60, 85)        # CONTEXT BUDGET notices, in percent of the budget; 100%
 DELEGATES = 2           # main-thread delegate calls that make a session a coordinator
 OUTPUT_AT = 4096        # Bash result cap in bytes: first 3/4 and last 1/4 (in that session Bash was 82% of 540 KB tool output)
 READ_LINES = 200        # Read cap in lines
-REPORT_SED_LINES = 60   # the longest sed range of a report with a ## Summary block
+REPORT_SED_LINES = 60   # the most lines of a report with a ## Summary block a Bash read may print (sed range, head, tail)
+SUMMARY_MAX = 12        # lines in a ## Summary block, from its first non-blank line to its last (as check-report.py)
+NO_SUMMARY = "no ## Summary block"
 NOT_TEXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb"}
 CHECK_REPORT = Path(__file__).resolve().parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
 
@@ -386,6 +392,21 @@ def save_budget(sid, side):
     os.replace(tmp, STATE_DIR / f"{sid}.budget")
 
 
+@contextlib.contextmanager
+def budget_lock(sid):
+    """Hold the session's sidecar for one load, change and save. Two hooks that load the same sidecar would each save it without
+    the other's change: 40 parallel Bash results kept 151552 of the 163840 bytes in the ledger. An flock on a file beside the
+    sidecar; no lock where fcntl is missing (Windows). Never take it twice in one run: the second flock would wait on the first."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    with open(STATE_DIR / f"{sid}.budget.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def count_delegates(transcript, side):
     """Count main-thread delegate tool_use blocks, reading on from where the last scan stopped (side["scanned"], a byte offset of
     a whole line). Sticky: once DELEGATES is reached the session stays a coordinator. Returns True for a coordinator."""
@@ -443,7 +464,6 @@ def cap_output(data, sid):
     tool, resp = data.get("tool_name"), data.get("tool_response")
     if tool not in ("Bash", "Read") or not isinstance(resp, dict):
         return
-    side = load_budget(sid)
     cap = env_switch("HANDOFF_OUTPUT_AT", OUTPUT_AT)
     if tool == "Read":
         kept, gone = len(str((resp.get("file") or {}).get("content", "")).encode()), 0
@@ -464,13 +484,19 @@ def cap_output(data, sid):
                 say("PostToolUse", None, updatedToolOutput={**resp, "stdout": new_out, "stderr": new_err})
                 out, err = new_out, new_err
         kept = len(out.encode()) + len(err.encode())
-    side.update(kept=side.get("kept", 0) + kept, cut=side.get("cut", 0) + gone)
-    save_budget(sid, side)
+    with budget_lock(sid):
+        side = load_budget(sid)
+        side.update(kept=side.get("kept", 0) + kept, cut=side.get("cut", 0) + gone)
+        save_budget(sid, side)
 
 
+# A copy of check-report.py's summary_block (this file runs alone where a project commits it, so it can't import that one);
+# tests/test_byte_stack_assets.py checks that the two give the same results.
 def summary_block(lines):
-    """(first, last): 1-based lines of a report's ## Summary heading and of the block's last non-blank line, or None. A heading
-    inside a code fence doesn't count: a filled brief under runs/ quotes the report template, ## Summary included."""
+    """(first, last): 1-based lines of a report's ## Summary heading and of its block's last non-blank line, or the reason the
+    report has no valid block. The heading is an exact `## Summary` line outside a code fence (a filled brief quotes the report
+    template, ## Summary included). The block runs to the next `## ` line and must hold 1 to SUMMARY_MAX lines from its first
+    non-blank line to its last, blank lines between them included."""
     fence = None
     for i, line in enumerate(lines):
         mark = re.match(r"\s*(`{3,}|~{3,})", line)
@@ -478,17 +504,23 @@ def summary_block(lines):
             fence = None if fence else mark.group(1)
             continue
         if fence is None and re.fullmatch(r"## Summary\s*", line):
-            j = i + 1
-            while j < len(lines) and not lines[j].startswith("## ") and not lines[j].startswith("````"):
-                j += 1
-            while j > i + 1 and not lines[j - 1].strip():
-                j -= 1
-            return i + 1, j
-    return None
+            start, end = i + 1, i + 1
+            while end < len(lines) and not lines[end].startswith("## "):
+                end += 1
+            while end > start and not lines[end - 1].strip():
+                end -= 1
+            while start < end and not lines[start].strip():
+                start += 1
+            if start == end:
+                return "## Summary is empty"
+            if end - start > SUMMARY_MAX:
+                return f"## Summary has {end - start} lines; the cap is {SUMMARY_MAX}"
+            return i + 1, end
+    return NO_SUMMARY
 
 
 def report_summary(path, cwd):
-    """(path, lines, block) for a Markdown report under a runs/ or reports/ folder that has a ## Summary block, else None."""
+    """(path, lines, block) for a Markdown report under a runs/ or reports/ folder with a valid ## Summary block, else None."""
     p = Path(path).expanduser()
     p = p if p.is_absolute() else Path(cwd, p)
     if p.suffix != ".md" or not ({"runs", "reports"} & set(p.parts[:-1])):
@@ -500,7 +532,7 @@ def report_summary(path, cwd):
     except OSError:
         return None
     block = summary_block(lines)
-    return (p, lines, block) if block else None
+    return (p, lines, block) if isinstance(block, tuple) else None
 
 
 def summary_command(path):
@@ -519,8 +551,56 @@ def sed_lines(script):
     return total
 
 
+def stdout_to_file(words):
+    """(words without their redirections, True when stdout goes to a file: `>`, `>>`, `1>`, `&>`, `>&FILE`). shlex splits `2>` into
+    `2` and `>`, so a lone digit before the operator is its fd. `2>` alone, `2>&1` and `>&2` leave stdout in the context."""
+    kept, to_file, i = [], False, 0
+    while i < len(words):
+        op = words[i]
+        if op in (">", ">>", ">|", "&>", "&>>", ">&"):
+            fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
+            target = words[i + 1] if i + 1 < len(words) else ""
+            to_file |= op.startswith("&") or (fd == "1" and not (op == ">&" and (target.isdigit() or target == "-")))
+            i += 2
+            continue
+        kept.append(op)
+        i += 1
+    return kept, to_file
+
+
+def piped_lines(words):
+    """Lines that reach the context from a read piped into words: 0 for `wc` or `rg -c`/`grep -c` (a count), N for `head` or `tail`
+    with -n N, -nN, -N or --lines=N (10 by default), 0 for a head or tail option this can't read (-c is bytes: allowed), None for
+    `tail -n +N` and every other consumer (they can print it all). No consumer (a `|` that ends the line): 0, not classified."""
+    if not words:
+        return 0
+    name = words[0]
+    if name == "wc" or name in ("rg", "grep") and any(w in ("-c", "--count") or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words[1:]):
+        return 0
+    if name not in ("head", "tail"):
+        return None
+    args = words[1:]
+    for i, w in enumerate(args):
+        if w in ("-n", "--lines"):
+            value = args[i + 1] if i + 1 < len(args) else ""
+        elif w.startswith("--lines="):
+            value = w[len("--lines="):]
+        elif re.fullmatch(r"-n\+?\d+", w) or re.fullmatch(r"-\d+", w):
+            value = w[2:] if w.startswith("-n") else w[1:]
+        elif w.startswith("-"):
+            return 0
+        else:
+            continue
+        if value.startswith("+") and name == "tail":
+            return None
+        return int(value.lstrip("+")) if value.lstrip("+").isdigit() else 0
+    return 10
+
+
 def report_reads(cmd):
-    """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command; lines is what a `sed -n` prints."""
+    """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
+    is what reaches it: a `sed -n` range, or the head, tail or count it is piped into (piped_lines); None when unbounded. A read
+    whose stdout goes to a file is left out."""
     for line in cmd.splitlines():
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -528,53 +608,62 @@ def report_reads(cmd):
             tokens = list(lex)
         except ValueError:
             continue
-        seg = []
+        segs, seg = [], []
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";|&()"):
-                words = seg
+                while seg and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0]) or seg[0] in ("rtk", "command")):
+                    seg = seg[1:]
+                segs.append((seg, tok))
                 seg = []
-                while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in ("rtk", "command")):
-                    words = words[1:]
-                if any(w.startswith(">") for w in words):  # written to a file, not read into the context
-                    continue
-                if words[:1] == ["cat"]:
-                    for w in words[1:]:
-                        if not w.startswith("-"):
-                            yield "cat", w, None
-                elif words[:1] == ["sed"]:
-                    quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
-                    for w in rest:
-                        if w in ("-n", "--quiet", "--silent"):
-                            quiet = True
-                        elif w.startswith("-i") or w.startswith("--in-place"):
-                            inplace = True
-                        elif w in ("-e", "--expression"):
-                            scripts.append(next(rest, ""))
-                        elif w.startswith("-") and not w.startswith("--"):
-                            quiet |= "n" in w[1:]
-                            inplace |= "i" in w[1:]
-                            if w.endswith("e"):
-                                scripts.append(next(rest, ""))
-                        elif not scripts:
-                            scripts.append(w)
-                        else:
-                            files.append(w)
-                    if not inplace:
-                        lines = sed_lines(";".join(scripts)) if quiet else None
-                        for f in files:
-                            yield "sed", f, lines
             else:
                 seg.append(tok)
+        for n, (words, sep) in enumerate(segs):
+            words, to_file = stdout_to_file(words)
+            if to_file:  # written to a file, not read into the context
+                continue
+            cap = piped_lines(segs[n + 1][0]) if sep in ("|", "|&") and n + 1 < len(segs) else None
+            if words[:1] == ["cat"]:
+                for w in words[1:]:
+                    if not w.startswith("-"):
+                        yield "cat", w, cap
+            elif words[:1] == ["sed"]:
+                quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
+                for w in rest:
+                    if w in ("-n", "--quiet", "--silent"):
+                        quiet = True
+                    elif w.startswith("-i") or w.startswith("--in-place"):
+                        inplace = True
+                    elif w in ("-e", "--expression"):
+                        scripts.append(next(rest, ""))
+                    elif w.startswith("-") and not w.startswith("--"):
+                        quiet |= "n" in w[1:]
+                        inplace |= "i" in w[1:]
+                        if w.endswith("e"):
+                            scripts.append(next(rest, ""))
+                    elif not scripts:
+                        scripts.append(w)
+                    else:
+                        files.append(w)
+                if not inplace:
+                    lines = sed_lines(";".join(scripts)) if quiet else None
+                    lines = cap if lines is None else lines if cap is None else min(lines, cap)
+                    for f in files:
+                        yield "sed", f, lines
 
 
 def gate_reads(data):
     """PreToolUse: keep reports to their summary and big files to READ_LINES. Returns True when the call is denied."""
     tool, inp, cwd = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
     if tool == "Bash":
-        for kind, f, lines in report_reads(str(inp.get("command", ""))):
+        cmd = str(inp.get("command", ""))
+        lead = re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", cmd)  # `cd DIR && ...`: paths after it are DIR's
+        if lead:
+            cwd, cmd = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), cmd[lead.end():]
+        for kind, f, lines in report_reads(cmd):
             found = report_summary(f, cwd)
-            if found and (kind == "cat" or lines is None or lines > REPORT_SED_LINES):
-                what = "a whole-file cat" if kind == "cat" else ("a sed with no numeric bound" if lines is None else f"a {lines}-line sed range")
+            if found and (lines is None or lines > REPORT_SED_LINES):
+                what = (("a whole-file cat" if kind == "cat" else "a sed with no numeric bound") if lines is None
+                        else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
                 return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
                             f"{summary_command(found[0])}. For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
         return False
@@ -771,42 +860,58 @@ def main():
             pre_tool(data, state, root)
         return
 
-    measure = state["status"] == "off"
-    if measure and event in ("UserPromptSubmit", "PostToolUse"):
+    status = state["status"]
+    if status in ("off", "done") and event in ("UserPromptSubmit", "PostToolUse"):
         autocompact, handoff_at, _, _ = thresholds(model, root, ceiling)
         # A coordinator's budget is the lower of the handoff point and COORDINATOR_AT. The transcript is scanned for delegate
-        # calls only from 60% of that budget on, and incrementally, so a short session never reads it.
-        coord_at, side, coordinator = env_switch("COORDINATOR_AT", COORDINATOR_AT), None, False
+        # calls only from 60% of that budget on, and incrementally, so a short session never reads it. The scan goes on after an
+        # ordinary handoff (done): a session that becomes a coordinator then, past its budget, gets the wrap-up once (side["wrapped"],
+        # so deleting the marker still clears it). Load, decide and save under one lock, so parallel hooks send each notice once.
+        coord_at = env_switch("COORDINATOR_AT", COORDINATOR_AT)
         budget = min(handoff_at, coord_at) if coord_at else handoff_at
-        if coord_at and tokens >= budget * TIERS[0] // 100:
-            side = load_budget(sid)
+        scan = bool(coord_at) and tokens >= budget * TIERS[0] // 100
+        with budget_lock(sid) if scan else contextlib.nullcontext():
+            side = load_budget(sid) if scan else {}
             was = dict(side)
-            coordinator = count_delegates(transcript, side)
-        budget = budget if coordinator else handoff_at
-        if tokens >= budget:
-            now = time.time()
-            path = str(handoff_path(root, sid))
-            sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": budget, "path": path}))
-            wrap = ""
-            if coordinator:
-                wrap_up_file(sid).write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget\n")
+            coordinator = scan and count_delegates(transcript, side)
+            marker = wrap_up_file(sid)
+            if status == "done":
+                if coordinator and tokens >= budget and not side.get("wrapped"):
+                    side["wrapped"] = True
+                    save_budget(sid, side)
+                    marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget, after a handoff\n")
+                    return say(event, f"CONTEXT BUDGET 100%: this session became a coordinator ({side.get('delegates')} delegate calls) after its handoff, "
+                                      f"and its context ({tokens} tokens) is past the {budget}-token coordinator budget (COORDINATOR_AT; {ledger_text(side)}). "
+                                      "The saved handoff stands. Task, Agent and MCP delegate tools are blocked for the rest of the session, after a "
+                                      "compaction too: finish the current issue here (reads, edits, checks and merges still work), then start the next one "
+                                      f"in a fresh session (josh-skills #25). Delete {marker} to clear that.")
+            else:
+                budget = budget if coordinator else handoff_at
+                if tokens >= budget:
+                    now = time.time()
+                    path = str(handoff_path(root, sid))
+                    sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": budget, "path": path}))
+                    wrap = ""
+                    if coordinator:
+                        marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget\n")
+                        side["wrapped"] = True
+                        save_budget(sid, side)
+                        wrap = (f" This session is a coordinator ({side.get('delegates')} delegate calls) and reached its {budget}-token budget (COORDINATOR_AT; "
+                                f"{ledger_text(side)}): after the handoff, Task, Agent and MCP delegate tools stay blocked for the rest of the session, "
+                                f"after a compaction too. Finish the current issue, then start the next one in a fresh session (josh-skills #25). "
+                                f"Delete {marker} to clear that.")
+                    return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.{wrap}")
+                if coordinator:
+                    tier = max((t for t in TIERS if tokens >= budget * t // 100 and t not in side.get("tiers", [])), default=None)
+                    if tier:
+                        side["tiers"] = sorted(set(side.get("tiers", [])) | {t for t in TIERS if t <= tier})
+                        save_budget(sid, side)
+                        step = ("keep reports to their ## Summary (check-report.py --summary) and run each next issue in a fresh child or session (josh-skills #25)"
+                                if tier < TIERS[-1] else "start no new issue in this context: finish the current one, then hand off")
+                        return say(event, f"CONTEXT BUDGET {tier}%: context is {tokens} of this coordinator's {budget}-token budget ({budget - tokens} left; "
+                                          f"{ledger_text(side)}). Next: {step}. At 100% a handoff is required and delegate tools stay blocked for the rest of the session.")
+            if side != was:
                 save_budget(sid, side)
-                wrap = (f" This session is a coordinator ({side.get('delegates')} delegate calls) and reached its {budget}-token budget (COORDINATOR_AT; "
-                        f"{ledger_text(side)}): after the handoff, Task, Agent and MCP delegate tools stay blocked for the rest of the session, "
-                        f"after a compaction too. Finish the current issue, then start the next one in a fresh session (josh-skills #25). "
-                        f"Delete {wrap_up_file(sid)} to clear that.")
-            return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.{wrap}")
-        if coordinator:
-            tier = max((t for t in TIERS if tokens >= budget * t // 100 and t not in side.get("tiers", [])), default=None)
-            if tier:
-                side["tiers"] = sorted(set(side.get("tiers", [])) | {t for t in TIERS if t <= tier})
-                save_budget(sid, side)
-                step = ("keep reports to their ## Summary (check-report.py --summary) and run each next issue in a fresh child or session (josh-skills #25)"
-                        if tier < TIERS[-1] else "start no new issue in this context: finish the current one, then hand off")
-                return say(event, f"CONTEXT BUDGET {tier}%: context is {tokens} of this coordinator's {budget}-token budget ({budget - tokens} left; "
-                                  f"{ledger_text(side)}). Next: {step}. At 100% a handoff is required and delegate tools stay blocked for the rest of the session.")
-        if side is not None and side != was:
-            save_budget(sid, side)
 
     if state["status"] == "pending" and event == "PostToolUse":
         # This session's own Write or Edit of a handoff marks that file as its own, whatever it is named.

@@ -10,11 +10,13 @@ the template stays the one source. Fails when the report misses a heading, has n
 verdict line, gives a value the template doesn't allow, or names no `path:line` place where one
 is needed. For docs-review-refuter it also reads the JSON verdict list: each entry needs an index,
 `upheld` or `refuted`, and evidence with a `path:line`. When the template's report has a
-`## Summary` heading, the report's block needs 1 to 12 non-blank lines. Prints one line per
-problem, then PASS or FAIL. Exit 0 on PASS, 1 on FAIL.
+`## Summary` heading, the report needs an exact `## Summary` line outside a code fence, and its
+block (up to the next `## ` heading) 1 to 12 lines from its first non-blank line to its last,
+blank lines between them included. Prints one line per problem, then PASS or FAIL. Exit 0 on
+PASS, 1 on FAIL.
 
 --summary prints only the report's `## Summary` block (heading included): what a coordinator reads
-instead of the whole report. Exit 1 when the report has none.
+instead of the whole report. Exit 1, with the reason, when the report has no valid block.
 """
 import json, pathlib, re, sys
 
@@ -32,21 +34,37 @@ def template_text(name):
 
 ROLES = sorted(f.stem for f in HERE.glob("*.md") if f.name != "shared-rules.md")
 PLACE = re.compile(r"[\w./-]+\.\w+:\d+")
-SUMMARY_MAX = 12  # non-blank lines in a report's ## Summary block
+SUMMARY_MAX = 12  # lines in a ## Summary block, from its first non-blank line to its last
+NO_SUMMARY = "no ## Summary block"
 
 
-def summary(report):
-    """The report's ## Summary block as lines (heading first, trailing blanks dropped), or None."""
-    lines = report.splitlines()
+# The handoff guard (plugins/byte-stack/hooks/handoff-guard.py) holds a copy of summary_block: it runs as a lone file in projects
+# that commit it, so it can't import this one. tests/test_byte_stack_assets.py checks that the two give the same results.
+def summary_block(lines):
+    """(first, last): 1-based lines of a report's ## Summary heading and of its block's last non-blank line, or the reason the
+    report has no valid block. The heading is an exact `## Summary` line outside a code fence (a filled brief quotes the report
+    template, ## Summary included). The block runs to the next `## ` line and must hold 1 to SUMMARY_MAX lines from its first
+    non-blank line to its last, blank lines between them included."""
+    fence = None
     for i, line in enumerate(lines):
-        if re.fullmatch(r"## Summary\s*", line):
-            j = i + 1
-            while j < len(lines) and not lines[j].startswith("## "):
-                j += 1
-            while j > i + 1 and not lines[j - 1].strip():
-                j -= 1
-            return lines[i:j]
-    return None
+        mark = re.match(r"\s*(`{3,}|~{3,})", line)
+        if mark and (fence is None or mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence)):
+            fence = None if fence else mark.group(1)
+            continue
+        if fence is None and re.fullmatch(r"## Summary\s*", line):
+            start, end = i + 1, i + 1
+            while end < len(lines) and not lines[end].startswith("## "):
+                end += 1
+            while end > start and not lines[end - 1].strip():
+                end -= 1
+            while start < end and not lines[start].strip():
+                start += 1
+            if start == end:
+                return "## Summary is empty"
+            if end - start > SUMMARY_MAX:
+                return f"## Summary has {end - start} lines; the cap is {SUMMARY_MAX}"
+            return i + 1, end
+    return NO_SUMMARY
 
 
 def spec(role):
@@ -84,9 +102,10 @@ def verdicts(report):
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--summary":
-        block = summary(pathlib.Path(sys.argv[2]).read_text())
-        print("\n".join(block) if block else f"{sys.argv[2]}: no ## Summary block")
-        sys.exit(0 if block else 1)
+        lines = pathlib.Path(sys.argv[2]).read_text().splitlines()
+        block = summary_block(lines)
+        print(f"{sys.argv[2]}: {block}" if isinstance(block, str) else "\n".join(lines[block[0] - 1:block[1]]))
+        sys.exit(1 if isinstance(block, str) else 0)
     if len(sys.argv) != 3 or sys.argv[1] not in ROLES or sys.argv[1] in ("-h", "--help"):
         print(__doc__.strip())
         sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
@@ -96,7 +115,11 @@ def main():
 
     for h in headings:
         title = h.split(",")[0].strip()
-        if not re.search(rf"^## {re.escape(title)}", report, re.M):
+        if title == "Summary":
+            block = summary_block(report.splitlines())
+            if isinstance(block, str):
+                problems.append(f"missing heading: ## {h}" if block == NO_SUMMARY else block)
+        elif not re.search(rf"^## {re.escape(title)}", report, re.M):
             problems.append(f"missing heading: ## {h}")
 
     found = re.search(rf"^\*\*{label}:\*\*\s*(.+)$", report, re.M)
@@ -105,14 +128,6 @@ def main():
         problems.append(f"no **{label}:** line")
     elif value not in allowed:
         problems.append(f"{label} is '{value}', not one of {', '.join(allowed)}")
-
-    block = summary(report) if "Summary" in headings else None
-    if block is not None:
-        size = sum(1 for line in block[1:] if line.strip())
-        if not size:
-            problems.append("## Summary is empty")
-        elif size > SUMMARY_MAX:
-            problems.append(f"## Summary has {size} lines; the cap is {SUMMARY_MAX}")
 
     if role == "docs-review-refuter":
         problems += verdicts(report)
