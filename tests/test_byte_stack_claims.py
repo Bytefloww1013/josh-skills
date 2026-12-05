@@ -435,6 +435,17 @@ class GhFormTests(Fixture):
         self.assertIsNone(self.hook("gh issue edit 48 --add-label bug"))
 
 
+    def test_a_computed_or_title_only_title_is_checked(self):
+        body = self.post("No facts here.\n", claims_text="NO CLAIMS\n", name="titled.md")
+        for command in (f'gh issue create --title "$TITLE" --body-file {body}',
+                        f'gh issue create --title "$(cat title.txt)" --body-file {body}'):
+            with self.subTest(command=command):
+                self.assertIn("title is computed", self.hook(command) or "")
+        self.assertIn("9.9.9", self.hook("gh pr edit 3 --title 'Bump to 9.9.9'") or "")
+        self.assertIsNone(self.hook("gh pr edit 3 --title 'Tidy the README'"))
+        self.assertIsNone(self.hook(f"gh issue create --title 'Tidy the README' --body-file {body}"))
+
+
 class PlaceTests(Fixture):
     """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
 

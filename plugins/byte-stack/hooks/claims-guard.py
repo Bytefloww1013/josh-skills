@@ -212,8 +212,9 @@ def check_inline(checker, label, text, title, cwd):
 def check_post(checker, label, flags, stage, bodies, cwd, literal=True):
     """The deny reason for one recognized gh post, else None."""
     title = flags.get("title", "")
-    title = expand(title, bodies) if title else ""
-    title = title if isinstance(title, str) else ""  # a computed title is not scanned
+    title = expand(title, bodies, literal) if title else ""
+    if not isinstance(title, str):  # None (computed) or a $(cat file) form: the hook can't scan it
+        return refuse(label, ["the title is computed by the shell, so the hook can't read it"])
     if "body_file" in flags:
         path = flags["body_file"]
         if path == "-":
@@ -231,6 +232,8 @@ def check_post(checker, label, flags, stage, bodies, cwd, literal=True):
         if isinstance(body, tuple):
             return check_file(checker, label, body[1], title, cwd)
         return check_inline(checker, label, body, title, cwd)
+    if title:  # a title-only edit is still a post
+        return check_inline(checker, label, "", title, cwd)
     return None
 
 
