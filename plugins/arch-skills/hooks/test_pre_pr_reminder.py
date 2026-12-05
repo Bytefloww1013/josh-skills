@@ -12,6 +12,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "pre_pr_reminder.py"
 HOOKS_JSON = Path(__file__).resolve().parent / "hooks.json"
+ANTIGRAVITY_HOOKS_JSON = Path(__file__).resolve().parent.parent / "hooks.json"
 ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "Test",
@@ -41,9 +42,9 @@ def make_branch(root, files):
     git(root, "commit", "-m", "change")
 
 
-def invoke(payload_text, proc_cwd=None, env=None):
+def invoke(payload_text, proc_cwd=None, env=None, args=()):
     out = subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, str(SCRIPT), *args],
         input=payload_text,
         cwd=str(proc_cwd) if proc_cwd is not None else None,
         env=env,
@@ -54,11 +55,10 @@ def invoke(payload_text, proc_cwd=None, env=None):
     return out.stdout.strip()
 
 
-def run_claude(command, cwd, tool_use_id=None, env=None):
-    payload = {"tool_input": {"command": command}, "cwd": str(cwd)}
-    if tool_use_id is not None:
-        payload["tool_use_id"] = tool_use_id
-    return invoke(json.dumps(payload), env=env)
+def run_claude(command, cwd, *, wrapper=False):
+    """One Claude Code handler run; `wrapper` is the `if: "Bash(*pr-create.sh*)"` handler, which passes --wrapper."""
+    payload = {"tool_input": {"command": command}, "cwd": str(cwd), "tool_use_id": "toolu_01"}
+    return invoke(json.dumps(payload), args=("--wrapper",) if wrapper else ())
 
 
 def run_antigravity(command, cwd=None, *, arg_key="CommandLine", workspace_paths=None, proc_cwd=None):
@@ -332,9 +332,15 @@ class AntigravityDeliveryTest(unittest.TestCase):
         self.assertIn("pr-erosion-check", steps[0]["systemMessage"]["systemMessage"])
 
     def test_reminder_reaches_the_next_model_call_once(self):
-        self.assertEqual(self.pre_tool("gh pr create --base main --title t", self.code_repo), {"decision": "allow"})
-        self.assert_delivers_reminder(self.pre_invocation())
-        self.assertEqual(self.pre_invocation(), {})
+        for command in (
+            "gh pr create --base main --title t",
+            "bash scripts/pr-create.sh --title t",
+            "bash scripts/pr-create.sh --title t || gh pr create --title t",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.pre_tool(command, self.code_repo), {"decision": "allow"})
+                self.assert_delivers_reminder(self.pre_invocation())
+                self.assertEqual(self.pre_invocation(), {})
 
     def test_another_conversation_gets_nothing(self):
         self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation="conv-1")
@@ -388,48 +394,176 @@ class AntigravityDeliveryTest(unittest.TestCase):
         self.assertIn("pr-erosion-check", out.get("reason", ""))
 
 
-class ClaudeOneReminderPerCallTest(unittest.TestCase):
-    """Claude Code runs every handler whose `if` matches, so `bash scripts/pr-create.sh || gh pr create` (or a
-    `gh pr create` whose title mentions pr-create.sh) runs the script twice for one tool call. Only the first
-    answers."""
+def make_two_bases(root):
+    """A repo whose branch `topic` changes code against `main` and only docs against `same-code`."""
+    root.mkdir(parents=True)
+    git(root, "init", "-b", "main")
+    git(root, "commit", "--allow-empty", "-m", "base")
+    git(root, "checkout", "-b", "topic")
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "code")
+    git(root, "branch", "same-code")
+    (root / "notes.md").write_text("Docs.\n", encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "docs")
+
+
+class CommandSplitTest(unittest.TestCase):
+    """The wrapper is found only as a command word, with operators told apart from quoted words, and each PR takes its
+    base and `cd` from its own invocation."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.data = self.root / "plugin-data"
-        self.env = {**ENV, "CLAUDE_PLUGIN_DATA": str(self.data)}
         self.repo = self.root / "repo"
+        make_two_bases(self.repo)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, command, reminded, cwd=None):
+        run = PrePrReminderTest.run_for_both
+        for harness, raw in run(self, command, cwd or self.repo):
+            with self.subTest(command=command, harness=harness):
+                if reminded:
+                    PrePrReminderTest.assert_reminded(self, harness, raw)
+                else:
+                    PrePrReminderTest.assert_skipped(self, harness, raw)
+
+    def test_quoted_operator_is_an_argument(self):
+        self.check("printf '%s\\n' '|' scripts/pr-create.sh", False)
+
+    def test_shell_command_string_is_not_a_wrapper_run(self):
+        self.check("bash -c 'echo scripts/pr-create.sh'", False)
+        self.check("sh -ec 'echo scripts/pr-create.sh'", False)
+        self.check("bash -s scripts/pr-create.sh < /dev/null", False)
+
+    def test_env_option_values_are_skipped(self):
+        self.check("env -u UNUSED bash scripts/pr-create.sh", True)
+        self.check("env -C . -u UNUSED GH_HOST=x bash scripts/pr-create.sh", True)
+        self.check("env --unset=UNUSED -- bash scripts/pr-create.sh", True)
+        self.check("bash -o pipefail scripts/pr-create.sh", True)
+        self.check("/usr/bin/env -u UNUSED /bin/bash scripts/pr-create.sh", True)
+        self.check("bash -eo pipefail --norc scripts/pr-create.sh", True)
+
+    def test_wrapper_after_a_comment_line(self):
+        self.check("true # comment\nbash scripts/pr-create.sh", True)
+        self.check("# open the PR\nbash scripts/pr-create.sh", True)
+        self.check("echo hi # bash scripts/pr-create.sh", False)
+
+    def test_line_continuation_joins_the_wrapper_word(self):
+        self.check("bash scripts/pr-create.sh\\\n --title t", True)
+        self.check("bash scripts/pr-create.sh \\\n --base same-code", False)
+
+    def test_heredoc_body_is_not_a_command(self):
+        self.check("cat > notes.txt <<'EOF'\nbash scripts/pr-create.sh\nEOF\necho done", False)
+        self.check("cat > notes.txt <<EOF\nhi\nEOF\nbash scripts/pr-create.sh", True)
+
+    def test_base_of_another_subcommand_is_not_the_wrappers(self):
+        self.check("bash scripts/pr-create.sh --base main; printf '%s\\n' --base same-code", True)
+        self.check("bash scripts/pr-create.sh --base same-code", False)
+        self.check("bash scripts/pr-create.sh --base=same-code", False)
+        self.check("bash scripts/pr-create.sh -B same-code; echo --base main", False)
+
+    def test_every_pr_must_be_docs_only_to_skip(self):
+        self.check("bash scripts/pr-create.sh --base main; gh pr create --base same-code", True)
+        self.check("gh pr create --base main || bash scripts/pr-create.sh --base same-code", True)
+        self.check("bash scripts/pr-create.sh --base same-code || gh pr create --base same-code", False)
+
+    def test_unknown_base_or_repo_reminds(self):
+        self.check("bash scripts/pr-create.sh --base $BASE", True)
+        self.check("bash scripts/pr-create.sh --base", True)
+        self.check("cd $REPO && bash scripts/pr-create.sh --base same-code", True)
+        self.check("bash -c 'gh pr create --base same-code'", True)
+
+    def test_cd_applies_to_later_commands_in_the_same_shell(self):
+        other = self.root / "elsewhere"
+        other.mkdir()
+        self.check(f"cd {self.repo} && bash scripts/pr-create.sh --base same-code", False, cwd=other)
+        self.check(f"(cd {self.repo}); bash scripts/pr-create.sh --base same-code", True, cwd=other)
+        self.check(f"(cd {self.repo}) && (bash scripts/pr-create.sh --base same-code)", True, cwd=other)
+        self.check(f"(cd {self.repo} && bash scripts/pr-create.sh --base same-code)", False, cwd=other)
+
+
+class WrapperHandlerTest(unittest.TestCase):
+    """Claude Code runs the plain handler when `Bash(gh pr create*)` matches and the --wrapper handler when
+    `Bash(*pr-create.sh*)` matches. Which handlers ran for each command is copied from real `claude --debug hooks`
+    sessions (the fix-pass manual-hook-check.txt), not from the script's own predicate."""
+
+    # (command, plain handler ran, --wrapper handler ran, reminders the agent got)
+    OBSERVED = [
+        ("bash scripts/pr-create.sh --title t", False, True, 1),
+        ("bash scripts/pr-create.sh --title t || gh pr create --title t", True, True, 1),
+        ('gh pr create --title "fix pr-create.sh"', True, True, 1),
+        ("cat scripts/pr-create.sh", False, True, 0),
+        ("bash scripts/pr-create.sh --title t && gh pr create --title t", True, True, 1),
+        ("bash scripts/pr-create.sh --title t; gh pr create --title t", True, True, 1),
+        ("bash scripts/pr-create.sh --title t | gh pr create --title t", True, True, 1),
+        ("bash scripts/pr-create.sh --title t\ngh pr create --title t", True, True, 1),
+        # Claude strips `VAR=x` before matching; the --wrapper check does not, so it reminds too (two, never zero).
+        ("GH_TOKEN=x gh pr create --title t || bash scripts/pr-create.sh --title t", True, True, 2),
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "repo"
         make_branch(self.repo, ["src/app.py"])
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_two_handlers_for_one_call_give_one_reminder(self):
-        command = "bash scripts/pr-create.sh --title t || gh pr create --title t"
-        outs = [run_claude(command, self.repo, "toolu_same", self.env) for _ in range(2)]
-        self.assertEqual(sum(1 for o in outs if "pr-erosion-check" in o), 1, outs)
-        self.assertEqual(sorted(outs)[0], "")
+    def reminders(self, command, plain_ran, wrapper_ran):
+        outs = []
+        if plain_ran:
+            outs.append(run_claude(command, self.repo))
+        if wrapper_ran:
+            outs.append(run_claude(command, self.repo, wrapper=True))
+        return sum("pr-erosion-check" in o for o in outs)
 
-    def test_separate_calls_each_get_the_reminder(self):
-        for call in ("toolu_a", "toolu_b"):
-            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, call, self.env))
+    def test_observed_sessions_get_the_observed_reminders(self):
+        for command, plain_ran, wrapper_ran, expected in self.OBSERVED:
+            with self.subTest(command=command):
+                self.assertEqual(self.reminders(command, plain_ran, wrapper_ran), expected)
 
-    def test_without_a_tool_use_id_every_run_reminds(self):
-        for _ in range(2):
-            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, env=self.env))
+    def test_wrapper_handler_reminds_when_the_gh_handler_may_not_run(self):
+        # Shapes the real sessions did not prove for the gh handler: the --wrapper run reminds as well.
+        for command in (
+            "bash scripts/pr-create.sh & gh pr create --title t",
+            "(gh pr create --title t) || bash scripts/pr-create.sh",
+            '"gh" pr create --title t || bash scripts/pr-create.sh',
+            "gh  pr create --title t || bash scripts/pr-create.sh",
+            "# note\ngh pr create --title t || bash scripts/pr-create.sh",
+            "bash scripts/pr-create.sh $(gh pr create --title t)",
+            "env gh pr create --title t || bash scripts/pr-create.sh",
+            "if true; then\ngh pr create --title t\nfi\nbash scripts/pr-create.sh",
+            "{ true && gh pr create --title t; } || bash scripts/pr-create.sh",
+            "for x in 1; do gh pr create --title t; done; bash scripts/pr-create.sh",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("pr-erosion-check", run_claude(command, self.repo, wrapper=True))
 
-    def test_a_folder_that_cannot_be_written_still_reminds(self):
-        blocked = self.root / "not-a-folder"
-        blocked.write_text("x", encoding="utf-8")
-        env = {**self.env, "CLAUDE_PLUGIN_DATA": str(blocked)}
-        for _ in range(2):
-            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, "toolu_x", env))
+    def test_wrapper_handler_is_quiet_without_a_wrapper_run(self):
+        for command in ("cat scripts/pr-create.sh", "gh pr create --title 'pr-create.sh'", "rg pr-create.sh"):
+            with self.subTest(command=command):
+                self.assertEqual(run_claude(command, self.repo, wrapper=True), "")
 
-    def test_a_call_with_no_reminder_claims_nothing(self):
-        docs = self.root / "docs"
+    def test_docs_only_wrapper_is_quiet_in_both_handlers(self):
+        docs = Path(self.tmp.name) / "docs"
         make_branch(docs, ["docs/a.md"])
-        self.assertEqual(run_claude("gh pr create --base main --title t", docs, "toolu_d", self.env), "")
-        self.assertFalse(self.data.exists() and any(self.data.rglob("*toolu_d*")))
+        for wrapper in (False, True):
+            self.assertEqual(run_claude("bash scripts/pr-create.sh --base main", docs, wrapper=wrapper), "")
+
+
+class FailOpenTest(unittest.TestCase):
+    def test_an_unexpected_error_exits_zero_without_output(self):
+        # subprocess.run replaced by None makes the git call raise TypeError, which no handler in the script expects.
+        code = ("import runpy, subprocess, sys; subprocess.run = None; sys.argv = [sys.argv[1]]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')")
+        payload = json.dumps({"tool_input": {"command": "bash scripts/pr-create.sh --base main"}, "cwd": "."})
+        out = subprocess.run([sys.executable, "-c", code, str(SCRIPT)], input=payload, capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
 
 
 class HooksConfigTest(unittest.TestCase):
@@ -458,6 +592,14 @@ class HooksConfigTest(unittest.TestCase):
 
     def test_pr_create_wrapper_is_registered(self):
         self.assert_registered("bash scripts/pr-create.sh --title t")
+
+    def test_only_the_wrapper_handler_passes_wrapper(self):
+        # Without --wrapper on the wrapper handler both handlers remind; with it on the gh handler neither may.
+        config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
+        handlers = {h["if"]: h["command"] for group in config["hooks"]["PreToolUse"] for h in group["hooks"]}
+        self.assertTrue(handlers["Bash(*pr-create.sh*)"].endswith(" --wrapper"), handlers)
+        self.assertNotIn("--wrapper", handlers["Bash(gh pr create*)"])
+        self.assertNotIn("--wrapper", ANTIGRAVITY_HOOKS_JSON.read_text(encoding="utf-8"))
 
     def test_each_handler_has_one_rule(self):
         # Claude's `if` takes one permission rule per handler, so each form needs its own handler.
