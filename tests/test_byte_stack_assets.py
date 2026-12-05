@@ -564,21 +564,21 @@ class DriftAndPinTests(unittest.TestCase):
         raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=1)
         self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
 
-        # Recovery as documented. The old Claude session cannot re-record silently: the current install
-        # replaced its root, so record exits 1 until the caller acknowledges it after re-reading the files.
+        # Recovery as documented. The old Claude session cannot re-record: the current install replaced
+        # its root, so record exits 1; after re-reading the files, the new root's assets.py records it.
         (c_old / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
         old_resolver = c_old / "skills" / "bmode" / "scripts" / "assets.py"
         self.run_assets(old_resolver, "record", "--out", str(manifest), code=1)
-        self.run_assets(old_resolver, "record", "--out", str(manifest), "--acknowledge-current")
-        self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
-        # Re-recording from the new root needs no acknowledgement.
         self.run_assets(c_new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
         self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
 
     def test_record_refuses_a_root_the_current_install_already_replaced(self):
         claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
-        _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
+        _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n", include_pr_check=True)
         new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n")
+        # The update changes the merge gate: the new review check blocks where the old one passed.
+        (old_skill / "scripts" / "pr_review_status.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        (new_skill / "scripts" / "pr_review_status.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
         # The registry already points at the replacement before the run records, and the old root has no marker.
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
         resolver = old_skill / "scripts" / "assets.py"
@@ -587,32 +587,38 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_assets(resolver, "check", code=1)
         out, err = self.run_assets(resolver, "record", "--out", str(manifest), code=1)
         self.assertIn("changed: playbooks/shipping.md", out)
-        self.assertIn("--acknowledge-current", err)
+        self.assertIn("changed: scripts/pr_review_status.py", out)
+        self.assertIn("new root's scripts/assets.py", err)
         self.assertFalse(manifest.exists())
 
-        # After re-reading the listed files, the acknowledgement records the current install as the baseline.
-        self.run_assets(resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        # Recovery: record, resolve and check with the new root's assets.py, so the gate run is the new one.
+        new_resolver = new_skill / "scripts" / "assets.py"
+        self.run_assets(new_resolver, "record", "--out", str(manifest))
         recorded = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(recorded["loaded_root"], str(new_skill))
         self.assertEqual(recorded["plugin_version"], "171f80800625")
-        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=0)
+        out, _ = self.run_assets(new_resolver, "resolve", "scripts", "pr_review_status.py")
+        gate = Path(out.strip().split("\t")[1])
+        self.assertEqual(gate, new_skill / "scripts" / "pr_review_status.py")
+        self.assertEqual(subprocess.run([sys.executable, "-I", str(gate)]).returncode, 1)
+        raw, _ = self.run_assets(new_resolver, "check", "--manifest", str(manifest), "--json", code=0)
         self.assertEqual(json.loads(raw)["drifts"], [])
 
-        # A later update replaces the acknowledged root and is new drift again.
+        # A later update replaces the recorded root and is new drift again.
         newer_plugin, _ = self.make_plugin_root(claude_cache, "2b1f3c4d5e6f", shipping_text="Newer.\n")
         self.write_claude_registry(newer_plugin, "2b1f3c4d5e6f", "2b1f3c4d5e6f0000000000000000000000000000")
         raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=1)
         self.assertEqual([d["version"] for d in json.loads(raw)["drifts"]], ["2b1f3c4d5e6f"])
 
-    def test_orphaned_root_recovers_with_acknowledgement_and_identical_copy_records_clean(self):
+    def test_orphaned_root_recovers_from_the_new_root_and_identical_copy_records_clean(self):
         claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n", orphaned=True)
-        new_plugin, _ = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n", include_pr_check=True)
+        new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n", include_pr_check=True)
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
         resolver = old_skill / "scripts" / "assets.py"
         manifest = self.run_dir / "manifest.json"
         self.run_assets(resolver, "record", "--out", str(manifest), code=1)
-        self.run_assets(resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        self.run_assets(new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
         self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
         newer_plugin, _ = self.make_plugin_root(claude_cache, "2b1f3c4d5e6f", shipping_text="Newer.\n")
         self.write_claude_registry(newer_plugin, "2b1f3c4d5e6f", "2b1f3c4d5e6f0000000000000000000000000000")
@@ -625,13 +631,42 @@ class DriftAndPinTests(unittest.TestCase):
         same_resolver = same_old_skill / "scripts" / "assets.py"
         self.run_assets(same_resolver, "record", "--out", str(manifest))
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
-        # Once that identical copy is orphaned, the acknowledgement adopts the current install.
+        # Once that identical copy is orphaned, recording from the current install recovers.
         (same_old_skill.parents[1] / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=1)
-        self.run_assets(same_resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        self.run_assets(same_plugin / "skills" / "bmode" / "scripts" / "assets.py", "record", "--out", str(manifest))
         self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["loaded_root"],
                          str(same_plugin / "skills" / "bmode"))
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
+
+    def test_project_scope_install_wins_over_a_user_scope_record_of_the_loaded_root(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        old_plugin, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
+        new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n")
+        registry = {"version": 2, "plugins": {"byte-stack@josh-skills": [
+            {"scope": "user", "installPath": str(old_plugin), "version": "ba7edf0e1622"},
+            {"scope": "local", "installPath": str(new_plugin), "version": "171f80800625", "projectPath": str(self.run_dir)},
+        ]}}
+        (self.claude_dir / "plugins").mkdir(parents=True, exist_ok=True)
+        (self.claude_dir / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+        resolver = old_skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+
+        # In the project, its own install applies, so the user-scope record of the loaded root does not count.
+        raw, _ = self.run_assets(resolver, "check", "--json", code=1)
+        self.assertEqual([d["version"] for d in json.loads(raw)["drifts"]], ["171f80800625"])
+        self.run_assets(resolver, "record", "--out", str(manifest), code=1)
+        self.assertFalse(manifest.exists())
+        # The project's own root records, and the user-scope root is reported but not new.
+        new_resolver = new_skill / "scripts" / "assets.py"
+        self.run_assets(new_resolver, "record", "--out", str(manifest))
+        raw, _ = self.run_assets(new_resolver, "check", "--manifest", str(manifest), "--json", code=0)
+        self.assertEqual([k["version"] for k in json.loads(raw)["known"]], ["ba7edf0e1622"])
+        # In another project the user-scope record applies: the loaded root is current and records.
+        other = self.temp / "other"
+        other.mkdir()
+        self.run_assets(resolver, "record", "--out", str(other / "manifest.json"), cwd=other)
+        self.run_assets(resolver, "check", "--manifest", str(other / "manifest.json"), cwd=other, code=0)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
     def test_unreadable_asset_directory_is_unknown_in_record_and_check(self):

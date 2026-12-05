@@ -8,14 +8,14 @@
 - PreToolUse (Write|Edit): deny writing a local versioned byte-stack cache path into
   a script file; warn for Markdown, briefs and cache-shaped paths of unclear origin.
 - PreToolUse (Bash): deny only a literal write (echo/printf or a heredoc redirected
-  into a file, tee, sed -i, sh -c of one of these) whose literal data holds a local
-  versioned byte-stack cache path. Warn on other commands that may write one and on
-  stale versions; `assets.py check --scan` catches the resulting file. Reads are
-  never denied.
+  into a file, tee, sh -c of one of these) whose literal data holds a local
+  versioned byte-stack cache path. Warn on other commands that may write one (sed -i
+  among them) and on stale versions; `assets.py check --scan` catches the resulting
+  file. Reads are never denied.
 
-The cache matcher, registry decoder and hash diff live in bmode's assets.py; this
-hook only adapts them to Claude events. Set BYTE_STACK_ALLOW_PINNED_PATHS=1 to
-permit deliberate pins. It exits 0 and stays silent on malformed input, on a clean
+The cache matcher, registry decoder, install selection and hash diff live in bmode's
+assets.py; this hook only adapts them to Claude events. Set
+BYTE_STACK_ALLOW_PINNED_PATHS=1 to permit deliberate pins. It exits 0 and stays silent on malformed input, on a clean
 call, and whenever assets.py cannot be loaded.
 """
 import importlib.util
@@ -56,16 +56,6 @@ def load_assets():
 def loaded_plugin_root():
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
     return Path(env_root) if env_root else Path(__file__).resolve().parents[1]
-
-
-def select_current_install(records, cwd_str):
-    """Pick the install record Claude Code uses for this project: project scope, then user, then first."""
-    if cwd_str:
-        cwd = Path(cwd_str).resolve()
-        for rec in records:
-            if rec["project_path"] and cwd.is_relative_to(Path(rec["project_path"]).resolve()):
-                return rec
-    return next((rec for rec in records if rec["scope"] == "user"), records[0] if records else None)
 
 
 def version_of(assets, path, fallback="unknown"):
@@ -113,7 +103,7 @@ def handle_session_or_prompt(assets, data):
     if not installed_copy:
         return
     records = assets.discover_claude_installs(cli_fallback=False)
-    current = select_current_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
+    current = assets.effective_claude_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
     if current is None:
         return
     installed_root = current["plugin_root"]
@@ -142,8 +132,8 @@ def handle_session_or_prompt(assets, data):
         f"Changed bmode files: {shown or 'none (loaded root marked .orphaned_at)'}. "
         f"Before the next merge or issue boundary, run: {CHECK_CMD} "
         "(add --manifest <manifest> if recorded), re-read each changed file from the new install root "
-        "(or run /reload-plugins), apply any new gate, and re-record the manifest "
-        "(add --acknowledge-current to record while this session still runs the old root)."
+        "(or run /reload-plugins), apply any new gate, and from then on run record, resolve "
+        "and check with the new root's scripts/assets.py."
     )
 
 
@@ -162,16 +152,16 @@ def substitution_end(text, i):
     return j
 
 
-def has_local_pin(assets, text):
-    """Test literal written data; a command substitution writes its output, not its text."""
+def has_local_pin(assets, text, literal=False):
+    """Test written data; outside a quoted heredoc a command substitution writes its output, not its text."""
     text, kept, i = text or "", [], 0
-    while i < len(text):
+    while i < len(text) and not literal:
         if text.startswith("$(", i) or text[i] == "`":
             i = substitution_end(text, i)
         else:
             kept.append(text[i])
             i += 1
-    return any(local for _, local in byte_stack_pins(assets, "".join(kept)))
+    return any(local for _, local in byte_stack_pins(assets, text if literal else "".join(kept)))
 
 
 def emit(decision=None, context=None):
@@ -257,7 +247,8 @@ def tokenize(cmd):
                 if not m:
                     raise ValueError("missing heredoc delimiter")
                 i = m.end()
-                tokens.append(["stdin", ""])
+                # A quoted or escaped delimiter keeps the body literal: the shell expands nothing in it.
+                tokens.append(["stdin", "", m.group(3) is None or m.group(0).lstrip(" \t").startswith("\\")])
                 pending.append((next(g for g in m.groups() if g is not None), op == "<<-", len(tokens) - 1))
             else:
                 tokens.append(["redir", fd, op])
@@ -278,9 +269,9 @@ def tokenize(cmd):
 
 
 def pipelines(tokens):
-    """Group tokens into pipelines of stages: {"words", "outs", "stdin", "piped"}."""
+    """Group tokens into pipelines of stages: {"words", "outs", "stdin", "literal", "piped"}."""
     result, stages = [], []
-    stage = {"words": [], "outs": [], "stdin": [], "piped": False}
+    stage = {"words": [], "outs": [], "stdin": [], "literal": False, "piped": False}
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -288,6 +279,7 @@ def pipelines(tokens):
             stage["words"].append(tok[1])
         elif tok[0] == "stdin":
             stage["stdin"].append(tok[1])
+            stage["literal"] = stage["literal"] or tok[2]
         elif tok[0] == "redir":
             _, fd, op = tok
             target = tokens[idx + 1][1] if idx + 1 < len(tokens) and tokens[idx + 1][0] == "word" else None
@@ -301,11 +293,11 @@ def pipelines(tokens):
                     stage["outs"].append(target)
         elif tok[1] in ("|", "|&"):
             stages.append(stage)
-            stage = {"words": [], "outs": [], "stdin": [], "piped": True}
+            stage = {"words": [], "outs": [], "stdin": [], "literal": False, "piped": True}
         else:
             stages.append(stage)
             result.append(stages)
-            stages, stage = [], {"words": [], "outs": [], "stdin": [], "piped": False}
+            stages, stage = [], {"words": [], "outs": [], "stdin": [], "literal": False, "piped": False}
         idx += 1
     stages.append(stage)
     result.append(stages)
@@ -320,7 +312,7 @@ def classify_bash(assets, cmd, depth=0):
         return "warn" if byte_stack_pins(assets, cmd) else None
     verdict = None
     for stages in groups:
-        carry = None
+        carry, carry_literal = None, False
         for stage in stages:
             words = list(stage["words"])
             while words and (words[0] in PREFIX_WORDS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
@@ -329,18 +321,14 @@ def classify_bash(assets, cmd, depth=0):
             args = words[1:]
             in_place = head == "sed" and any(re.fullmatch(r"-[A-Za-z]*i\S*|--in-place\S*", a) for a in args)
             stdin = "\n".join(stage["stdin"]) or (carry if stage["piped"] else None)
-            data = None
+            literal = stage["literal"] if stage["stdin"] else (stage["piped"] and carry_literal)
+            data, data_literal = None, False
             if head in ("echo", "printf"):
                 data = " ".join(args)
             elif head == "cat" and all(a.startswith("-") for a in args):
-                data = stdin
-            elif head == "tee" and has_local_pin(assets, stdin) and [a for a in args if not a.startswith("-") and a not in NULL_TARGETS]:
+                data, data_literal = stdin, literal
+            elif head == "tee" and has_local_pin(assets, stdin, literal) and [a for a in args if not a.startswith("-") and a not in NULL_TARGETS]:
                 return "deny"
-            elif in_place:
-                exprs = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-e", "--expression")]
-                exprs = exprs or [a for a in args if not a.startswith("-")][:1]
-                if any(has_local_pin(assets, e) for e in exprs):
-                    return "deny"
             elif head in SHELLS and depth < 3:
                 flag = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
                 inner = args[flag + 1] if flag is not None and flag + 1 < len(args) else (stdin if not args else None)
@@ -348,14 +336,14 @@ def classify_bash(assets, cmd, depth=0):
                 if inner_verdict == "deny":
                     return "deny"
                 verdict = verdict or inner_verdict
-            if data is not None and stage["outs"] and has_local_pin(assets, data):
+            if data is not None and stage["outs"] and has_local_pin(assets, data, data_literal):
                 return "deny"
             # Not a literal write, but a pin next to a file write or inline interpreter code may persist one.
             stage_text = "\n".join(words + stage["outs"] + ([stdin] if stdin else []))
             writes = stage["outs"] or in_place or head in ("tee", "dd") or (head in INTERPRETERS and "write" in stage_text.lower())
             if writes and byte_stack_pins(assets, stage_text):
                 verdict = "warn"
-            carry = data
+            carry, carry_literal = data, data_literal
     return verdict
 
 
@@ -382,7 +370,7 @@ def handle_bash(assets, data, cmd):
     stale = [ver for ver in dict.fromkeys(v for v, _ in pins)
              if (current_versions and ver not in current_versions) or (loaded_orphaned and ver == loaded_ver)]
     if stale:
-        current = select_current_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
+        current = assets.effective_claude_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
         installed = (current["version"] or version_of(assets, current["plugin_root"])) if current else "newer"
         notes.append(f"Warning: command references stale byte-stack version {', '.join(stale)} "
                      f"(installed version: {installed}). Run {CHECK_CMD} and re-read changed files "

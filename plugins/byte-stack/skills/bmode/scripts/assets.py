@@ -645,12 +645,32 @@ def same_plugin_roots(host, loaded_root, plugin_root, install_hashes):
             if inst["source"] == host and inst["plugin_id"] == plugin_id}
 
 
-def superseding_roots(host, loaded_root, plugin_root, install_hashes):
-    """Return the current Claude Code installs of the loaded plugin when the loaded root is not one of them."""
-    if host != "claude":
+def effective_claude_install(records, project):
+    """Return the Claude Code install record that applies to project, or None.
+
+    A record whose projectPath contains project wins, then a user-scope record, then the first. The
+    drift hook and record/check share this rule.
+    """
+    if project:
+        project = Path(project).resolve()
+        for rec in records:
+            if rec["project_path"] and project.is_relative_to(Path(rec["project_path"]).resolve()):
+                return rec
+    return next((rec for rec in records if rec["scope"] == "user"), records[0] if records else None)
+
+
+def superseding_roots(host, loaded_root, plugin_root, installs, project):
+    """Return the key of the loaded plugin's Claude Code install for project when it is not the loaded root."""
+    parts = cache_path_components(plugin_root or loaded_root)
+    if host != "claude" or parts is None:
         return set()
-    same = same_plugin_roots(host, loaded_root, plugin_root, install_hashes)
-    return set() if str(loaded_root.resolve()) in same else same
+    plugin_id = f"{parts[1]}@{parts[0]}"
+    current = effective_claude_install(
+        [inst for inst in installs if inst["source"] == "claude" and inst["plugin_id"] == plugin_id], project)
+    if current is None:
+        return set()
+    key = str(current["skill_root"].resolve())
+    return set() if key == str(loaded_root.resolve()) else {key}
 
 
 def drift_entry(inst, added, changed, removed):
@@ -666,12 +686,11 @@ def drift_entry(inst, added, changed, removed):
     }
 
 
-def record_manifest(cwd, owner, out_arg, watch_args, acknowledge_current=False):
+def record_manifest(cwd, owner, out_arg, watch_args):
     """Record the loaded bmode root, metadata, asset hashes, installed roots' hashes and watched file hashes.
 
-    When the current Claude Code install of the loaded plugin has replaced the loaded root, nothing is
-    written and the differing installs are returned, unless acknowledge_current is set: then the current
-    install becomes the recorded root, so its files are the accepted baseline.
+    When the Claude Code install of the loaded plugin for cwd has replaced the loaded root with
+    different files, nothing is written and that install is returned: record from the new root instead.
     Returns (out_path or None, manifest or None, superseded entries).
     """
     out_path = out_arg if out_arg.is_absolute() else (cwd / out_arg)
@@ -686,22 +705,13 @@ def record_manifest(cwd, owner, out_arg, watch_args, acknowledge_current=False):
     installs = [] if is_source_checkout(owner) else (discover_claude_installs() + discover_codex_installs())
     info = detect_loaded_info(owner, installs=installs)
     install_hashes = _install_hashes(installs)
-    superseding = superseding_roots(info["host"], owner, info["plugin_root"], install_hashes)
     superseded = []
-    for key in sorted(superseding):
+    for key in sorted(superseding_roots(info["host"], owner, info["plugin_root"], installs, cwd)):
         inst, inst_files = install_hashes[key]
         added, changed, removed = diff_hashes(files, inst_files)
         if added or changed or removed:
             superseded.append(drift_entry(inst, added, changed, removed))
-    if acknowledge_current and superseding:
-        # Adopt the differing current install, or the only current install when the files match.
-        candidates = [Path(e["root"]) for e in superseded] or [install_hashes[k][0]["skill_root"] for k in superseding]
-        if len(candidates) != 1:
-            raise FixedError("several current installs replace the loaded root; record from the new root instead")
-        owner = candidates[0]
-        files = install_hashes[str(owner.resolve())][1]
-        info = detect_loaded_info(owner, installs=installs)
-    elif superseded:
+    if superseded:
         return None, None, superseded
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -815,7 +825,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
         if not loaded_exists and not same_plugin_roots(loaded_host, loaded_root, loaded_plugin_root, install_hashes):
             raise FixedError("recorded skill root is missing and no current install of its plugin replaces it")
         # A current install that replaced the loaded root is always new drift, recorded or not.
-        superseding = superseding_roots(loaded_host, loaded_root, loaded_plugin_root, install_hashes)
+        superseding = superseding_roots(loaded_host, loaded_root, loaded_plugin_root, installs, cwd)
         for root_key, (inst, inst_files) in install_hashes.items():
             added, changed, removed = diff_hashes(baseline_files, inst_files)
             if not (added or changed or removed or (loaded_orphaned and root_key != loaded_key)):
@@ -911,8 +921,6 @@ def main():
     rec = commands.add_parser("record", help="record loaded bmode asset hashes and watched rule files")
     rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
     rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
-    rec.add_argument("--acknowledge-current", action="store_true",
-                     help="after re-reading the files record listed from the new root, record the current install instead")
     chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
@@ -937,14 +945,14 @@ def main():
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
         elif args.command == "record":
-            out_path, manifest, superseded = record_manifest(
-                args.cwd, owner, args.out, args.watch, args.acknowledge_current)
+            out_path, manifest, superseded = record_manifest(args.cwd, owner, args.out, args.watch)
             if out_path is None:
                 for item in superseded:
                     print(f"superseded by: {item['source']} version={item['version'] or item['source']} root={item['root']}")
                     print("\n".join(f"  {kind}: {rel}" for kind in ("added", "changed", "removed") for rel in item[kind]))
                 parser.exit(1, "record: the current install replaced the loaded root. Re-read the listed files "
-                               "from the new root, then rerun record with --acknowledge-current.\n")
+                               "from the new root, then run record, resolve and check with the new root's "
+                               "scripts/assets.py.\n")
             print(f"recorded\t{out_path}\t{len(manifest['files'])}\t{len(manifest['watched'])}")
         elif args.command == "check":
             report = check_drift(args.cwd, owner, args.manifest, args.scan)

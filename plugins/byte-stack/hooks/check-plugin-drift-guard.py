@@ -246,7 +246,8 @@ def main():
             ("chained after assets.py", f'python3 "{current_assets}" list-playbooks && echo "{current_assets}" > prep.sh'),
             ("semicolon after assets.py", f'python3 "{current_assets}" list-playbooks; echo "{current_assets}" > prep.sh'),
             ("pipe to tee", f'echo "{current_assets}" | tee prep.sh'),
-            ("sed in-place", f'sed -i "s|X|{current_assets}|" prep.sh'),
+            ("quoted heredoc keeps a pinned substitution literal",
+             f"cat > helper.sh <<'EOF'\nresult=$(python3 \"{current_assets}\" list-playbooks)\nEOF"),
             ("sh -ec redirect", f'sh -ec \'echo "{current_assets}" > prep.sh\''),
             ("dev/null then real redirect", f'echo hi >/dev/null && echo "{current_assets}" > prep.sh'),
         ):
@@ -260,6 +261,10 @@ def main():
             ("unbalanced quote", f'echo "{current_assets} > prep.sh'),
             ("substituted file contents", f'echo "$(cat "{new_root}/skills/bmode/SKILL.md")" > copy.md'),
             ("backtick contents into heredoc", f"cat > copy.md <<EOF\n`cat {new_root}/skills/bmode/SKILL.md`\nEOF"),
+            ("unquoted heredoc expands a pinned substitution",
+             f"cat > helper.sh <<EOF\nresult=$(python3 \"{current_assets}\" list-playbooks)\nEOF"),
+            ("sed in-place inserting a pin", f'sed -i "s|X|{current_assets}|" prep.sh'),
+            ("sed in-place removing a pin", f'sed -i "s|{current_assets}|assets.py|" prep.sh'),
         ):
             expect(f"Bash warns without denying ({label})", "warn", tool("Bash", command=cmd))
 
