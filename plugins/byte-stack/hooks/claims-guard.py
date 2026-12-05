@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code claims gate for byte-stack: check the facts in an issue, PR or comment body before gh posts it.
 
-PreToolUse (Bash). For each `gh issue create`, `gh issue comment`, `gh pr create`, `gh pr comment`, `gh pr edit` and
+PreToolUse (Bash). For each `gh issue create`, `gh issue comment`, `gh issue edit`, `gh pr create`, `gh pr comment`, `gh pr edit` and
 `gh pr review` in the command (also as the built-in alias `gh issue new` or `gh pr new`, after any leading `cd`, and
 inside `sh -c`; `gh pr create --dry-run` posts nothing and is left alone):
 - `--body-file <file>` (or `--body "$(cat <file>)"`): `<file>.claims` must exist and pass skills/bmode/scripts/check_claims.py,
@@ -26,7 +26,7 @@ from pathlib import Path
 import re
 import sys
 
-POSTS = {("issue", "create"), ("issue", "comment"), ("pr", "create"), ("pr", "comment"), ("pr", "edit"), ("pr", "review")}
+POSTS = {("issue", "create"), ("issue", "comment"), ("issue", "edit"), ("pr", "create"), ("pr", "comment"), ("pr", "edit"), ("pr", "review")}
 ALIASES = {("issue", "new"): ("issue", "create"), ("pr", "new"): ("pr", "create")}  # gh's built-in aliases
 # `gh pr create` flags that take the next word as their value, other than the title and body flags.
 PR_CREATE_VALUE_FLAGS = frozenset({"-a", "--assignee", "-B", "--base", "-H", "--head", "-l", "--label", "-m", "--milestone",

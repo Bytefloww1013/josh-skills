@@ -428,6 +428,13 @@ class GhFormTests(Fixture):
         self.assertIsNone(self.hook("gh issue comment 12 -wb 'Looks good'"))
 
 
+    def test_issue_edit_is_a_post(self):
+        body = self.post("Uses 1.2.3.\n", name="edit.md")
+        self.assertIn("claims file is missing", self.hook(f"gh issue edit 48 --body-file {body}") or "")
+        self.assertIn("1.2.3", self.hook("gh issue edit 48 --body 'Uses 1.2.3'") or "")
+        self.assertIsNone(self.hook("gh issue edit 48 --add-label bug"))
+
+
 class PlaceTests(Fixture):
     """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
 
