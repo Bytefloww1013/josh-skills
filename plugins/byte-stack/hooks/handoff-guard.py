@@ -20,6 +20,18 @@ One script for every event (dispatches on hook_event_name):
                                  runs it too, but never PreCompact, so it has no marker and does nothing.
   UserPromptSubmit, PostToolUse  the main transcript shows a compaction since the guard armed (SessionStart didn't run, before
                                  Claude Code 2.1.323): re-arm it (delete the state), and paste the handoff
+Coordinator budget (josh-skills #49): a main thread with 2 or more Task, Agent or MCP *delegate* calls is a coordinator. Its
+handoff point is min(handoff, COORDINATOR_AT) (default 200000; 0 turns the budget off), with one CONTEXT BUDGET notice at 60% and
+one at 85%. At 100% the pending block above runs, and the guard writes <session_id>.wrap-up: from then on PreToolUse denies Task,
+Agent and MCP delegate tools for the rest of the session, after a compaction too, so the next issue starts in a fresh session
+(josh-skills #25). Delete the marker to clear it. The role, the notices sent and the output ledger live in <session_id>.budget.
+  PostToolUse                    a Bash result over HANDOFF_OUTPUT_AT bytes (default 4096; 0 turns the cap off) is cut to its first
+                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput). The bytes kept of each Bash and Read
+                                 result add up in the ledger the budget notices print.
+  PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A report under a
+                                 runs/ or reports/ folder with a ## Summary block: a whole-file Read is narrowed to the block, and a
+                                 whole-file cat or a sed range over REPORT_SED_LINES lines (or with no numeric bound) is denied with
+                                 the check-report.py --summary command.
 There is no update step and no Stop handler: a finished `-p` task never needed the compaction, and an interactive session's next
 prompt carries the notice.
 Context size is the last main-thread response's, counting only its last model iteration (an advisor call adds more; see
@@ -29,13 +41,14 @@ A handoff is this session's only if its name ends with the session tag (handoff-
 name the notices give) or this session's own Write or Edit made it. handoff/ is shared by every session in the checkout, so the
 newest file there is often another session's (Nov 13 2026: a parallel session's handoff-20261113-003000.md was recorded, and
 pasted back, in place of this session's 001459).
-State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or set HANDOFF_AT=0 to switch the guard off.
+State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or set HANDOFF_AT=0 to switch the whole guard off
+(budget, wrap-up, output caps and report gate included).
 The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py, registered in its hooks/hooks.json,
 so every project that enables the plugin has the guard. A project may also commit a byte-identical copy at
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (bphs-connect does: cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
 """
-import json, math, os, re, subprocess, sys, time
+import json, math, os, re, shlex, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -62,6 +75,16 @@ SHELL_KEYWORDS = {"do"}  # stripped so the command after it is checked: `for p i
 RESUME_MAX_CHARS = 9000  # hook additionalContext is capped near 10k
 GIT_OK = {"status", "log", "diff", "add", "commit", "rev-parse", "show", "branch", "check-ignore"}
 KEEP = 3  # handoffs kept on disk where handoff/ is gitignored or outside git (the user's rule, Oct 19 2026)
+# Coordinator budget (josh-skills #49). On Dec 4 2026 a coordinator ran an issue queue in one session from 53.5k to a 372k
+# compaction; the guard's only signal came at 366k. 200000 is 55% of that rescue point and would have fired four hours earlier.
+COORDINATOR_AT = 200_000
+TIERS = (60, 85)        # CONTEXT BUDGET notices, in percent of the budget; 100% is the pending block
+DELEGATES = 2           # main-thread delegate calls that make a session a coordinator
+OUTPUT_AT = 4096        # Bash result cap in bytes: first 3/4 and last 1/4 (in that session Bash was 82% of 540 KB tool output)
+READ_LINES = 200        # Read cap in lines
+REPORT_SED_LINES = 60   # the longest sed range of a report with a ## Summary block
+NOT_TEXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb"}
+CHECK_REPORT = Path(__file__).resolve().parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
 
 
 def project_root(cwd):
@@ -316,12 +339,263 @@ def prune(root):
             old.unlink(missing_ok=True)
 
 
+OUT = {}  # the one hookSpecificOutput this run prints: a capped Bash result and a notice share it
+
+
 def say(event, text, **extra):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text, **extra}}))
+    o = OUT.setdefault("hookSpecificOutput", {"hookEventName": event})
+    if text:
+        o["additionalContext"] = f"{o['additionalContext']}\n\n{text}" if o.get("additionalContext") else text
+    o.update(extra)
 
 
 def deny(reason):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
+    say("PreToolUse", None, permissionDecision="deny", permissionDecisionReason=reason)
+    return True
+
+
+def env_switch(name, default):
+    """An env var in which 0 means off: digits are taken as they are (0 included), anything else gives the default."""
+    value = os.environ.get(name, "").strip()
+    return int(value) if value.isdigit() else default
+
+
+def is_delegate(tool):
+    """Task, Agent, or an MCP tool with delegate in its name (a host's delegate_task). TaskStop, task_cancel and the like aren't."""
+    return tool in ("Task", "Agent") or (tool.startswith("mcp__") and "delegate" in tool.lower())
+
+
+def wrap_up_file(sid):
+    return STATE_DIR / f"{sid}.wrap-up"
+
+
+def load_budget(sid):
+    """The sidecar that outlives the state file (which both compaction paths delete): role, notices sent, output ledger."""
+    try:
+        side = json.loads((STATE_DIR / f"{sid}.budget").read_text())
+        return side if isinstance(side, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_budget(sid, side):
+    (STATE_DIR / f"{sid}.budget").write_text(json.dumps(side))
+
+
+def count_delegates(transcript, side):
+    """Count main-thread delegate tool_use blocks, reading on from where the last scan stopped (side["scanned"], a byte offset of
+    a whole line). Sticky: once DELEGATES is reached the session stays a coordinator. Returns True for a coordinator."""
+    if side.get("coordinator"):
+        return True
+    try:
+        with open(transcript, "rb") as f:
+            size = f.seek(0, 2)
+            start = side.get("scanned", 0) if side.get("scanned", 0) <= size else 0
+            f.seek(start)
+            chunk = f.read()
+    except (OSError, TypeError):
+        return False
+    end = chunk.rfind(b"\n") + 1
+    count = side.get("delegates", 0) if start else 0
+    for line in chunk[:end].splitlines():
+        if b'"tool_use"' not in line or not (b'"Task"' in line or b'"Agent"' in line or b"delegate" in line.lower()):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") != "assistant" or e.get("isSidechain"):
+            continue
+        content = (e.get("message") or {}).get("content")
+        count += sum(1 for c in content if isinstance(c, dict) and c.get("type") == "tool_use" and is_delegate(str(c.get("name", "")))) if isinstance(content, list) else 0
+    side.update(scanned=start + end, delegates=count, coordinator=count >= DELEGATES)
+    return side["coordinator"]
+
+
+def kb(n):
+    return f"{n / 1024:.1f} KB"
+
+
+def ledger_text(side):
+    cut = f", {kb(side['cut'])} cut by the {kb(env_switch('HANDOFF_OUTPUT_AT', OUTPUT_AT))} cap" if side.get("cut") else ""
+    return f"tool output this session {kb(side.get('kept', 0))}{cut}"
+
+
+def cut_text(text, budget):
+    """text cut to at most budget UTF-8 bytes: the first 3/4 and the last 1/4 around a truncated marker. (text, bytes cut)."""
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= budget:
+        return text, 0
+    note = "\n[truncated by the handoff guard: {} bytes cut from the middle; rerun narrower (rg, head, tail, sed -n), or set HANDOFF_OUTPUT_AT=0]\n"
+    tail = budget // 4
+    head = max(0, budget - tail - len(note.format(len(raw)).encode()))
+    gone = len(raw) - head - tail
+    return raw[:head].decode("utf-8", "ignore") + note.format(gone) + raw[len(raw) - tail:].decode("utf-8", "ignore"), gone
+
+
+def cap_output(data, sid):
+    """PostToolUse of Bash or Read: cut a Bash result over the cap (stdout and stderr share it, stderr keeps up to a quarter) and add
+    the bytes kept to the ledger. Every other key of the result (interrupted, isImage, ...) is sent back as it came."""
+    tool, resp = data.get("tool_name"), data.get("tool_response")
+    if tool not in ("Bash", "Read") or not isinstance(resp, dict):
+        return
+    side = load_budget(sid)
+    cap = env_switch("HANDOFF_OUTPUT_AT", OUTPUT_AT)
+    if tool == "Read":
+        kept, gone = len(str((resp.get("file") or {}).get("content", "")).encode()), 0
+    else:
+        out, err = str(resp.get("stdout") or ""), str(resp.get("stderr") or "")
+        size_out, size_err = len(out.encode()), len(err.encode())
+        gone = 0
+        if cap and not resp.get("isImage") and size_out + size_err > max(cap, 1024):
+            cap = max(cap, 1024)
+            err_room = min(size_err, cap // 4)
+            out_room = cap - err_room
+            if size_out < out_room:
+                err_room = cap - size_out
+            new_out, cut_out = cut_text(out, out_room)
+            new_err, cut_err = cut_text(err, err_room)
+            gone = cut_out + cut_err
+            if gone:
+                say("PostToolUse", None, updatedToolOutput={**resp, "stdout": new_out, "stderr": new_err})
+                out, err = new_out, new_err
+        kept = len(out.encode()) + len(err.encode())
+    side.update(kept=side.get("kept", 0) + kept, cut=side.get("cut", 0) + gone)
+    save_budget(sid, side)
+
+
+def summary_block(lines):
+    """(first, last): 1-based lines of a report's ## Summary heading and of the block's last non-blank line, or None."""
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"## Summary\s*", line):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## ") and not lines[j].startswith("````"):
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():
+                j -= 1
+            return i + 1, j
+    return None
+
+
+def report_summary(path, cwd):
+    """(path, lines, block) for a Markdown report under a runs/ or reports/ folder that has a ## Summary block, else None."""
+    p = Path(path).expanduser()
+    p = p if p.is_absolute() else Path(cwd, p)
+    if p.suffix != ".md" or not ({"runs", "reports"} & set(p.parts[:-1])):
+        return None
+    try:
+        if not p.is_file() or p.stat().st_size > 2_000_000:
+            return None
+        lines = p.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    block = summary_block(lines)
+    return (p, lines, block) if block else None
+
+
+def summary_command(path):
+    script = CHECK_REPORT if CHECK_REPORT.is_file() else "<bmode directory>/references/briefs/check-report.py"
+    return f"python3 {shlex.quote(str(script))} --summary {shlex.quote(str(path))}"
+
+
+def sed_lines(script):
+    """Lines a `sed -n` script prints when every part is a numeric `N` or `N,Mp`; None when a part has no numeric bound."""
+    total = 0
+    for part in filter(None, (s.strip() for s in script.split(";"))):
+        m = re.fullmatch(r"(\d+)(?:,(\d+))?p", part)
+        if not m:
+            return None
+        total += max(0, int(m.group(2) or m.group(1)) - int(m.group(1)) + 1)
+    return total
+
+
+def report_reads(cmd):
+    """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command; lines is what a `sed -n` prints."""
+    for line in cmd.splitlines():
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            continue
+        seg = []
+        for tok in tokens + [";"]:
+            if tok and set(tok) <= set(";|&()"):
+                words = seg
+                seg = []
+                while words and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in ("rtk", "command")):
+                    words = words[1:]
+                if any(w.startswith(">") for w in words):  # written to a file, not read into the context
+                    continue
+                if words[:1] == ["cat"]:
+                    for w in words[1:]:
+                        if not w.startswith("-"):
+                            yield "cat", w, None
+                elif words[:1] == ["sed"]:
+                    quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
+                    for w in rest:
+                        if w in ("-n", "--quiet", "--silent"):
+                            quiet = True
+                        elif w.startswith("-i") or w.startswith("--in-place"):
+                            inplace = True
+                        elif w in ("-e", "--expression"):
+                            scripts.append(next(rest, ""))
+                        elif w.startswith("-") and not w.startswith("--"):
+                            quiet |= "n" in w[1:]
+                            inplace |= "i" in w[1:]
+                            if w.endswith("e"):
+                                scripts.append(next(rest, ""))
+                        elif not scripts:
+                            scripts.append(w)
+                        else:
+                            files.append(w)
+                    if not inplace:
+                        lines = sed_lines(";".join(scripts)) if quiet else None
+                        for f in files:
+                            yield "sed", f, lines
+            else:
+                seg.append(tok)
+
+
+def gate_reads(data):
+    """PreToolUse: keep reports to their summary and big files to READ_LINES. Returns True when the call is denied."""
+    tool, inp, cwd = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
+    if tool == "Bash":
+        for kind, f, lines in report_reads(str(inp.get("command", ""))):
+            found = report_summary(f, cwd)
+            if found and (kind == "cat" or lines is None or lines > REPORT_SED_LINES):
+                what = "a whole-file cat" if kind == "cat" else ("a sed with no numeric bound" if lines is None else f"a {lines}-line sed range")
+                return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
+                            f"{summary_command(found[0])}. For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
+        return False
+    if tool != "Read" or not inp.get("file_path"):
+        return False
+    path = Path(str(inp["file_path"])).expanduser()
+    if inp.get("pages") or path.suffix.lower() in NOT_TEXT:
+        return False
+    found = report_summary(path, cwd)
+    if found and inp.get("offset") is None and inp.get("limit") is None:
+        first, last = found[2]
+        say("PreToolUse", f"The handoff guard narrowed this Read of a report to its ## Summary block (lines {first}-{last} of {len(found[1])}). "
+            "Read other sections with offset and limit.", updatedInput={**inp, "offset": first, "limit": last - first + 1})
+        return False
+    cap = env_switch("HANDOFF_OUTPUT_AT", OUTPUT_AT)
+    limit = inp.get("limit")
+    if not cap or (isinstance(limit, int) and limit <= READ_LINES):
+        return False
+    try:
+        p = path if path.is_absolute() else Path(cwd, path)
+        if p.stat().st_size > 50_000_000:
+            return False
+        with open(p, "rb") as f:
+            total = sum(1 for _ in f)
+    except OSError:
+        return False
+    start = inp.get("offset") if isinstance(inp.get("offset"), int) else 1
+    if total - max(start, 1) + 1 > READ_LINES:
+        say("PreToolUse", f"The handoff guard capped this Read at {READ_LINES} lines (the file has {total}). Read further with offset, "
+            "or search with Grep or rg. HANDOFF_OUTPUT_AT=0 turns the cap off.", updatedInput={**inp, "limit": READ_LINES})
+    return False
 
 
 def bash_allowed(cmd):
@@ -355,7 +629,7 @@ def pre_tool(data, state, root):
     if tool == "Bash" and bash_allowed(inp.get("command", "")):
         return
     path = state.get("path") or handoff_path(root, data.get("session_id", "unknown"))
-    deny(f"Context passed {state.get('at', 'the handoff')} tokens: only handoff work is allowed now. Run the {SKILL} skill (write exactly {path} with the Write tool, check it, commit it unless handoff/ is gitignored), then carry on with the task.")
+    return deny(f"Context passed {state.get('at', 'the handoff')} tokens: only handoff work is allowed now. Run the {SKILL} skill (write exactly {path} with the Write tool, check it, commit it unless handoff/ is gitignored), then carry on with the task.")
 
 
 def resume_text(path):
@@ -405,6 +679,19 @@ def main():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     sfile = STATE_DIR / f"{sid}.json"
     state = json.loads(sfile.read_text()) if sfile.exists() else {"status": "off"}
+
+    if event == "PreToolUse":
+        # Wrap-up first: it holds for the rest of the session, through a compaction, with no transcript read.
+        marker = wrap_up_file(sid)
+        if is_delegate(data.get("tool_name", "")) and marker.exists():
+            deny(f"Coordinator wrap-up: this session passed its context budget and handed off, so {data.get('tool_name')} is blocked for the rest of "
+                 "the session (josh-skills #25). Finish the current issue here (reads, edits, checks and merges still work), then start the next "
+                 f"issue in a fresh session. To clear it, delete {marker}.")
+            return
+        if gate_reads(data):
+            return
+    if event == "PostToolUse":
+        cap_output(data, sid)
 
     transcript = data.get("transcript_path", "")
     if event == "PreCompact":
@@ -477,11 +764,39 @@ def main():
     measure = state["status"] == "off"
     if measure and event in ("UserPromptSubmit", "PostToolUse"):
         autocompact, handoff_at, _, _ = thresholds(model, root, ceiling)
-        if tokens >= handoff_at:
+        # A coordinator's budget is the lower of the handoff point and COORDINATOR_AT. The transcript is scanned for delegate
+        # calls only from 60% of that budget on, and incrementally, so a short session never reads it.
+        coord_at, side, coordinator = env_switch("COORDINATOR_AT", COORDINATOR_AT), None, False
+        budget = min(handoff_at, coord_at) if coord_at else handoff_at
+        if coord_at and tokens >= budget * TIERS[0] // 100:
+            side = load_budget(sid)
+            was = dict(side)
+            coordinator = count_delegates(transcript, side)
+        budget = budget if coordinator else handoff_at
+        if tokens >= budget:
             now = time.time()
             path = str(handoff_path(root, sid))
-            sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": handoff_at, "path": path}))
-            return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.")
+            sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": budget, "path": path}))
+            wrap = ""
+            if coordinator:
+                wrap_up_file(sid).write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget\n")
+                save_budget(sid, side)
+                wrap = (f" This session is a coordinator ({side.get('delegates')} delegate calls) and reached its {budget}-token budget (COORDINATOR_AT; "
+                        f"{ledger_text(side)}): after the handoff, Task, Agent and MCP delegate tools stay blocked for the rest of the session, "
+                        f"after a compaction too. Finish the current issue, then start the next one in a fresh session (josh-skills #25). "
+                        f"Delete {wrap_up_file(sid)} to clear that.")
+            return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.{wrap}")
+        if coordinator:
+            tier = max((t for t in TIERS if tokens >= budget * t // 100 and t not in side.get("tiers", [])), default=None)
+            if tier:
+                side["tiers"] = sorted(set(side.get("tiers", [])) | {t for t in TIERS if t <= tier})
+                save_budget(sid, side)
+                step = ("keep reports to their ## Summary (check-report.py --summary) and run each next issue in a fresh child or session (josh-skills #25)"
+                        if tier < TIERS[-1] else "start no new issue in this context: finish the current one, then hand off")
+                return say(event, f"CONTEXT BUDGET {tier}%: context is {tokens} of this coordinator's {budget}-token budget ({budget - tokens} left; "
+                                  f"{ledger_text(side)}). Next: {step}. At 100% a handoff is required and delegate tools stay blocked for the rest of the session.")
+        if side is not None and side != was:
+            save_budget(sid, side)
 
     if state["status"] == "pending" and event == "PostToolUse":
         # This session's own Write or Edit of a handoff marks that file as its own, whatever it is named.
@@ -512,3 +827,6 @@ if __name__ == "__main__":
         main()
     except Exception as exc:  # never break the session over a guard bug
         print(f"handoff-guard: {exc}", file=sys.stderr)
+    finally:  # also on PreCompact's exit 2, which prints nothing here
+        if OUT:
+            print(json.dumps(OUT))
