@@ -420,6 +420,14 @@ class GhFormTests(Fixture):
                 self.assertIsNone(self.hook(command))
 
 
+    def test_a_body_in_a_short_flag_bundle_is_read_on_every_post(self):
+        for command in ("gh pr review 3 -ab 'Uses 1.2.3'", "gh issue comment 12 -wb 'Uses 1.2.3'",
+                        "gh pr comment 3 -wbUses-1.2.3", "gh issue create -wt 'Bump to 1.2.3' --body ok"):
+            with self.subTest(command=command):
+                self.assertIn("1.2.3", self.hook(command) or "")
+        self.assertIsNone(self.hook("gh issue comment 12 -wb 'Looks good'"))
+
+
 class PlaceTests(Fixture):
     """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
 

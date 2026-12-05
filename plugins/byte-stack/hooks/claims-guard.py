@@ -143,6 +143,19 @@ def post_args(words):
                 flags[name] = value
             k += 1
             continue
+        if command != ("pr", "create") and len(w) > 2 and w[0] == "-" and w[1] != "-":
+            at = next((j for j, c in enumerate(w[1:], 1) if c in "tbF"), None)
+            if at is not None and at > 1:  # a bundle such as -ab or -wb: the first t, b or F takes the rest or the next word
+                name = names[f"-{w[at]}"]
+                if w[at + 1:]:
+                    flags[name] = w[at + 1:]
+                    k += 1
+                elif k + 1 < len(rest):
+                    flags[name] = rest[k + 1]
+                    k += 2
+                else:
+                    k += 1
+                continue
         if w == "--dry-run" or w.startswith("--dry-run="):
             dry_run = w in ("--dry-run", "--dry-run=true", "--dry-run=1", "--dry-run=t", "--dry-run=T",
                             "--dry-run=TRUE", "--dry-run=True")  # the last one wins, as in gh
