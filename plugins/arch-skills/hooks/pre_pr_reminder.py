@@ -14,14 +14,16 @@ are skipped. A simple command opens a PR when its command word, after any
 `VAR=x`, `bash`/`sh` and their options, or `env` and its options, is `gh pr
 create` or a file whose name ends in `pr-create.sh`. A `gh pr create` that the
 split does not find (inside `bash -c '...'` or `$(...)`) still counts, with an
-unknown base.
+unknown base; the argument words of a found PR command are not searched for it,
+unless they hold a `$(...)` or backquotes.
 
 The reminder is left out when every PR the command opens is known to be
 docs-only: every file its branch changes against its base is a doc file
 (DOC_EXTENSIONS). Each PR's repo is the last `cd <dir>` before it (else the
-hook's cwd, or first workspacePath on Antigravity) and its base is its own
-`--base`/`--base=`/`-B`, else origin's default branch (origin/HEAD). If git
-can't answer, the reminder is shown.
+hook's cwd, or first workspacePath on Antigravity); after `env -C`/`--chdir` it
+is unknown. Its base is its own `--base`/`--base=`/`-B`, read with the values of
+gh pr create's other options skipped, else origin's default branch
+(origin/HEAD). If git can't answer, the reminder is shown.
 
 Claude Code: hooks/hooks.json has two handlers. `if: "Bash(gh pr create*)"`
 runs this script as it is; `if: "Bash(*pr-create.sh*)"` runs it with
@@ -59,7 +61,11 @@ SHELLS = {"bash", "sh"}
 OPERATORS = ("&&", "||", "|&", ";;", "&", "|", ";", "(", ")")  # longest first
 REDIRECTS = ("&>>", "<<<", "<<-", "&>", "<<", ">>", "<&", ">&", "<>", ">|", "<", ">")  # longest first
 ENV_VALUE_FLAGS = "uCSP"  # env -u NAME, -C DIR, -S STRING, -P PATH
-ENV_VALUE_OPTIONS = {"--unset", "--chdir", "--split-string"}
+ENV_VALUE_OPTIONS = {"--unset", "--chdir", "--split-string"}  # an unambiguous prefix (`--ch`) works too
+# gh pr create's options that take a value (`gh pr create --help`), short and long.
+GH_VALUE_FLAGS = "aBbFHlmprTtR"
+GH_VALUE_OPTIONS = {"--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project",
+                    "--recover", "--reviewer", "--template", "--title", "--repo"}
 SHELL_VALUE_OPTIONS = {"--rcfile", "--init-file"}
 # Separators after which a subcommand starting with `gh pr create` was seen to run the `Bash(gh pr create*)` handler
 # in a real Claude Code session (None is the start of the command line).
@@ -149,8 +155,8 @@ def unquote(text):
 
 
 def tokenize(cmd):
-    """Returns (tokens, plain). Each token is (kind, value, start) with kind "word", "op" (OPERATORS or "\\n") or
-    "redir" (REDIRECTS). `plain` is False when the command has a comment, a heredoc, a line continuation, a
+    """Returns (tokens, plain). Each token is (kind, value, start, end) with kind "word", "op" (OPERATORS or "\\n") or
+    "redir" (REDIRECTS), and `cmd[start:end]` its text. `plain` is False when the command has a comment, a heredoc, a line continuation, a
     substitution or an unclosed quote: shapes where Claude Code's split was not checked."""
     tokens, heredocs = [], []
     plain = True
@@ -167,7 +173,7 @@ def tokenize(cmd):
             end = cmd.find("\n", i)
             i = n if end < 0 else end
         elif c == "\n":
-            tokens.append(("op", "\n", i))
+            tokens.append(("op", "\n", i, i + 1))
             i += 1
             for delimiter, strip_tabs in heredocs:  # heredoc bodies follow the line that opened them
                 while i < n:
@@ -180,13 +186,13 @@ def tokenize(cmd):
             heredocs = []
         elif any(cmd.startswith(r, i) for r in REDIRECTS):
             op = next(r for r in REDIRECTS if cmd.startswith(r, i))
-            tokens.append(("redir", op, i))
+            tokens.append(("redir", op, i, i + len(op)))
             i += len(op)
             if cmd.startswith("(", i):
                 plain = False  # process substitution
         elif any(cmd.startswith(o, i) for o in OPERATORS):
             op = next(o for o in OPERATORS if cmd.startswith(o, i))
-            tokens.append(("op", op, i))
+            tokens.append(("op", op, i, i + len(op)))
             i += len(op)
         else:
             start = i
@@ -211,22 +217,22 @@ def tokenize(cmd):
             if tokens and tokens[-1][0] == "redir" and tokens[-1][1] in ("<<", "<<-"):
                 plain = False
                 heredocs.append((unquote(text), tokens[-1][1] == "<<-"))
-            tokens.append(("word", unquote(text), start))
+            tokens.append(("word", unquote(text), start, i))
     return tokens, plain
 
 
 def simple_commands(tokens):
-    """Yields (words, separator before it, scope, start of its first word in the command, first token was a word),
-    with redirects and their targets left out. `scope` is a tuple of ids, one per open `(`: two commands share a
-    subshell when they have the same scope."""
-    words, separator, start, lead_is_word = [], None, None, None
+    """Yields (words, separator before it, scope, start of its first word in the command, first token was a word,
+    (start, end) of each word in the command), with redirects and their targets left out. `scope` is a tuple of ids,
+    one per open `(`: two commands share a subshell when they have the same scope."""
+    words, spans, separator, start, lead_is_word = [], [], None, None, None
     scope, opened = (), 0
     skip_next_word = False
-    for kind, value, pos in tokens:
+    for kind, value, pos, end in tokens:
         if kind == "op":
             if words:
-                yield words, separator, scope, start, lead_is_word
-            words, separator, start, lead_is_word = [], value, None, None
+                yield words, separator, scope, start, lead_is_word, spans
+            words, spans, separator, start, lead_is_word = [], [], value, None, None
             if value == "(":
                 opened += 1
                 scope += (opened,)
@@ -244,12 +250,15 @@ def simple_commands(tokens):
             if not words:
                 start = pos
             words.append(value)
+            spans.append((pos, end))
     if words:
-        yield words, separator, scope, start, lead_is_word
+        yield words, separator, scope, start, lead_is_word, spans
 
 
 def skip_env_options(words, i):
-    """Index of the command word after `env`'s options and `VAR=x` words."""
+    """(index of the command word after `env`'s options and `VAR=x` words, True when an option changes the
+    directory: `-C DIR`, `-CDIR`, `--chdir DIR`, `--chdir=DIR`)."""
+    moved = False
     while i < len(words):
         w = words[i]
         if ASSIGNMENT.match(w):
@@ -258,18 +267,22 @@ def skip_env_options(words, i):
             i += 1
             while i < len(words) and ASSIGNMENT.match(words[i]):
                 i += 1
-            return i
-        elif w in ENV_VALUE_OPTIONS:
-            i += 2
-        elif w.startswith("--") or w == "-":
-            i += 1
-        elif w.startswith("-"):
+            return i, moved
+        elif w.startswith("--"):
+            name, eq, _ = w.partition("=")
+            option = next((o for o in ENV_VALUE_OPTIONS if len(name) > 2 and o.startswith(name)), None)
+            moved = moved or option == "--chdir"
+            i += 2 if option and not eq else 1
+        elif w.startswith("-") and w != "-":
             flags = w[1:]
             takes_value = next((k for k, f in enumerate(flags) if f in ENV_VALUE_FLAGS), None)
+            moved = moved or (takes_value is not None and flags[takes_value] == "C")
             i += 2 if takes_value == len(flags) - 1 else 1
+        elif w == "-":
+            i += 1
         else:
-            return i
-    return i
+            return i, moved
+    return i, moved
 
 
 def skip_shell_options(words, i):
@@ -294,32 +307,51 @@ def skip_shell_options(words, i):
 
 
 def command_of(words):
-    """(command word, its arguments) after `VAR=x`, shell keywords, `env` and `bash`/`sh` with their options, or
-    (None, []) when there is none or it is a command string."""
-    i = 0
+    """(command word, its arguments, moved) after `VAR=x`, shell keywords, `env` and `bash`/`sh` with their options,
+    or (None, [], moved) when there is none or it is a command string. `moved` is True when `env` changes the
+    directory, so the command's repo is unknown."""
+    i, moved = 0, False
     while i < len(words) and (ASSIGNMENT.match(words[i]) or words[i] in KEYWORDS):
         i += 1
     while i < len(words) and os.path.basename(words[i]) in SHELLS | {"env"}:
         launcher, i = os.path.basename(words[i]), i + 1
-        i = skip_env_options(words, i) if launcher == "env" else skip_shell_options(words, i)
+        if launcher == "env":
+            i, chdir = skip_env_options(words, i)
+            moved = moved or chdir
+        else:
+            i = skip_shell_options(words, i)
         if i is None:
-            return None, []
+            return None, [], moved
     if i >= len(words):
-        return None, []
-    return words[i], words[i + 1:]
+        return None, [], moved
+    return words[i], words[i + 1:], moved
 
 
 def base_of(args):
-    """(known, base): the last `--base X`, `--base=X`, `-B X` or `-BX` in the arguments, None for the default branch.
-    Not known when the value is missing or holds `$`."""
-    base = None
-    for k, a in enumerate(args):
-        if a in ("--base", "-B"):
-            base = args[k + 1] if k + 1 < len(args) else "$"
-        elif a.startswith("--base="):
-            base = a.split("=", 1)[1]
-        elif a.startswith("-B") and len(a) > 2:
-            base = a[2:]
+    """(known, base): the last `--base X`, `--base=X`, `-B X`, `-BX` or `-B=X` option in the arguments, None for the
+    default branch. Values of the other options in GH_VALUE_OPTIONS/GH_VALUE_FLAGS are skipped, so `--body --base=x`
+    sets no base. Not known when the value is missing or holds `$`."""
+    base, k = None, 0
+    while k < len(args):
+        a, k = args[k], k + 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in GH_VALUE_OPTIONS and not eq:
+                value, k = (args[k], k + 1) if k < len(args) else ("$", k)
+            if name == "--base":
+                base = value
+        elif a.startswith("-") and len(a) > 1:
+            for j, flag in enumerate(a[1:], 2):
+                if flag in GH_VALUE_FLAGS:
+                    value = a[j:]
+                    value = value[1:] if value.startswith("=") else value
+                    if j == len(a):
+                        value, k = (args[k], k + 1) if k < len(args) else ("$", k)
+                    if flag == "B":
+                        base = value
+                    break
     return (False, None) if base is not None and (not base or "$" in base) else (True, base)
 
 
@@ -329,10 +361,19 @@ def find_prs(cmd, cwd):
     tokens, plain = tokenize(cmd)
     segments = list(simple_commands(tokens))
     wrappers, ghs = [], []
+    rest = list(cmd)  # the command with the words of found PR commands blanked, for the fallback search
     repos = {(): cwd}  # the repo after the last `cd` in each subshell scope; None when a `cd` can't be followed
-    for words, _sep, scope, _start, _lead in segments:
+    for words, _sep, scope, _start, _lead, spans in segments:
         repo = next(repos[scope[:k]] for k in range(len(scope), -1, -1) if scope[:k] in repos)
-        name, args = command_of(words)
+        name, args, moved = command_of(words)
+        if moved:
+            repo = None  # `env -C DIR`: the hook does not follow DIR
+        is_wrapper = bool(name) and os.path.basename(name).endswith(WRAPPER_SUFFIX)
+        is_gh = name == "gh" and args[:2] == ["pr", "create"]
+        if is_wrapper or is_gh:
+            for a, b in spans[len(words) - len(args) - 1:]:
+                if "$(" not in cmd[a:b] and "`" not in cmd[a:b]:  # a substitution may run a real gh pr create
+                    rest[a:b] = " " * (b - a)
         if name == "cd":
             target = [a for a in args if a != "--"]
             path = target[0] if target else ""
@@ -341,14 +382,14 @@ def find_prs(cmd, cwd):
             else:
                 path = os.path.expanduser(path)
                 repos[scope] = path if os.path.isabs(path) else None if repo is None else os.path.join(repo, path)
-        elif name and os.path.basename(name).endswith(WRAPPER_SUFFIX):
+        elif is_wrapper:
             known, base = base_of(args)
             wrappers.append((repo, base, known and repo is not None))
-        elif name == "gh" and args[:2] == ["pr", "create"]:
+        elif is_gh:
             known, base = base_of(args[2:])
             ghs.append((repo, base, known and repo is not None))
-    if not ghs and PR_CREATE.search(cmd):
-        ghs.append((None, None, False))  # inside a command string or substitution: base unknown
+    if PR_CREATE.search("".join(rest)):
+        ghs.append((None, None, False))  # inside a command string, substitution or heredoc: base unknown
     return wrappers, ghs, plain, segments
 
 
@@ -359,7 +400,7 @@ def direct_handler_runs(cmd, plain, segments):
     is False, so the `--wrapper` handler reminds (twice is better than never)."""
     if not plain or any(words[0] in COMPOUND_WORDS for words, *_ in segments):
         return False
-    for words, separator, scope, start, lead_is_word in segments:
+    for words, separator, scope, start, lead_is_word, _spans in segments:
         if (separator in DIRECT_HANDLER_SEPARATORS and not scope and lead_is_word
                 and words[:3] == ["gh", "pr", "create"] and cmd.startswith("gh pr create", start)):
             return True

@@ -478,6 +478,33 @@ class CommandSplitTest(unittest.TestCase):
         self.check("cd $REPO && bash scripts/pr-create.sh --base same-code", True)
         self.check("bash -c 'gh pr create --base same-code'", True)
 
+    def test_option_values_are_not_base_flags(self):
+        self.check("bash scripts/pr-create.sh --base main --body '--base=same-code'", True)
+        self.check("bash scripts/pr-create.sh --base main -b --base=same-code", True)
+        self.check("gh pr create --base main --title -B --body-file=x -t '-Bsame-code'", True)
+        self.check("bash scripts/pr-create.sh --title t --base same-code", False)
+        self.check("bash scripts/pr-create.sh -dB same-code", False)
+        self.check("bash scripts/pr-create.sh -B=same-code --body=--base=main", False)
+
+    def test_env_chdir_makes_the_repo_unknown(self):
+        docs, code = self.root / "docs", self.root / "code"
+        make_branch(docs, ["docs/a.md"])
+        make_branch(code, ["src/app.py"])
+        self.check("bash scripts/pr-create.sh --base main", False, cwd=docs)
+        for start, other in ((docs, code), (code, docs)):
+            for form in (f"-C {other}", f"-C{other}", f"--chdir {other}", f"--chdir={other}", f"--ch {other}"):
+                self.check(f"env {form} bash scripts/pr-create.sh --base main", True, cwd=start)
+                self.check(f"env {form} gh pr create --base main", True, cwd=start)
+
+    def test_pr_text_in_a_found_commands_arguments_is_not_a_pr(self):
+        docs = self.root / "docs"
+        make_branch(docs, ["docs/a.md"])
+        self.check("bash scripts/pr-create.sh --base main --title 'Document gh pr create'", False, cwd=docs)
+        self.check("gh pr create --base main --body 'run gh pr create'", False, cwd=docs)
+        self.check("bash scripts/pr-create.sh --base main; bash -c 'gh pr create --base main'", True, cwd=docs)
+        self.check("gh pr create --base main; bash -c 'gh pr create --base main'", True, cwd=docs)
+        self.check("bash scripts/pr-create.sh --base main --body \"$(gh pr create)\"", True, cwd=docs)
+
     def test_cd_applies_to_later_commands_in_the_same_shell(self):
         other = self.root / "elsewhere"
         other.mkdir()
