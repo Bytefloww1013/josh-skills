@@ -9,7 +9,9 @@ required headings and the allowed status or verdict values from the template's r
 the template stays the one source. Fails when the report misses a heading, has no status or
 verdict line, gives a value the template doesn't allow, or names no `path:line` place where one
 is needed. For docs-review-refuter it also reads the JSON verdict list: each entry needs an index,
-`upheld` or `refuted`, and evidence with a `path:line`. When the template's report has a
+`upheld` or `refuted`, and evidence with a `path:line`. For claims-refuter it reads the same list
+through check_claims.py: each entry needs its index, the claim's digest, evidence and an `upheld`
+verdict; a missing or `refuted` verdict fails, since that claim can't be posted. When the template's report has a
 `## Summary` heading, the report needs an exact `## Summary` line outside a code fence, and its
 block (up to the next `## ` heading) 1 to 12 lines from its first non-blank line to its last,
 blank lines between them included. Prints one line per problem, then PASS or FAIL. Exit 0 on
@@ -25,6 +27,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 sys.dont_write_bytecode = True
 from assets import resolve
+from check_claims import read_verdicts, refuter_problems
 
 
 def template_text(name):
@@ -131,6 +134,8 @@ def main():
 
     if role == "docs-review-refuter":
         problems += verdicts(report)
+    if role == "claims-refuter":
+        problems += refuter_problems(read_verdicts(report))
     needs_place = {
         "scout": True,
         "reviewer": "No findings." not in report and value != "PASS",
