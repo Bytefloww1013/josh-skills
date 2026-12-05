@@ -226,6 +226,7 @@ def main():
             ("test then fixed text", f'test -f "{current_assets}" && printf "exists\\n" > status.txt'),
             ("read-only python open", f"""python3 -c 'print(open("{current_assets}").read())'"""),
             ("cat a cached file", f'cat "{new_root}/skills/bmode/SKILL.md" | head -5'),
+            ("perl with -M and -I flags", f"perl -Mstrict -Ilib -e 'print \"{current_assets}\"'"),
         ):
             expect(f"Bash allows {label} silently", "silent", tool("Bash", command=cmd))
 
@@ -252,6 +253,8 @@ def main():
             ("python stdin script write", f"python3 - <<'PY'\nfrom pathlib import Path\nPath('h.sh').write_text('{current_assets}')\nPY"),
             ("URL echoed into a file", "echo 'https://example.test/" + cache_rel("shop", "byte-stack", "2.4.0") + "' > urls.txt"),
             ("unbalanced quote", f'echo "{current_assets} > prep.sh'),
+            ("substituted file contents", f'echo "$(cat "{new_root}/skills/bmode/SKILL.md")" > copy.md'),
+            ("backtick contents into heredoc", f"cat > copy.md <<EOF\n`cat {new_root}/skills/bmode/SKILL.md`\nEOF"),
         ):
             expect(f"Bash warns without denying ({label})", "warn", tool("Bash", command=cmd))
 

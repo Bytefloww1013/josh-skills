@@ -8,7 +8,7 @@
 - PreToolUse (Write|Edit): deny writing a local versioned byte-stack cache path into
   a script file; warn for Markdown, briefs and cache-shaped paths of unclear origin.
 - PreToolUse (Bash): deny only a literal write (echo/printf or a heredoc redirected
-  into a file, tee, sed -i, sh -c of one of these) whose written data holds a local
+  into a file, tee, sed -i, sh -c of one of these) whose literal data holds a local
   versioned byte-stack cache path. Warn on other commands that may write one and on
   stale versions; `assets.py check --scan` catches the resulting file. Reads are
   never denied.
@@ -152,8 +152,25 @@ def byte_stack_pins(assets, text):
             for _, plugin, version, start in assets.find_pinned_cache_matches(text) if plugin == "byte-stack"]
 
 
+def substitution_end(text, i):
+    """Return the index after the $(...) or `...` span starting at text[i]."""
+    close, depth, j = ("`", 1, i + 1) if text[i] == "`" else (")", 1, i + 2)
+    while j < len(text) and depth:
+        depth += (text[j] == "(" and close == ")") - (text[j] == close)
+        j += 1
+    return j
+
+
 def has_local_pin(assets, text):
-    return any(local for _, local in byte_stack_pins(assets, text or ""))
+    """Test literal written data; a command substitution writes its output, not its text."""
+    text, kept, i = text or "", [], 0
+    while i < len(text):
+        if text.startswith("$(", i) or text[i] == "`":
+            i = substitution_end(text, i)
+        else:
+            kept.append(text[i])
+            i += 1
+    return any(local for _, local in byte_stack_pins(assets, "".join(kept)))
 
 
 def emit(decision=None, context=None):
@@ -249,10 +266,7 @@ def tokenize(cmd):
             tokens.append(["op", op])
             i += len(op)
         elif cmd.startswith("$(", i) or c == "`":
-            close, depth, j = ("`", 1, i + 1) if c == "`" else (")", 1, i + 2)
-            while j < n and depth:
-                depth += (cmd[j] == "(" and close == ")") - (cmd[j] == close)
-                j += 1
+            j = substitution_end(cmd, i)
             word = (word or "") + cmd[i:j]
             i = j
         else:
@@ -312,7 +326,7 @@ def classify_bash(assets, cmd, depth=0):
                 words.pop(0)
             head = Path(words[0]).name if words else ""
             args = words[1:]
-            in_place = head in ("sed", "perl") and any(re.fullmatch(r"-[A-Za-z]*i\S*|--in-place\S*", a) for a in args)
+            in_place = head == "sed" and any(re.fullmatch(r"-[A-Za-z]*i\S*|--in-place\S*", a) for a in args)
             stdin = "\n".join(stage["stdin"]) or (carry if stage["piped"] else None)
             data = None
             if head in ("echo", "printf"):
