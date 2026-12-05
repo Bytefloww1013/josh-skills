@@ -564,12 +564,131 @@ class DriftAndPinTests(unittest.TestCase):
         raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=1)
         self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
 
-        # Recovery as documented: re-record from the new root, then the same manifest passes.
+        # Recovery as documented. The old Claude session cannot re-record silently: the current install
+        # replaced its root, so record exits 1 until the caller acknowledges it after re-reading the files.
         (c_old / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
-        self.run_assets(c_old / "skills" / "bmode" / "scripts" / "assets.py", "record", "--out", str(manifest))
-        self.run_assets(resolver, "check", "--manifest", str(manifest), code=1)  # orphaned loaded root stays actionable
+        old_resolver = c_old / "skills" / "bmode" / "scripts" / "assets.py"
+        self.run_assets(old_resolver, "record", "--out", str(manifest), code=1)
+        self.run_assets(old_resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
+        # Re-recording from the new root needs no acknowledgement.
         self.run_assets(c_new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
         self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
+
+    def test_record_refuses_a_root_the_current_install_already_replaced(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
+        new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n")
+        # The registry already points at the replacement before the run records, and the old root has no marker.
+        self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+        resolver = old_skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+
+        self.run_assets(resolver, "check", code=1)
+        out, err = self.run_assets(resolver, "record", "--out", str(manifest), code=1)
+        self.assertIn("changed: playbooks/shipping.md", out)
+        self.assertIn("--acknowledge-current", err)
+        self.assertFalse(manifest.exists())
+
+        # After re-reading the listed files, the acknowledgement records the current install as the baseline.
+        self.run_assets(resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        recorded = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["loaded_root"], str(new_skill))
+        self.assertEqual(recorded["plugin_version"], "171f80800625")
+        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=0)
+        self.assertEqual(json.loads(raw)["drifts"], [])
+
+        # A later update replaces the acknowledged root and is new drift again.
+        newer_plugin, _ = self.make_plugin_root(claude_cache, "2b1f3c4d5e6f", shipping_text="Newer.\n")
+        self.write_claude_registry(newer_plugin, "2b1f3c4d5e6f", "2b1f3c4d5e6f0000000000000000000000000000")
+        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=1)
+        self.assertEqual([d["version"] for d in json.loads(raw)["drifts"]], ["2b1f3c4d5e6f"])
+
+    def test_orphaned_root_recovers_with_acknowledgement_and_identical_copy_records_clean(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n", orphaned=True)
+        new_plugin, _ = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n", include_pr_check=True)
+        self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+        resolver = old_skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+        self.run_assets(resolver, "record", "--out", str(manifest), code=1)
+        self.run_assets(resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
+        newer_plugin, _ = self.make_plugin_root(claude_cache, "2b1f3c4d5e6f", shipping_text="Newer.\n")
+        self.write_claude_registry(newer_plugin, "2b1f3c4d5e6f", "2b1f3c4d5e6f0000000000000000000000000000")
+        self.run_assets(resolver, "check", "--manifest", str(manifest), code=1)
+
+        # Identical assets at another path, with no orphan marker, record and check clean without the flag.
+        same_plugin, _ = self.make_plugin_root(claude_cache, "3c4d5e6f7a8b", shipping_text="Same.\n")
+        _, same_old_skill = self.make_plugin_root(claude_cache, "4d5e6f7a8b9c", shipping_text="Same.\n")
+        self.write_claude_registry(same_plugin, "3c4d5e6f7a8b", "3c4d5e6f7a8b0000000000000000000000000000")
+        same_resolver = same_old_skill / "scripts" / "assets.py"
+        self.run_assets(same_resolver, "record", "--out", str(manifest))
+        self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
+        # Once that identical copy is orphaned, the acknowledgement adopts the current install.
+        (same_old_skill.parents[1] / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
+        self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=1)
+        self.run_assets(same_resolver, "record", "--out", str(manifest), "--acknowledge-current")
+        self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["loaded_root"],
+                         str(same_plugin / "skills" / "bmode"))
+        self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
+    def test_unreadable_asset_directory_is_unknown_in_record_and_check(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        resolver = skill / "scripts" / "assets.py"
+        opaque = skill / "scripts" / "internal"
+        opaque.mkdir()
+        (opaque / "gate.py").write_text("print('gate')\n", encoding="utf-8")
+        manifest = self.run_dir / "manifest.json"
+        self.addCleanup(opaque.chmod, 0o700)
+
+        opaque.chmod(0)
+        _, err = self.run_assets(resolver, "record", "--out", str(manifest), code=2)
+        self.assertIn("I/O error during record", err)
+        self.assertFalse(manifest.exists())
+        _, err = self.run_assets(resolver, "check", code=2)
+        self.assertIn("I/O error during check", err)
+
+        opaque.chmod(0o700)
+        self.run_assets(resolver, "record", "--out", str(manifest))
+        self.assertIn("scripts/internal/gate.py", json.loads(manifest.read_text(encoding="utf-8"))["files"])
+        opaque.chmod(0)
+        _, err = self.run_assets(resolver, "check", "--manifest", str(manifest), code=2)
+        self.assertIn("I/O error during check", err)
+
+    def test_missing_recorded_root_without_replacement_is_unknown(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        survivor_plugin, survivor = self.make_plugin_root(self.temp / "survivor", "2.4.0")
+        manifest = self.run_dir / "manifest.json"
+        self.run_assets(skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        shutil.rmtree(skill.parents[1])
+        _, err = self.run_assets(survivor / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=2)
+        self.assertEqual(err, "recorded skill root is missing and no current install of its plugin replaces it\n")
+
+        # A source-checkout manifest skips discovery, so a removed checkout root is unknown too.
+        src_repo = self.temp / "src-repo"
+        subprocess.run(["git", "init", "-q", str(src_repo)], check=True)
+        src_skill = src_repo / "plugins" / "byte-stack" / "skills" / "bmode"
+        shutil.copytree(SKILLS / "bmode", src_skill)
+        self.run_assets(src_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        shutil.rmtree(src_repo)
+        _, err = self.run_assets(survivor / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=2)
+        self.assertIn("recorded skill root is missing", err)
+
+    def test_asset_validation_errors_print_fixed_text(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        resolver = skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+        self.run_assets(resolver, "record", "--out", str(manifest))
+        link = skill / "scripts" / "fixture-marker-RVJS51"
+        link.symlink_to(skill / "scripts" / "assets.py")
+        for argv in (("record", "--out", str(self.run_dir / "other.json")), ("check",),
+                     ("check", "--manifest", str(manifest))):
+            with self.subTest(argv=argv):
+                _, err = self.run_assets(resolver, *argv, code=2)
+                self.assertNotIn("RVJS51", err)
+                self.assertIn("skill asset tree", err)
 
     def test_watched_symlink_retarget_is_detected(self):
         _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")

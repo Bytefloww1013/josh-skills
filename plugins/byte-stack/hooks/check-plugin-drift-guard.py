@@ -210,6 +210,11 @@ def main():
             ("unrelated absolute path", "/srv/app/" + cache_rel("shop", "byte-stack", "2.4.0", "skills"), "warn"),
             ("URL with .claude segment", "https://example.test/.claude/" + cache_rel("shop", "byte-stack", "2.4.0"), "warn"),
             ("bare relative fragment", cache_rel("josh-skills", "byte-stack", new_ver, "skills"), "warn"),
+            ("URL holding the configured path", "https://example.test" + current_assets, "warn"),
+            ("URL query value holding the configured path", "https://example.test/?root=" + current_assets, "warn"),
+            ("unrelated directory before the configured path", "/unrelated" + current_assets, "warn"),
+            ("remote host before the configured path", "host:" + current_assets, "warn"),
+            ("configured path after a quote", "'" + current_assets, "deny"),
         ):
             expect(f"Write hostile neighbour ({label}) in a script: {want}", want,
                    tool("Write", file_path=str(project / "test_routes.py"), content=f'X = "{text}"\n'))

@@ -142,7 +142,8 @@ def handle_session_or_prompt(assets, data):
         f"Changed bmode files: {shown or 'none (loaded root marked .orphaned_at)'}. "
         f"Before the next merge or issue boundary, run: {CHECK_CMD} "
         "(add --manifest <manifest> if recorded), re-read each changed file from the new install root "
-        "(or run /reload-plugins), apply any new gate, and re-record the manifest."
+        "(or run /reload-plugins), apply any new gate, and re-record the manifest "
+        "(add --acknowledge-current to record while this session still runs the old root)."
     )
 
 

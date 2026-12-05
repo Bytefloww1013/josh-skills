@@ -32,13 +32,20 @@ PINNED_CACHE_RE = re.compile(
     + r"(?=$|[/\\ \"'`\t\r\n;|&)>:,\]}]|%2[fF])"
 )
 # A match is a local host cache when a home or config-dir form ends right before it (not a URL or an unrelated path).
+# A local path starts the text or follows whitespace, a quote, an assignment, or a shell or sed separator.
+# ":" and "@" are left out: they put the path on a remote host (host:/path, user@host:/path) or in a URL.
+PATH_BOUNDARY = " \t\r\n'\"`=(|;&,"
 LOCAL_CACHE_PREFIX_RE = re.compile(
     r"(?:(?<![^\s'\"`=(])(?:~|\$HOME|\$\{HOME\}|(?:/[^\s'\"`:]*)?)/+\.(?:claude|codex)"
     r"|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\}|\$CODEX_HOME|\$\{CODEX_HOME\})/+\Z"
 )
 
 
-class RegistryError(ValueError):
+class FixedError(ValueError):
+    """A ValueError whose message is fixed text, safe to print: it holds no path or other user input."""
+
+
+class RegistryError(FixedError):
     """Raised when a host plugin registry cannot be read or parsed."""
 
 
@@ -200,7 +207,7 @@ def sha256_file(path):
     """Return lowercase SHA-256 hex digest of a regular file."""
     st = path.stat()
     if not stat.S_ISREG(st.st_mode):
-        raise ValueError("expected regular file")
+        raise FixedError("expected regular file")
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         while chunk := handle.read(65536):
@@ -208,30 +215,58 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def _raise(error):
+    raise error
+
+
+def walk_tree(base, prune):
+    """Yield every directory and file path under base; skip directories where prune(name) is true.
+
+    Raises on any listing error, so an unreadable directory never drops out silently. Symlinked
+    directories are yielded but not descended into.
+    """
+    for root_str, dirnames, filenames in os.walk(base, onerror=_raise, followlinks=False):
+        root = Path(root_str)
+        dirnames[:] = sorted(d for d in dirnames if not prune(d))
+        for name in [*dirnames, *sorted(filenames)]:
+            yield root / name
+
+
+def _is_hidden_asset(name):
+    return name.startswith(".") or name == "__pycache__"
+
+
 def collect_skill_hashes(skill_root):
     """Return sorted {relative_posix_path: sha256} for SKILL.md and asset directories."""
     if skill_root.is_symlink() or not skill_root.is_dir():
-        raise ValueError("expected skill directory")
-    skill_md = checked(skill_root, ["SKILL.md"])
-    if not skill_md.is_file():
-        raise ValueError("missing SKILL.md in skill root")
+        raise FixedError("expected skill directory")
+    skill_md = skill_root / "SKILL.md"
+    if skill_md.is_symlink() or not skill_md.is_file():
+        raise FixedError("missing SKILL.md in skill root")
     hashes = {"SKILL.md": sha256_file(skill_md)}
     for kind in KINDS:
         base = skill_root / kind
         if not os.path.lexists(base):
             continue
         if base.is_symlink() or not base.is_dir():
-            raise ValueError(f"expected directory for {kind}")
-        for path in sorted(base.rglob("*")):
-            rel_kind = path.relative_to(base)
-            if any(part.startswith(".") or part == "__pycache__" for part in rel_kind.parts):
+            raise FixedError(f"expected directory for {kind}")
+        for path in walk_tree(base, _is_hidden_asset):
+            if _is_hidden_asset(path.name):
                 continue
-            checked(base, rel_kind.parts)
+            if path.is_symlink():
+                raise FixedError("symlink in asset path")
             if path.is_dir():
                 continue
-            rel = path.relative_to(skill_root).as_posix()
-            hashes[rel] = sha256_file(path)
+            hashes[path.relative_to(skill_root).as_posix()] = sha256_file(path)
     return dict(sorted(hashes.items()))
+
+
+def role_hashes(skill_root, role):
+    """Hash a skill tree, replacing any validation message with fixed text naming its role."""
+    try:
+        return collect_skill_hashes(skill_root)
+    except ValueError:
+        raise FixedError(f"invalid {role} asset tree") from None
 
 
 def diff_hashes(baseline, target):
@@ -501,13 +536,24 @@ def find_pinned_cache_matches(text):
 
 def is_local_cache_pin(text, start):
     """Return True when the pin at text[start:] follows a recognised local host cache prefix."""
-    prefix = text[max(0, start - 512):start]
-    if LOCAL_CACHE_PREFIX_RE.search(prefix):
+    if LOCAL_CACHE_PREFIX_RE.search(text[max(0, start - 512):start]):
         return True
-    stripped = prefix.rstrip("/")
-    if stripped == prefix:
+    # Otherwise the literal configured directory must end right before the match and start a local
+    # path: at the start of the text or after a boundary character, never inside a URL or a longer path.
+    before = text[:start]
+    stripped = before.rstrip("/")
+    if stripped == before:
         return False
-    return any(stripped.endswith(str(root).rstrip("/")) for root in (claude_config_dir(), codex_home_dir()))
+    for root in (claude_config_dir(), codex_home_dir()):
+        root_text = str(root).rstrip("/")
+        if root_text and stripped.endswith(root_text):
+            begin = len(stripped) - len(root_text)
+            # The token holding the path (up to whitespace or a quote) must not be a URL: a query value
+            # such as ?root=<path> follows "=" or "&" yet is not local.
+            token_start = max(stripped.rfind(c, 0, begin) for c in " \t\r\n'\"`") + 1
+            if (begin == 0 or stripped[begin - 1] in PATH_BOUNDARY) and "://" not in stripped[token_start:begin]:
+                return True
+    return False
 
 
 def scan_text_file(path):
@@ -535,17 +581,13 @@ def scan_text_file(path):
     return hits
 
 
-def _raise(error):
-    raise error
-
-
 def scan_paths(targets, skip_file=None):
     """Scan files/directories under targets for pinned cache paths."""
     hits = []
     skip_resolved = skip_file.resolve() if skip_file is not None else None
     for target in targets:
         if not os.path.lexists(target):
-            raise ValueError("scan path does not exist")
+            raise FixedError("scan path does not exist")
         if target.is_symlink():
             continue
         if target.is_file():
@@ -555,25 +597,18 @@ def scan_paths(targets, skip_file=None):
             continue
         if not target.is_dir():
             continue
-        for root_str, dirnames, filenames in os.walk(target, onerror=_raise, followlinks=False):
-            root_path = Path(root_str)
-            dirnames[:] = sorted(
-                d for d in dirnames
-                if d not in SKIP_SCAN_DIRS and not (root_path / d).is_symlink()
-            )
-            for name in sorted(filenames):
-                file_path = root_path / name
-                if file_path.is_symlink():
-                    continue
-                if skip_resolved is not None and file_path.resolve() == skip_resolved:
-                    continue
-                hits.extend(scan_text_file(file_path))
+        for file_path in walk_tree(target, lambda name: name in SKIP_SCAN_DIRS):
+            if file_path.is_symlink() or file_path.is_dir():
+                continue
+            if skip_resolved is not None and file_path.resolve() == skip_resolved:
+                continue
+            hits.extend(scan_text_file(file_path))
     return hits
 
 
 def _write_json_atomic(out_path, payload):
     if os.path.lexists(out_path) and (out_path.is_symlink() or out_path.is_dir()):
-        raise ValueError("manifest output path must be a regular file path")
+        raise FixedError("manifest output path must be a regular file path")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".assets-manifest-", suffix=".tmp", dir=str(out_path.parent))
@@ -596,23 +631,78 @@ def _install_hashes(installs):
             raise RegistryError("installed byte-stack root is missing from disk")
         key = str(skill_root.resolve())
         if key not in roots:
-            roots[key] = (inst, collect_skill_hashes(skill_root))
+            roots[key] = (inst, role_hashes(skill_root, "installed byte-stack"))
     return roots
 
 
-def record_manifest(cwd, owner, out_arg, watch_args):
-    """Record the loaded bmode root, metadata, asset hashes, installed roots' hashes and watched file hashes."""
+def same_plugin_roots(host, loaded_root, plugin_root, install_hashes):
+    """Return the keys of discovered installs from the loaded root's host and plugin identity."""
+    parts = cache_path_components(plugin_root or loaded_root)
+    if parts is None:
+        return set()
+    plugin_id = f"{parts[1]}@{parts[0]}"
+    return {key for key, (inst, _) in install_hashes.items()
+            if inst["source"] == host and inst["plugin_id"] == plugin_id}
+
+
+def superseding_roots(host, loaded_root, plugin_root, install_hashes):
+    """Return the current Claude Code installs of the loaded plugin when the loaded root is not one of them."""
+    if host != "claude":
+        return set()
+    same = same_plugin_roots(host, loaded_root, plugin_root, install_hashes)
+    return set() if str(loaded_root.resolve()) in same else same
+
+
+def drift_entry(inst, added, changed, removed):
+    return {
+        "source": inst["source"],
+        "version": inst["version"],
+        "git_commit": inst["git_commit"],
+        "root": str(inst["skill_root"]),
+        "plugin_root": str(inst["plugin_root"]),
+        "added": added,
+        "changed": changed,
+        "removed": removed,
+    }
+
+
+def record_manifest(cwd, owner, out_arg, watch_args, acknowledge_current=False):
+    """Record the loaded bmode root, metadata, asset hashes, installed roots' hashes and watched file hashes.
+
+    When the current Claude Code install of the loaded plugin has replaced the loaded root, nothing is
+    written and the differing installs are returned, unless acknowledge_current is set: then the current
+    install becomes the recorded root, so its files are the accepted baseline.
+    Returns (out_path or None, manifest or None, superseded entries).
+    """
     out_path = out_arg if out_arg.is_absolute() else (cwd / out_arg)
-    files = collect_skill_hashes(owner)
+    files = role_hashes(owner, "loaded skill")
     watched = {}
     for watch_arg in watch_args:
         # Keep the path as supplied (symlinks unresolved) so check hashes whatever it points to then.
         watch_path = Path(os.path.abspath(cwd / watch_arg))
         if not watch_path.is_file():
-            raise ValueError("watched path must be an existing regular file")
+            raise FixedError("watched path must be an existing regular file")
         watched[str(watch_path)] = sha256_file(watch_path)
     installs = [] if is_source_checkout(owner) else (discover_claude_installs() + discover_codex_installs())
     info = detect_loaded_info(owner, installs=installs)
+    install_hashes = _install_hashes(installs)
+    superseding = superseding_roots(info["host"], owner, info["plugin_root"], install_hashes)
+    superseded = []
+    for key in sorted(superseding):
+        inst, inst_files = install_hashes[key]
+        added, changed, removed = diff_hashes(files, inst_files)
+        if added or changed or removed:
+            superseded.append(drift_entry(inst, added, changed, removed))
+    if acknowledge_current and superseding:
+        # Adopt the differing current install, or the only current install when the files match.
+        candidates = [Path(e["root"]) for e in superseded] or [install_hashes[k][0]["skill_root"] for k in superseding]
+        if len(candidates) != 1:
+            raise FixedError("several current installs replace the loaded root; record from the new root instead")
+        owner = candidates[0]
+        files = install_hashes[str(owner.resolve())][1]
+        info = detect_loaded_info(owner, installs=installs)
+    elif superseded:
+        return None, None, superseded
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -626,11 +716,11 @@ def record_manifest(cwd, owner, out_arg, watch_args):
         "watched": dict(sorted(watched.items())),
         "installs": {
             root: {"source": inst["source"], "version": inst["version"], "files": hashes}
-            for root, (inst, hashes) in sorted(_install_hashes(installs).items())
+            for root, (inst, hashes) in sorted(install_hashes.items())
         },
     }
     _write_json_atomic(out_path, manifest)
-    return out_path, manifest
+    return out_path, manifest, []
 
 
 def _is_str_map(value):
@@ -639,29 +729,29 @@ def _is_str_map(value):
 
 def _load_manifest(path):
     if not os.path.lexists(path) or path.is_symlink() or not path.is_file():
-        raise ValueError("manifest path must be an existing regular file")
+        raise FixedError("manifest path must be an existing regular file")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
-        raise ValueError("invalid JSON in manifest file") from exc
+        raise FixedError("invalid JSON in manifest file") from exc
     if not isinstance(data, dict) or data.get("schema_version") != MANIFEST_SCHEMA_VERSION:
-        raise ValueError("unsupported or malformed manifest")
+        raise FixedError("unsupported or malformed manifest")
     if not isinstance(data.get("loaded_root"), str) or not data["loaded_root"].strip():
-        raise ValueError("manifest missing loaded_root")
+        raise FixedError("manifest missing loaded_root")
     for key in ("plugin_root", "host", "plugin_version", "git_commit"):
         if data.get(key) is not None and not isinstance(data[key], str):
-            raise ValueError(f"manifest field {key} must be a string")
+            raise FixedError(f"manifest field {key} must be a string")
     if not isinstance(data.get("source_checkout", False), bool):
-        raise ValueError("manifest field source_checkout must be a boolean")
+        raise FixedError("manifest field source_checkout must be a boolean")
     if not _is_str_map(data.get("files")):
-        raise ValueError("manifest has invalid files map")
+        raise FixedError("manifest has invalid files map")
     if not _is_str_map(data.get("watched", {})):
-        raise ValueError("manifest has invalid watched map")
+        raise FixedError("manifest has invalid watched map")
     installs = data.get("installs", {})
     if not isinstance(installs, dict) or not all(
         isinstance(rec, dict) and _is_str_map(rec.get("files")) for rec in installs.values()
     ):
-        raise ValueError("manifest has invalid installs map")
+        raise FixedError("manifest has invalid installs map")
     return data
 
 
@@ -683,7 +773,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
         recorded_installs = manifest.get("installs", {})
     else:
         loaded_root = owner
-        baseline_files = collect_skill_hashes(owner)
+        baseline_files = role_hashes(owner, "loaded skill")
         source_checkout = is_source_checkout(owner)
         loaded_plugin_root = infer_plugin_root(owner)
         loaded_host = "source" if source_checkout else "unknown"
@@ -697,7 +787,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
     known = []
 
     if manifest_path is not None and loaded_exists:
-        current_loaded_files = collect_skill_hashes(loaded_root)
+        current_loaded_files = role_hashes(loaded_root, "recorded skill")
         added, changed, removed = diff_hashes(baseline_files, current_loaded_files)
         if added or changed or removed:
             drifts.append({
@@ -721,23 +811,22 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
             loaded_plugin_root = info["plugin_root"]
             loaded_orphaned = bool(loaded_plugin_root and (loaded_plugin_root / ".orphaned_at").exists())
         loaded_key = str(loaded_root.resolve()) if loaded_exists else None
-        for root_key, (inst, inst_files) in _install_hashes(installs).items():
+        install_hashes = _install_hashes(installs)
+        if not loaded_exists and not same_plugin_roots(loaded_host, loaded_root, loaded_plugin_root, install_hashes):
+            raise FixedError("recorded skill root is missing and no current install of its plugin replaces it")
+        # A current install that replaced the loaded root is always new drift, recorded or not.
+        superseding = superseding_roots(loaded_host, loaded_root, loaded_plugin_root, install_hashes)
+        for root_key, (inst, inst_files) in install_hashes.items():
             added, changed, removed = diff_hashes(baseline_files, inst_files)
             if not (added or changed or removed or (loaded_orphaned and root_key != loaded_key)):
                 continue
-            entry = {
-                "source": inst["source"],
-                "version": inst["version"],
-                "git_commit": inst["git_commit"],
-                "root": str(inst["skill_root"]),
-                "plugin_root": str(inst["plugin_root"]),
-                "added": added,
-                "changed": changed,
-                "removed": removed,
-            }
-            # A difference the manifest recorded with the same hashes predates the run; anything else is new.
+            entry = drift_entry(inst, added, changed, removed)
+            # Any other difference the manifest recorded with the same hashes predates the run.
             recorded = recorded_installs.get(root_key)
-            (known if recorded is not None and recorded["files"] == inst_files else drifts).append(entry)
+            is_known = root_key not in superseding and recorded is not None and recorded["files"] == inst_files
+            (known if is_known else drifts).append(entry)
+    elif not loaded_exists:
+        raise FixedError("recorded skill root is missing and no current install of its plugin replaces it")
     elif manifest_path is None:
         info = detect_loaded_info(loaded_root)
         loaded_version = info["version"]
@@ -822,6 +911,8 @@ def main():
     rec = commands.add_parser("record", help="record loaded bmode asset hashes and watched rule files")
     rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
     rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
+    rec.add_argument("--acknowledge-current", action="store_true",
+                     help="after re-reading the files record listed from the new root, record the current install instead")
     chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
@@ -846,7 +937,14 @@ def main():
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
         elif args.command == "record":
-            out_path, manifest = record_manifest(args.cwd, owner, args.out, args.watch)
+            out_path, manifest, superseded = record_manifest(
+                args.cwd, owner, args.out, args.watch, args.acknowledge_current)
+            if out_path is None:
+                for item in superseded:
+                    print(f"superseded by: {item['source']} version={item['version'] or item['source']} root={item['root']}")
+                    print("\n".join(f"  {kind}: {rel}" for kind in ("added", "changed", "removed") for rel in item[kind]))
+                parser.exit(1, "record: the current install replaced the loaded root. Re-read the listed files "
+                               "from the new root, then rerun record with --acknowledge-current.\n")
             print(f"recorded\t{out_path}\t{len(manifest['files'])}\t{len(manifest['watched'])}")
         elif args.command == "check":
             report = check_drift(args.cwd, owner, args.manifest, args.scan)
@@ -859,13 +957,15 @@ def main():
         else:
             for key, (source, trigger) in sorted(catalog(args.cwd, kind, owner).items()):
                 print(f"{key}\t{trigger}\t{source}")
-    except RegistryError as error:
+    except FixedError as error:
         parser.exit(2, f"{error}\n")
     except OSError as error:
         if args.command in ("record", "check"):
             parser.exit(2, f"I/O error during {args.command}: {error.strerror or 'os error'}\n")
         parser.exit(2, f"{error}\n")
     except ValueError as error:
+        if args.command in ("record", "check"):
+            parser.exit(2, f"invalid input during {args.command}\n")
         parser.exit(2, f"{error}\n")
     except Exception:
         # A traceback would exit 1, which callers read as drift; report unknown instead.
