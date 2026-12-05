@@ -16,5 +16,5 @@ jobs:
       id-token: write
       actions: read
     uses: ./.github/workflows/opencode-review.yml
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    with:
+      opencode-client-id: sk_95caefc9-f32b-4bac-982c-c9c77c3f8a70

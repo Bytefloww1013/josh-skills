@@ -61,7 +61,7 @@ Test them with `python3 tests/test_byte_docs_skills.py`.
 
 From Default, a failed run (provider error, rate limit, timeout, no review posted) moves to Fallback, then to Complex. A review that finds problems is a finished run. The `review` job's summary shows the labels it read, the tier it chose, and each tier's outcome.
 
-Call it from a repo that has the `OPENCODE_API_KEY` Actions secret and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
+Call it from a repo that has the [opencode-agent GitHub App](https://github.com/apps/opencode-agent) and an OpenCode service account that trusts the repo's GitHub OIDC token. Pin it to a commit SHA of this repo and pass the service account id as `opencode-client-id`:
 
 ```yaml
 name: OpenCode PR review
@@ -78,11 +78,11 @@ jobs:
       id-token: write
       actions: read
     uses: Bytefloww1013/josh-skills/.github/workflows/opencode-review.yml@<commit SHA>
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    with:
+      opencode-client-id: <service account id>
 ```
 
-Inputs, all optional: `default-model` (default `opencode-go/deepseek-v4.1-flash`), `fallback-model` (`opencode-go/glm-5.3`), `complex-model` (`opencode-go/kimi-k3.1-pro`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+The job needs `id-token: write` to sign in. It exchanges the GitHub OIDC token for an OpenCode token and passes that token to every tier as `OPENCODE_API_KEY`, so the repo stores no API key. The other inputs are optional: `default-model` (default `opencode-go/deepseek-v4.1-flash`), `fallback-model` (`opencode-go/glm-5.3`), `complex-model` (`opencode-go/kimi-k3.1-pro`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
 
 ### BPHS
 
