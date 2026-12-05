@@ -252,6 +252,8 @@ def main():
             ("dev/null then real redirect", f'echo hi >/dev/null && echo "{current_assets}" > prep.sh'),
             ("sed in-place inserting a pin", f'sed -i "s|X|{current_assets}|" prep.sh'),
             ("sed -e replacement inserting a pin", f'sed -i -e "s#ASSETS=.*#ASSETS={current_assets}#" prep.sh'),
+            ("sed in-place insert of a pin", f'sed -i "1i {current_assets}" prep.sh'),
+            ("sed in-place append of a pin", f"sed -i '1a ASSETS={current_assets}' helper.sh"),
         ):
             expect(f"Bash denies literal pinned write ({label})", "deny", tool("Bash", command=cmd))
 
@@ -266,7 +268,9 @@ def main():
             ("unquoted heredoc expands a pinned substitution",
              f"cat > helper.sh <<EOF\nresult=$(python3 \"{current_assets}\" list-playbooks)\nEOF"),
             ("sed in-place removing a pin", f'sed -i "s|{current_assets}|assets.py|" prep.sh'),
-            ("sed in-place non-substitution", f'sed -i "1i {current_assets}" prep.sh'),
+            ("sed replacement computed by a substitution",
+             f'sed -i "s|^ASSETS=.*|ASSETS=$(basename {current_assets})|" helper.sh'),
+            ("sed in-place unclassified expression", f'sed -i "/x/{{s|x|{current_assets}|}}" prep.sh'),
         ):
             expect(f"Bash warns without denying ({label})", "warn", tool("Bash", command=cmd))
 

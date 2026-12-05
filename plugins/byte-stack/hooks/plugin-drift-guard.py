@@ -8,10 +8,11 @@
 - PreToolUse (Write|Edit): deny writing a local versioned byte-stack cache path into
   a script file; warn for Markdown, briefs and cache-shaped paths of unclear origin.
 - PreToolUse (Bash): deny only a literal write (echo/printf or a heredoc redirected
-  into a file, tee, sh -c of one of these) whose literal data holds a local
-  versioned byte-stack cache path. Warn on other commands that may write one (sed -i
-  among them) and on stale versions; `assets.py check --scan` catches the resulting
-  file. Reads are never denied.
+  into a file, tee, sh -c of one of these, or sed -i whose `s` replacement or
+  addressed a/i/c text holds no command substitution) whose literal data holds a local
+  versioned byte-stack cache path. Warn on other commands that may write one (any
+  other sed -i among them) and on stale versions; `assets.py check --scan` catches the
+  resulting file. Reads are never denied.
 
 The cache matcher, registry decoder, install selection and hash diff live in bmode's
 assets.py; this hook only adapts them to Claude events. Set
@@ -56,6 +57,11 @@ def load_assets():
 def loaded_plugin_root():
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
     return Path(env_root) if env_root else Path(__file__).resolve().parents[1]
+
+
+def session_project(data):
+    """The project that selects the Claude Code install: $CLAUDE_PROJECT_DIR, else the event cwd (as record/check)."""
+    return os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or data.get("cwd") or ""
 
 
 def version_of(assets, path, fallback="unknown"):
@@ -103,7 +109,7 @@ def handle_session_or_prompt(assets, data):
     if not installed_copy:
         return
     records = assets.discover_claude_installs(cli_fallback=False)
-    current = assets.effective_claude_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
+    current = assets.effective_claude_install(records, session_project(data))
     if current is None:
         return
     installed_root = current["plugin_root"]
@@ -304,16 +310,24 @@ def pipelines(tokens):
     return result
 
 
-def sed_replacements(args):
-    """The replacement operands of the simple `s` expressions in a sed argument list.
+SED_ADDRESS = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/)"
+SED_TEXT_COMMAND = re.compile(rf"\s*{SED_ADDRESS}(?:\s*,\s*{SED_ADDRESS})?\s*[aic]\\?\n?(.*)", re.S)
 
-    Returns None when any expression is not a plain `s<d>pattern<d>replacement<d>flags`, so the
-    caller falls back to a warning instead of guessing.
+
+def sed_written_text(args):
+    """The text sed -i writes: each simple `s` replacement plus the text of simple addressed a, i, c commands.
+
+    Returns None when any expression is neither, so the caller falls back to a warning instead of guessing.
     """
     exprs = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-e", "--expression")]
+    exprs += [a.split("=", 1)[1] for a in args if a.startswith("--expression=")]
     exprs = exprs or [a for a in args if not a.startswith("-")][:1]
     out = []
     for expr in exprs:
+        text_cmd = SED_TEXT_COMMAND.fullmatch(expr)
+        if text_cmd:
+            out.append(text_cmd.group(1))
+            continue
         if len(expr) < 4 or expr[0] != "s" or expr[1].isalnum() or expr[1] in "\\\n":
             return None
         d, parts, cur, k = expr[1], [], "", 2
@@ -336,7 +350,7 @@ def sed_replacements(args):
 
 
 def classify_bash(assets, cmd, depth=0):
-    """Return "deny" for a literal pinned write (redirect, tee, heredoc, or a sed -i replacement), "warn" for a possible one, else None."""
+    """Return "deny" for a literal pinned write (redirect, tee, heredoc, or sed -i written text), "warn" for a possible one, else None."""
     try:
         groups = pipelines(tokenize(cmd))
     except ValueError:
@@ -361,8 +375,9 @@ def classify_bash(assets, cmd, depth=0):
             elif head == "tee" and has_local_pin(assets, stdin, literal) and [a for a in args if not a.startswith("-") and a not in NULL_TARGETS]:
                 return "deny"
             elif in_place:
-                repls = sed_replacements(args)
-                if repls and any(has_local_pin(assets, r, True) for r in repls):
+                # A command substitution may compute the written text, so only a literal pin denies.
+                written = sed_written_text(args) or []
+                if any(has_local_pin(assets, w, True) and "$(" not in w and "`" not in w for w in written):
                     return "deny"
             elif head in SHELLS and depth < 3:
                 flag = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
@@ -405,7 +420,7 @@ def handle_bash(assets, data, cmd):
     stale = [ver for ver in dict.fromkeys(v for v, _ in pins)
              if (current_versions and ver not in current_versions) or (loaded_orphaned and ver == loaded_ver)]
     if stale:
-        current = assets.effective_claude_install(records, data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "")
+        current = assets.effective_claude_install(records, session_project(data))
         installed = (current["version"] or version_of(assets, current["plugin_root"])) if current else "newer"
         notes.append(f"Warning: command references stale byte-stack version {', '.join(stale)} "
                      f"(installed version: {installed}). Run {CHECK_CMD} and re-read changed files "

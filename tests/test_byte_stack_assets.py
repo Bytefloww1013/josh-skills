@@ -232,7 +232,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_dir = self.temp / "run"
         self.run_dir.mkdir()
         self.base_env = {
-            **os.environ,
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
             "HOME": str(self.temp / "home"),
             "CLAUDE_CONFIG_DIR": str(self.claude_dir),
             "CODEX_HOME": str(self.codex_dir),
@@ -667,6 +667,30 @@ class DriftAndPinTests(unittest.TestCase):
         other.mkdir()
         self.run_assets(resolver, "record", "--out", str(other / "manifest.json"), cwd=other)
         self.run_assets(resolver, "check", "--manifest", str(other / "manifest.json"), cwd=other, code=0)
+
+    def test_project_install_selection_follows_the_session_project_from_a_sibling_worktree(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        old_plugin, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
+        resolver = old_skill / "scripts" / "assets.py"
+        self.write_claude_registry(old_plugin, "ba7edf0e1622", None)
+        self.run_assets(resolver, "record", "--out", str(self.run_dir / "manifest.json"))
+        # A project-scope update for the session project supersedes the loaded user-scope root.
+        new_plugin, _ = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n")
+        registry = json.loads((self.claude_dir / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+        registry["plugins"]["byte-stack@josh-skills"].append(
+            {"scope": "local", "installPath": str(new_plugin), "version": "171f80800625", "projectPath": str(self.run_dir)})
+        (self.claude_dir / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
+        sibling = self.temp / "run-wt"
+        sibling.mkdir()
+        manifest = sibling / "manifest.json"
+        # Without the session project, the sibling sees only the user-scope record and records the update as known.
+        self.run_assets(resolver, "record", "--out", str(manifest), cwd=sibling)
+        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--project", str(self.run_dir),
+                                 "--json", cwd=sibling, code=1)
+        self.assertEqual([d["version"] for d in json.loads(raw)["drifts"]], ["171f80800625"])
+        self.run_assets(resolver, "record", "--out", str(manifest), "--project", str(self.run_dir), cwd=sibling, code=1)
+        project_env = {**self.base_env, "CLAUDE_PROJECT_DIR": str(self.run_dir)}
+        self.run_assets(resolver, "check", "--manifest", str(manifest), cwd=sibling, env=project_env, code=1)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
     def test_unreadable_asset_directory_is_unknown_in_record_and_check(self):

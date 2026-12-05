@@ -2,4 +2,4 @@
 
 Use when: Resume work from a previous session or handoff.
 
-Read the handoff and original goal. Compare its branch, commit, working changes and completed checks to the actual checkout. If it names a run manifest, run `assets.py check --manifest <path>`; otherwise compare any recorded plugin version with `assets.py check`. Resolve any checkout or plugin drift and re-read changed files before resuming the first unfinished step.
+Read the handoff and original goal. Compare its branch, commit, working changes and completed checks to the actual checkout. If it names a run manifest, run `assets.py check --manifest <path>` (from another worktree, add `--project <session project dir>` to `record` and `check`); otherwise compare any recorded plugin version with `assets.py check`. Resolve any checkout or plugin drift and re-read changed files before resuming the first unfinished step.

@@ -686,10 +686,10 @@ def drift_entry(inst, added, changed, removed):
     }
 
 
-def record_manifest(cwd, owner, out_arg, watch_args):
+def record_manifest(cwd, owner, out_arg, watch_args, project=None):
     """Record the loaded bmode root, metadata, asset hashes, installed roots' hashes and watched file hashes.
 
-    When the Claude Code install of the loaded plugin for cwd has replaced the loaded root with
+    When the Claude Code install of the loaded plugin for project (default cwd) has replaced the loaded root with
     different files, nothing is written and that install is returned: record from the new root instead.
     Returns (out_path or None, manifest or None, superseded entries).
     """
@@ -706,7 +706,7 @@ def record_manifest(cwd, owner, out_arg, watch_args):
     info = detect_loaded_info(owner, installs=installs)
     install_hashes = _install_hashes(installs)
     superseded = []
-    for key in sorted(superseding_roots(info["host"], owner, info["plugin_root"], installs, cwd)):
+    for key in sorted(superseding_roots(info["host"], owner, info["plugin_root"], installs, project or cwd)):
         inst, inst_files = install_hashes[key]
         added, changed, removed = diff_hashes(files, inst_files)
         if added or changed or removed:
@@ -765,7 +765,7 @@ def _load_manifest(path):
     return data
 
 
-def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
+def check_drift(cwd, owner, manifest_arg=None, scan_args=None, project=None):
     """Check plugin drift against installed roots, watched files, and pinned paths."""
     manifest_path = None
     recorded_installs = {}
@@ -825,7 +825,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
         if not loaded_exists and not same_plugin_roots(loaded_host, loaded_root, loaded_plugin_root, install_hashes):
             raise FixedError("recorded skill root is missing and no current install of its plugin replaces it")
         # A current install that replaced the loaded root is always new drift, recorded or not.
-        superseding = superseding_roots(loaded_host, loaded_root, loaded_plugin_root, installs, cwd)
+        superseding = superseding_roots(loaded_host, loaded_root, loaded_plugin_root, installs, project or cwd)
         for root_key, (inst, inst_files) in install_hashes.items():
             added, changed, removed = diff_hashes(baseline_files, inst_files)
             if not (added or changed or removed or (loaded_orphaned and root_key != loaded_key)):
@@ -900,6 +900,10 @@ def format_check_report(report):
     return "\n".join(lines)
 
 
+PROJECT_HELP = ("Claude Code project directory that selects the install "
+                "(default: $CLAUDE_PROJECT_DIR, else --cwd); pass the session project when running from another worktree")
+
+
 def _fixed_usage_error(name):
     def error(_message):
         sys.stderr.write(f"assets.py {name}: usage error (run with --help for usage)\n")
@@ -921,10 +925,12 @@ def main():
     rec = commands.add_parser("record", help="record loaded bmode asset hashes and watched rule files")
     rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
     rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
+    rec.add_argument("--project", type=Path, default=None, help=PROJECT_HELP)
     chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
     chk.add_argument("--json", action="store_true", dest="as_json", help="emit findings as JSON")
+    chk.add_argument("--project", type=Path, default=None, help=PROJECT_HELP)
     # record and check print fixed usage text: their arguments can hold paths or other user input.
     rec.error, chk.error = _fixed_usage_error("record"), _fixed_usage_error("check")
     args, extra = parser.parse_known_args()
@@ -936,6 +942,8 @@ def main():
     if not (owner / "SKILL.md").is_file():
         parser.error("missing installed skill for --owner")
     kind = getattr(args, "kind", "playbooks")
+    # The Claude Code project selects the install; --cwd still anchors relative paths and repo assets.
+    project = args.cwd / (getattr(args, "project", None) or os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or ".")
     try:
         if args.command == "resolve":
             try:
@@ -945,7 +953,7 @@ def main():
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
         elif args.command == "record":
-            out_path, manifest, superseded = record_manifest(args.cwd, owner, args.out, args.watch)
+            out_path, manifest, superseded = record_manifest(args.cwd, owner, args.out, args.watch, project)
             if out_path is None:
                 for item in superseded:
                     print(f"superseded by: {item['source']} version={item['version'] or item['source']} root={item['root']}")
@@ -955,7 +963,7 @@ def main():
                                "scripts/assets.py.\n")
             print(f"recorded\t{out_path}\t{len(manifest['files'])}\t{len(manifest['watched'])}")
         elif args.command == "check":
-            report = check_drift(args.cwd, owner, args.manifest, args.scan)
+            report = check_drift(args.cwd, owner, args.manifest, args.scan, project)
             if args.as_json:
                 print(json.dumps(report, indent=2, sort_keys=True))
             else:
