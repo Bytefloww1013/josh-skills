@@ -7,12 +7,13 @@ Runs the hook in an isolated temporary HOME/CLAUDE_CONFIG_DIR and verifies:
 - one plain-text warning per session and installed version (naming versions,
   changed files, and the assets.py check command)
 - silence when loaded == installed or on a source checkout
-- PreToolUse Write|Edit: deny pinned paths in scripts, warn in Markdown/briefs,
-  allow placeholders, reject hostile neighbours, allow BYTE_STACK_ALLOW_PINNED_PATHS=1
-- PreToolUse Bash: allow normal assets.py invocation, deny commands writing a
-  pinned path into a file (including hostile neighbours), warn on stale version
-- exit 0 on malformed input
-- hooks.json registration of plugin-drift-guard.py
+- PreToolUse Write|Edit: deny local pins in scripts, warn in Markdown/briefs and
+  for cache-shaped fragments of unclear origin, allow placeholders and
+  BYTE_STACK_ALLOW_PINNED_PATHS=1
+- PreToolUse Bash: reads and fixed-text writes stay silent, literal pinned writes
+  deny, other possible writes and stale versions warn
+- exit 0 on malformed input and when assets.py cannot be loaded
+Hook registration is checked by tests/test_byte_stack_distribution.py.
 """
 import json
 import os
@@ -26,7 +27,6 @@ if sys.argv[1:2] in (["-h"], ["--help"]):
     sys.exit(print(__doc__.strip()))
 
 HOOK = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("plugin-drift-guard.py")).resolve()
-HOOKS_JSON = Path(__file__).with_name("hooks.json").resolve()
 failed = 0
 
 
@@ -164,175 +164,109 @@ def main():
         rc, out, _ = invoke({"hook_event_name": "SessionStart", "session_id": "sess-src", "cwd": str(project)}, plugin_root=src_plugin)
         check("Source checkout stays silent on SessionStart", rc == 0 and out == "", repr(out))
 
-        # 6. PreToolUse Write|Edit: deny scripts, warn Markdown/briefs, allow placeholders & override.
+        # 6. PreToolUse Write|Edit: deny local pins in scripts, warn elsewhere, allow placeholders & override.
         pinned_assets = str(old_root / "skills" / "bmode" / "scripts" / "assets.py")
         current_assets = str(new_root / "skills" / "bmode" / "scripts" / "assets.py")
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Write",
-                "tool_input": {"file_path": str(project / "prep.sh"), "content": f"#!/bin/sh\npython3 '{current_assets}' list-playbooks\n"},
-            },
-            plugin_root=new_root,
-        )
-        parsed = json.loads(out) if out.strip() else {}
-        check(
-            "Write into script file with versioned cache path is denied",
-            rc == 0 and parsed.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
-            repr(out),
-        )
+        def decision(out):
+            hso = json.loads(out).get("hookSpecificOutput", {}) if out.strip() else {}
+            if hso.get("permissionDecision"):
+                return hso["permissionDecision"]
+            return "warn" if "Warning:" in hso.get("additionalContext", "") else ("silent" if not out else out)
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(project / "helper.py"), "new_string": f"ASSETS = '{current_assets}'\n"},
-            },
-            plugin_root=new_root,
-        )
-        parsed = json.loads(out) if out.strip() else {}
-        check(
-            "Edit on .py script with versioned cache path is denied",
-            rc == 0 and parsed.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
-            repr(out),
-        )
+        def tool(name, plugin_root=new_root, extra_env=None, **tool_input):
+            rc, out, err = invoke({"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": tool_input},
+                                  plugin_root=plugin_root, extra_env=extra_env)
+            return (decision(out) if rc == 0 else f"rc={rc}"), out + err
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Write",
-                "tool_input": {"file_path": str(project / "run-helper"), "content": f"#!/usr/bin/env bash\necho '{current_assets}'\n"},
-            },
-            plugin_root=new_root,
-        )
-        parsed = json.loads(out) if out.strip() else {}
-        check(
-            "Write into extensionless shebang script with versioned cache path is denied",
-            rc == 0 and parsed.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
-            repr(out),
-        )
+        def expect(label, want, got):
+            check(label, got[0] == want, f"want {want}, got {got}")
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Write",
-                "tool_input": {"file_path": str(project / "brief.md"), "content": f"Use {current_assets}\n"},
-            },
-            plugin_root=new_root,
-        )
-        parsed = json.loads(out) if out.strip() else {}
-        hso = parsed.get("hookSpecificOutput", {})
-        check(
-            "Write into Markdown brief warns without denying",
-            rc == 0 and "permissionDecision" not in hso and "Warning:" in hso.get("additionalContext", ""),
-            repr(out),
-        )
+        script = str(project / "prep.sh")
+        expect("Write of a local pin into a .sh script is denied", "deny",
+               tool("Write", file_path=script, content=f"#!/bin/sh\npython3 '{current_assets}' list-playbooks\n"))
+        expect("Edit of a local pin into a .py script is denied", "deny",
+               tool("Edit", file_path=str(project / "helper.py"), old_string="x", new_string=f"ASSETS = '{current_assets}'\n"))
+        expect("Write of a local pin into an extensionless shebang script is denied", "deny",
+               tool("Write", file_path=str(project / "run-helper"), content=f"#!/usr/bin/env bash\necho '{current_assets}'\n"))
+        expect("Write of a local pin into a Markdown brief warns", "warn",
+               tool("Write", file_path=str(project / "brief.md"), content=f"Use {current_assets}\n"))
+        expect("Write of a placeholder path into a script is silent", "silent",
+               tool("Write", file_path=script, content="#!/bin/sh\n# Avoid plugins/cache/<marketplace>/<plugin>/<version>/\n"))
+        expect("A malformed file_path with valid script content is silent", "silent",
+               tool("Write", file_path={"broken": True}, content=f"#!/bin/sh\npython3 '{current_assets}' check\n"))
+        expect("BYTE_STACK_ALLOW_PINNED_PATHS=1 allows a pinned script write", "silent",
+               tool("Write", file_path=script, content=f"#!/bin/sh\npython3 '{current_assets}'\n",
+                    extra_env={"BYTE_STACK_ALLOW_PINNED_PATHS": "1"}))
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Write",
-                "tool_input": {
-                    "file_path": str(project / "prep.sh"),
-                    "content": "#!/bin/sh\n# Avoid plugins/cache/<marketplace>/<plugin>/<version>/\n",
-                },
-            },
-            plugin_root=new_root,
-        )
-        check("Write with placeholder path in script is allowed silently", rc == 0 and out == "", repr(out))
-
-        # Hostile neighbours of placeholder path in script must still be denied.
-        for label, bad_text in (
-            ("double slash", cache_rel("josh-skills", "byte-stack", new_ver, "skills", sep="//")),
-            ("url-encoded slash", cache_rel("josh-skills", "byte-stack", new_ver, "skills", sep="%2F")),
-            ("real version with placeholder tail", cache_rel("josh-skills", "byte-stack", new_ver, "<file>")),
+        # Hostile neighbours: odd separators after a local prefix still deny; a cache-shaped
+        # fragment of unclear origin (URL, unrelated path, bare relative) only warns.
+        for label, text, want in (
+            ("double slash", "~/.claude/" + cache_rel("josh-skills", "byte-stack", new_ver, "skills", sep="//"), "deny"),
+            ("url-encoded slash", "$HOME/.claude/" + cache_rel("josh-skills", "byte-stack", new_ver, "skills", sep="%2F"), "deny"),
+            ("placeholder tail", "${CLAUDE_CONFIG_DIR}/" + cache_rel("josh-skills", "byte-stack", new_ver, "<file>"), "deny"),
+            ("absolute home cache", "/var/lib/agent/.codex/" + cache_rel("josh-skills", "byte-stack", "2.4.0", "skills"), "deny"),
+            ("URL", "https://example.test/" + cache_rel("shop", "byte-stack", "2.4.0", "skills"), "warn"),
+            ("unrelated absolute path", "/srv/app/" + cache_rel("shop", "byte-stack", "2.4.0", "skills"), "warn"),
+            ("URL with .claude segment", "https://example.test/.claude/" + cache_rel("shop", "byte-stack", "2.4.0"), "warn"),
+            ("bare relative fragment", cache_rel("josh-skills", "byte-stack", new_ver, "skills"), "warn"),
         ):
-            rc, out, _ = invoke(
-                {
-                    "hook_event_name": "PreToolUse",
-                    "tool_name": "Write",
-                    "tool_input": {"file_path": str(project / "prep.sh"), "content": f"#!/bin/sh\nX='{bad_text}'\n"},
-                },
-                plugin_root=new_root,
-            )
-            parsed = json.loads(out) if out.strip() else {}
-            check(
-                f"Write hostile neighbour ({label}) in script is denied",
-                rc == 0 and parsed.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
-                repr(out),
-            )
+            expect(f"Write hostile neighbour ({label}) in a script: {want}", want,
+                   tool("Write", file_path=str(project / "test_routes.py"), content=f'X = "{text}"\n'))
 
-        rc, out, _ = invoke(
-            {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Write",
-                "tool_input": {"file_path": str(project / "prep.sh"), "content": f"#!/bin/sh\npython3 '{current_assets}'\n"},
-            },
-            plugin_root=new_root,
-            extra_env={"BYTE_STACK_ALLOW_PINNED_PATHS": "1"},
-        )
-        check("BYTE_STACK_ALLOW_PINNED_PATHS=1 allows pinned script write", rc == 0 and out == "", repr(out))
-
-        # 7. PreToolUse Bash: allow normal assets.py invocation, deny file writes, warn on stale version.
-        for label, ok_cmd in (
+        # 7. PreToolUse Bash: reads and fixed-text writes stay silent; literal pinned writes deny;
+        # other forms that may persist a pin warn (check --scan catches the resulting file).
+        for label, cmd in (
             ("normal resolve", f'python3 "{current_assets}" resolve playbooks shipping.md'),
             ("normal record --out", f'python3 "{current_assets}" record --out /tmp/m.json'),
             ("normal check with 2>&1", f'python3 "{current_assets}" check 2>&1'),
             ("normal check with 2>/dev/null", f'python3 "{current_assets}" check 2>/dev/null'),
+            ("normal check with 2>errors.log", f'python3 "{current_assets}" check 2>errors.log'),
             ("quoted arrow not a redirect", f'rg "->" "{new_root}/skills/bmode/SKILL.md"'),
+            ("test then fixed text", f'test -f "{current_assets}" && printf "exists\\n" > status.txt'),
+            ("read-only python open", f"""python3 -c 'print(open("{current_assets}").read())'"""),
+            ("cat a cached file", f'cat "{new_root}/skills/bmode/SKILL.md" | head -5'),
         ):
-            rc, out, _ = invoke(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": ok_cmd}},
-                plugin_root=new_root,
-            )
-            check(f"Bash allows {label} silently", rc == 0 and out == "", repr(out))
+            expect(f"Bash allows {label} silently", "silent", tool("Bash", command=cmd))
 
-        # Bash commands writing pinned paths (including hostile neighbours of assets.py invocation) must be denied.
-        for label, bad_cmd in (
+        for label, cmd in (
             ("heredoc write", f"cat <<'EOF' > prep.sh\npython3 '{current_assets}' list-playbooks\nEOF"),
+            ("heredoc after redirect", f"cat > prep.sh <<EOF\nASSETS={current_assets}\nEOF"),
+            ("heredoc into tee", f"tee prep.sh >/dev/null <<-EOF\n\tASSETS={current_assets}\n\tEOF"),
             ("echo redirect", f'echo "{current_assets}" > prep.sh'),
+            ("echo redirect with 2>&1", f'echo "{current_assets}" > prep.sh 2>&1'),
             ("append redirect", f'printf "%s\\n" "{current_assets}" >> prep.sh'),
+            ("test then pinned printf", f'test -f "{current_assets}" && printf "%s\\n" "{current_assets}" > status.txt'),
             ("chained after assets.py", f'python3 "{current_assets}" list-playbooks && echo "{current_assets}" > prep.sh'),
             ("semicolon after assets.py", f'python3 "{current_assets}" list-playbooks; echo "{current_assets}" > prep.sh'),
-            ("redirect assets.py output", f'python3 "{current_assets}" resolve playbooks shipping.md > prep.sh'),
             ("pipe to tee", f'echo "{current_assets}" | tee prep.sh'),
             ("sed in-place", f'sed -i "s|X|{current_assets}|" prep.sh'),
-            ("python -c write_text", f'python3 -c \'import pathlib; pathlib.Path("prep.sh").write_text("{current_assets}")\''),
             ("sh -ec redirect", f'sh -ec \'echo "{current_assets}" > prep.sh\''),
             ("dev/null then real redirect", f'echo hi >/dev/null && echo "{current_assets}" > prep.sh'),
         ):
-            rc, out, _ = invoke(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
-                plugin_root=new_root,
-            )
-            parsed = json.loads(out) if out.strip() else {}
-            check(
-                f"Bash denies file-writing command ({label})",
-                rc == 0 and parsed.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
-                repr(out),
-            )
+            expect(f"Bash denies literal pinned write ({label})", "deny", tool("Bash", command=cmd))
 
-        # Bash referencing stale version warns without denying.
+        for label, cmd in (
+            ("redirected assets.py output", f'python3 "{current_assets}" resolve playbooks shipping.md > prep.sh'),
+            ("python -c write_text", f'python3 -c \'import pathlib; pathlib.Path("prep.sh").write_text("{current_assets}")\''),
+            ("python stdin script write", f"python3 - <<'PY'\nfrom pathlib import Path\nPath('h.sh').write_text('{current_assets}')\nPY"),
+            ("URL echoed into a file", "echo 'https://example.test/" + cache_rel("shop", "byte-stack", "2.4.0") + "' > urls.txt"),
+            ("unbalanced quote", f'echo "{current_assets} > prep.sh'),
+        ):
+            expect(f"Bash warns without denying ({label})", "warn", tool("Bash", command=cmd))
+
         rc, out, _ = invoke(
             {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": f'python3 "{pinned_assets}" list-playbooks'}},
             plugin_root=old_root,
         )
-        parsed = json.loads(out) if out.strip() else {}
-        hso = parsed.get("hookSpecificOutput", {})
+        hso = json.loads(out).get("hookSpecificOutput", {}) if out.strip() else {}
         check(
             "Bash referencing stale version warns without denying",
             rc == 0 and "permissionDecision" not in hso and old_ver in hso.get("additionalContext", "") and new_ver in hso.get("additionalContext", ""),
             repr(out),
         )
-
-        # Override allows Bash write.
-        rc, out, _ = invoke(
-            {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": f'echo "{current_assets}" > prep.sh'}},
-            plugin_root=new_root,
-            extra_env={"BYTE_STACK_ALLOW_PINNED_PATHS": "1"},
-        )
-        check("BYTE_STACK_ALLOW_PINNED_PATHS=1 allows Bash write", rc == 0 and out == "", repr(out))
+        expect("BYTE_STACK_ALLOW_PINNED_PATHS=1 allows a Bash write", "silent",
+               tool("Bash", command=f'echo "{current_assets}" > prep.sh', extra_env={"BYTE_STACK_ALLOW_PINNED_PATHS": "1"}))
 
         # 8. Malformed input exits 0 silently.
         for label, bad_in in (
@@ -345,25 +279,17 @@ def main():
             rc, out, _ = invoke({}, raw_input=bad_in)
             check(f"Malformed input ({label}) exits 0 silently", rc == 0 and out == "", f"rc={rc} out={out!r}")
 
-        # 9. hooks.json registers plugin-drift-guard.py on SessionStart, UserPromptSubmit, PreToolUse(Write|Edit), PreToolUse(Bash).
-        hooks_cfg = json.loads(HOOKS_JSON.read_text(encoding="utf-8")).get("hooks", {})
-        def has_drift_hook(entries, matcher=None):
-            for entry in entries:
-                if matcher is not None and entry.get("matcher") != matcher:
-                    continue
-                for h in entry.get("hooks", []):
-                    if "plugin-drift-guard.py" in h.get("command", ""):
-                        return True
-            return False
-
-        check(
-            "hooks.json registers plugin-drift-guard.py on SessionStart, UserPromptSubmit, PreToolUse(Write|Edit), PreToolUse(Bash)",
-            has_drift_hook(hooks_cfg.get("SessionStart", []))
-            and has_drift_hook(hooks_cfg.get("UserPromptSubmit", []))
-            and has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Write|Edit")
-            and has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Bash"),
-            str(hooks_cfg),
+        # 9. Without bmode's assets.py beside it, the hook fails open.
+        lone = tmp / "lone-hook" / "hooks"
+        lone.mkdir(parents=True)
+        shutil.copy2(HOOK, lone / HOOK.name)
+        proc = subprocess.run(
+            [sys.executable, str(lone / HOOK.name)], capture_output=True, text=True, timeout=20,
+            input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write",
+                              "tool_input": {"file_path": script, "content": f"#!/bin/sh\n{current_assets}\n"}}),
+            env={**base_env, "CLAUDE_PLUGIN_ROOT": str(new_root)},
         )
+        check("Hook without assets.py fails open (exit 0, no output)", proc.returncode == 0 and proc.stdout == "", repr(proc.stdout))
 
     print(f"RESULT: {'PASS' if not failed else f'FAIL ({failed} failed)'}")
     return 1 if failed else 0

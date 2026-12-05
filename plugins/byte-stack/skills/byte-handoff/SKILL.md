@@ -23,6 +23,7 @@ Without a notice (the user asked), the root is the session's project (`CLAUDE_PR
 - Done: commits (sha) and what was verified, one line each.
 - Uncommitted: `path`: a few words on what changed. One line per file.
 - Stopped at: `path:line` or the command that was running.
+- Run manifest: `path` and the recorded byte-stack version, when the run recorded one (`assets.py record`).
 
 ## Next
 1. The concrete next action: a file and what to do there, or the exact command.

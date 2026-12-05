@@ -371,7 +371,7 @@ class DriftAndPinTests(unittest.TestCase):
         agents_md.write_text("Rule v2\n", encoding="utf-8")
         raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
         data = json.loads(raw)
-        self.assertEqual(data["watched"], [{"path": str(agents_md.resolve()), "status": "changed"}])
+        self.assertEqual(data["watched"], [{"path": str(agents_md), "status": "changed"}])
 
         # Removing a watched rule file reports it as removed.
         standards_md.unlink()
@@ -380,8 +380,8 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(
             data["watched"],
             [
-                {"path": str(agents_md.resolve()), "status": "changed"},
-                {"path": str(standards_md.resolve()), "status": "removed"},
+                {"path": str(agents_md), "status": "changed"},
+                {"path": str(standards_md), "status": "removed"},
             ],
         )
 
@@ -538,6 +538,79 @@ class DriftAndPinTests(unittest.TestCase):
                 data = json.loads(raw)
                 self.assertEqual(len(data["pinned_paths"]), 1, sample)
                 self.assertEqual(data["pinned_paths"][0]["line"], 1)
+
+
+    def test_recorded_cross_host_difference_passes_until_a_new_update(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        codex_cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        c_old, _ = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
+        self.write_claude_registry(c_old, "ba7edf0e1622", "ba7edf0e16220000000000000000000000000000")
+        _, x_skill = self.make_plugin_root(codex_cache, "2.4.0", shipping_text="New.\n", include_pr_check=True)
+        resolver = x_skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+
+        # Unrecorded, the older Claude copy is drift; once recorded at run start it is reported but not new.
+        self.run_assets(resolver, "check", code=1)
+        self.run_assets(resolver, "record", "--out", str(manifest))
+        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=0)
+        data = json.loads(raw)
+        self.assertEqual(data["drifts"], [])
+        self.assertEqual([(k["source"], k["version"]) for k in data["known"]], [("claude", "ba7edf0e1622")])
+        self.assertIn("playbooks/shipping.md", data["known"][0]["changed"])
+
+        # A Claude update during the run is new drift, even though an older difference was recorded.
+        c_new, c_new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="Newer.\n", include_pr_check=True)
+        self.write_claude_registry(c_new, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+        raw, _ = self.run_assets(resolver, "check", "--manifest", str(manifest), "--json", code=1)
+        self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
+
+        # Recovery as documented: re-record from the new root, then the same manifest passes.
+        (c_old / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
+        self.run_assets(c_old / "skills" / "bmode" / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(resolver, "check", "--manifest", str(manifest), code=1)  # orphaned loaded root stays actionable
+        self.run_assets(c_new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
+
+    def test_watched_symlink_retarget_is_detected(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        rules_v1, rules_v2, agents = self.temp / "rules-v1", self.temp / "rules-v2", self.temp / "AGENTS.md"
+        rules_v1.write_text("Rule v1\n", encoding="utf-8")
+        rules_v2.write_text("Rule v2\n", encoding="utf-8")
+        agents.symlink_to(rules_v1)
+        manifest = self.run_dir / "manifest.json"
+        self.run_assets(skill / "scripts" / "assets.py", "record", "--out", str(manifest), "--watch", str(agents))
+        agents.unlink()
+        agents.symlink_to(rules_v2)
+        raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        self.assertEqual(json.loads(raw)["watched"], [{"path": str(agents), "status": "changed"}])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
+    def test_unreadable_scan_subtree_is_unknown(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        hidden = self.run_dir / "hidden"
+        hidden.mkdir()
+        (hidden / "pinned.sh").write_text("ASSET=~/.claude/plugins/cache/m/byte-stack/2.4.0/x\n", encoding="utf-8")
+        hidden.chmod(0)
+        self.addCleanup(hidden.chmod, 0o700)
+        _, err = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(self.run_dir), code=2)
+        self.assertIn("I/O error during check", err)
+
+    def test_malformed_manifest_fields_and_usage_errors_exit_2_with_fixed_text(self):
+        _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
+        resolver = skill / "scripts" / "assets.py"
+        manifest = self.run_dir / "manifest.json"
+        good = {"schema_version": 1, "loaded_root": str(skill), "files": {}}
+        for field, value in (("plugin_root", 5), ("host", []), ("source_checkout", "yes"),
+                             ("installs", {"x": {"files": 3}}), ("watched", {"a": 1})):
+            with self.subTest(field=field):
+                manifest.write_text(json.dumps({**good, field: value}), encoding="utf-8")
+                _, err = self.run_assets(resolver, "check", "--manifest", str(manifest), code=2)
+                self.assertNotIn("Traceback", err)
+        for argv in (("check", "--not-an-option-RVJS51"), ("record", "--watch", "x-RVJS51"), ("--cwd", ".", "check", "x-RVJS51")):
+            with self.subTest(argv=argv):
+                _, err = self.run_assets(resolver, *argv, code=2)
+                self.assertNotIn("RVJS51", err)
+                self.assertIn("usage error", err)
 
 
 if __name__ == "__main__":

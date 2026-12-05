@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 
 KINDS = ("playbooks", "workflows", "references", "scripts")
@@ -29,6 +30,11 @@ PINNED_CACHE_RE = re.compile(
     + r"(?P<plugin>" + _CACHE_SEG + r")" + _CACHE_SEP
     + r"(?P<version>" + _CACHE_VER + r")"
     + r"(?=$|[/\\ \"'`\t\r\n;|&)>:,\]}]|%2[fF])"
+)
+# A match is a local host cache when a home or config-dir form ends right before it (not a URL or an unrelated path).
+LOCAL_CACHE_PREFIX_RE = re.compile(
+    r"(?:(?<![^\s'\"`=(])(?:~|\$HOME|\$\{HOME\}|(?:/[^\s'\"`:]*)?)/+\.(?:claude|codex)"
+    r"|\$CLAUDE_CONFIG_DIR|\$\{CLAUDE_CONFIG_DIR\}|\$CODEX_HOME|\$\{CODEX_HOME\})/+\Z"
 )
 
 
@@ -318,6 +324,35 @@ def _git_head(path):
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
+def _is_byte_stack_id(plugin_id):
+    return isinstance(plugin_id, str) and (plugin_id == "byte-stack" or plugin_id.startswith("byte-stack@"))
+
+
+def _claude_record(plugin_id, rec, where):
+    """Decode one Claude Code install record (registry entry or `claude plugin list --json` item)."""
+    if not isinstance(rec, dict):
+        raise RegistryError(f"invalid plugin record in {where}")
+    install_path = rec.get("installPath")
+    if not isinstance(install_path, str) or not install_path.strip():
+        raise RegistryError(f"missing installPath in {where}")
+
+    def text(key):
+        value = rec.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    plugin_root = Path(install_path)
+    return {
+        "source": "claude",
+        "plugin_id": plugin_id,
+        "plugin_root": plugin_root,
+        "skill_root": plugin_root / "skills" / "bmode",
+        "version": text("version"),
+        "git_commit": text("gitCommitSha"),
+        "scope": text("scope"),
+        "project_path": text("projectPath"),
+    }
+
+
 def _parse_claude_cli_list():
     claude = shutil.which("claude")
     if not claude:
@@ -334,30 +369,11 @@ def _parse_claude_cli_list():
         raise RegistryError("claude plugin list --json returned invalid JSON") from exc
     if not isinstance(items, list):
         raise RegistryError("claude plugin list --json returned unexpected structure")
-    records = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        plugin_id = item.get("id")
-        if not isinstance(plugin_id, str) or (plugin_id != "byte-stack" and not plugin_id.startswith("byte-stack@")):
-            continue
-        install_path = item.get("installPath")
-        if not isinstance(install_path, str) or not install_path.strip():
-            raise RegistryError("invalid installPath in claude plugin list output")
-        plugin_root = Path(install_path)
-        records.append({
-            "source": "claude",
-            "plugin_id": plugin_id,
-            "plugin_root": plugin_root,
-            "skill_root": plugin_root / "skills" / "bmode",
-            "version": item.get("version") if isinstance(item.get("version"), str) and item["version"].strip() else None,
-            "git_commit": item.get("gitCommitSha") if isinstance(item.get("gitCommitSha"), str) and item["gitCommitSha"].strip() else None,
-            "scope": item.get("scope") if isinstance(item.get("scope"), str) else None,
-        })
-    return records
+    return [_claude_record(item["id"], item, "claude plugin list output")
+            for item in items if isinstance(item, dict) and _is_byte_stack_id(item.get("id"))]
 
 
-def discover_claude_installs():
+def discover_claude_installs(cli_fallback=True):
     """Return installed byte-stack records from Claude Code's registry (or CLI fallback if unreadable)."""
     reg_path = claude_config_dir() / "plugins" / "installed_plugins.json"
     if not os.path.lexists(reg_path):
@@ -365,6 +381,8 @@ def discover_claude_installs():
     try:
         raw = reg_path.read_text(encoding="utf-8")
     except OSError:
+        if not cli_fallback:
+            raise RegistryError("Claude Code installed_plugins.json is unreadable") from None
         return _parse_claude_cli_list()
     try:
         data = json.loads(raw)
@@ -374,27 +392,12 @@ def discover_claude_installs():
         raise RegistryError("unexpected structure in Claude Code installed_plugins.json")
     records = []
     for plugin_id, entries in data["plugins"].items():
-        if plugin_id != "byte-stack" and not plugin_id.startswith("byte-stack@"):
+        if not _is_byte_stack_id(plugin_id):
             continue
         entry_list = [entries] if isinstance(entries, dict) else entries
         if not isinstance(entry_list, list):
             raise RegistryError("invalid plugin entry list in Claude Code installed_plugins.json")
-        for rec in entry_list:
-            if not isinstance(rec, dict):
-                raise RegistryError("invalid plugin record in Claude Code installed_plugins.json")
-            install_path = rec.get("installPath")
-            if not isinstance(install_path, str) or not install_path.strip():
-                raise RegistryError("missing installPath in Claude Code installed_plugins.json")
-            plugin_root = Path(install_path)
-            records.append({
-                "source": "claude",
-                "plugin_id": plugin_id,
-                "plugin_root": plugin_root,
-                "skill_root": plugin_root / "skills" / "bmode",
-                "version": rec.get("version") if isinstance(rec.get("version"), str) and rec["version"].strip() else None,
-                "git_commit": rec.get("gitCommitSha") if isinstance(rec.get("gitCommitSha"), str) and rec["gitCommitSha"].strip() else None,
-                "scope": rec.get("scope") if isinstance(rec.get("scope"), str) else None,
-            })
+        records.extend(_claude_record(plugin_id, rec, "Claude Code installed_plugins.json") for rec in entry_list)
     return records
 
 
@@ -487,14 +490,24 @@ def detect_loaded_info(skill_root, installs=None):
 
 
 def find_pinned_cache_matches(text):
-    """Yield (marketplace, plugin, version) for each pinned plugin cache path in text."""
+    """Yield (marketplace, plugin, version, start) for each pinned plugin cache path in text."""
     for match in PINNED_CACHE_RE.finditer(text):
         marketplace = match.group("marketplace")
         plugin = match.group("plugin")
-        version = match.group("version")
         if marketplace in (".", "..") or plugin in (".", ".."):
             continue
-        yield marketplace, plugin, version
+        yield marketplace, plugin, match.group("version"), match.start()
+
+
+def is_local_cache_pin(text, start):
+    """Return True when the pin at text[start:] follows a recognised local host cache prefix."""
+    prefix = text[max(0, start - 512):start]
+    if LOCAL_CACHE_PREFIX_RE.search(prefix):
+        return True
+    stripped = prefix.rstrip("/")
+    if stripped == prefix:
+        return False
+    return any(stripped.endswith(str(root).rstrip("/")) for root in (claude_config_dir(), codex_home_dir()))
 
 
 def scan_text_file(path):
@@ -513,13 +526,17 @@ def scan_text_file(path):
         return []
     hits = []
     for line_no, line in enumerate(text.splitlines(), 1):
-        for marketplace, plugin, version in find_pinned_cache_matches(line):
+        for marketplace, plugin, version, _ in find_pinned_cache_matches(line):
             hits.append({
                 "path": str(path),
                 "line": line_no,
                 "match": f"plugins/cache/{marketplace}/{plugin}/{version}",
             })
     return hits
+
+
+def _raise(error):
+    raise error
 
 
 def scan_paths(targets, skip_file=None):
@@ -538,7 +555,7 @@ def scan_paths(targets, skip_file=None):
             continue
         if not target.is_dir():
             continue
-        for root_str, dirnames, filenames in os.walk(target, followlinks=False):
+        for root_str, dirnames, filenames in os.walk(target, onerror=_raise, followlinks=False):
             root_path = Path(root_str)
             dirnames[:] = sorted(
                 d for d in dirnames
@@ -570,17 +587,30 @@ def _write_json_atomic(out_path, payload):
         raise
 
 
+def _install_hashes(installs):
+    """Return {resolved skill root: (install record, file hashes)} for each distinct installed root."""
+    roots = {}
+    for inst in installs:
+        skill_root = inst["skill_root"]
+        if not skill_root.is_dir() or not (skill_root / "SKILL.md").is_file():
+            raise RegistryError("installed byte-stack root is missing from disk")
+        key = str(skill_root.resolve())
+        if key not in roots:
+            roots[key] = (inst, collect_skill_hashes(skill_root))
+    return roots
+
+
 def record_manifest(cwd, owner, out_arg, watch_args):
-    """Record loaded bmode root, metadata, asset SHA-256 hashes, and watched file hashes."""
+    """Record the loaded bmode root, metadata, asset hashes, installed roots' hashes and watched file hashes."""
     out_path = out_arg if out_arg.is_absolute() else (cwd / out_arg)
     files = collect_skill_hashes(owner)
     watched = {}
     for watch_arg in watch_args:
-        watch_path = watch_arg if watch_arg.is_absolute() else (cwd / watch_arg)
-        resolved = watch_path.resolve()
-        if not resolved.exists() or not stat.S_ISREG(resolved.stat().st_mode):
+        # Keep the path as supplied (symlinks unresolved) so check hashes whatever it points to then.
+        watch_path = Path(os.path.abspath(cwd / watch_arg))
+        if not watch_path.is_file():
             raise ValueError("watched path must be an existing regular file")
-        watched[str(resolved)] = sha256_file(resolved)
+        watched[str(watch_path)] = sha256_file(watch_path)
     installs = [] if is_source_checkout(owner) else (discover_claude_installs() + discover_codex_installs())
     info = detect_loaded_info(owner, installs=installs)
     manifest = {
@@ -594,9 +624,17 @@ def record_manifest(cwd, owner, out_arg, watch_args):
         "git_commit": info["git_commit"],
         "files": files,
         "watched": dict(sorted(watched.items())),
+        "installs": {
+            root: {"source": inst["source"], "version": inst["version"], "files": hashes}
+            for root, (inst, hashes) in sorted(_install_hashes(installs).items())
+        },
     }
     _write_json_atomic(out_path, manifest)
     return out_path, manifest
+
+
+def _is_str_map(value):
+    return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
 
 
 def _load_manifest(path):
@@ -610,29 +648,39 @@ def _load_manifest(path):
         raise ValueError("unsupported or malformed manifest")
     if not isinstance(data.get("loaded_root"), str) or not data["loaded_root"].strip():
         raise ValueError("manifest missing loaded_root")
-    files = data.get("files")
-    if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+    for key in ("plugin_root", "host", "plugin_version", "git_commit"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise ValueError(f"manifest field {key} must be a string")
+    if not isinstance(data.get("source_checkout", False), bool):
+        raise ValueError("manifest field source_checkout must be a boolean")
+    if not _is_str_map(data.get("files")):
         raise ValueError("manifest has invalid files map")
-    watched = data.get("watched", {})
-    if not isinstance(watched, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in watched.items()):
+    if not _is_str_map(data.get("watched", {})):
         raise ValueError("manifest has invalid watched map")
+    installs = data.get("installs", {})
+    if not isinstance(installs, dict) or not all(
+        isinstance(rec, dict) and _is_str_map(rec.get("files")) for rec in installs.values()
+    ):
+        raise ValueError("manifest has invalid installs map")
     return data
 
 
 def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
     """Check plugin drift against installed roots, watched files, and pinned paths."""
     manifest_path = None
+    recorded_installs = {}
     if manifest_arg is not None:
         manifest_path = manifest_arg if manifest_arg.is_absolute() else (cwd / manifest_arg)
         manifest = _load_manifest(manifest_path)
         baseline_files = manifest["files"]
         loaded_root = Path(manifest["loaded_root"])
         loaded_plugin_root = Path(manifest["plugin_root"]) if manifest.get("plugin_root") else infer_plugin_root(loaded_root)
-        source_checkout = bool(manifest.get("source_checkout"))
+        source_checkout = manifest.get("source_checkout", False)
         loaded_host = manifest.get("host") or "unknown"
         loaded_version = manifest.get("plugin_version")
         loaded_commit = manifest.get("git_commit")
-        watched_map = manifest.get("watched") or {}
+        watched_map = manifest.get("watched", {})
+        recorded_installs = manifest.get("installs", {})
     else:
         loaded_root = owner
         baseline_files = collect_skill_hashes(owner)
@@ -646,6 +694,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
     loaded_exists = loaded_root.is_dir() and (loaded_root / "SKILL.md").is_file()
     loaded_orphaned = bool(loaded_plugin_root and (loaded_plugin_root / ".orphaned_at").exists())
     drifts = []
+    known = []
 
     if manifest_path is not None and loaded_exists:
         current_loaded_files = collect_skill_hashes(loaded_root)
@@ -671,30 +720,24 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
             loaded_commit = info["git_commit"]
             loaded_plugin_root = info["plugin_root"]
             loaded_orphaned = bool(loaded_plugin_root and (loaded_plugin_root / ".orphaned_at").exists())
-        seen_roots = set()
-        loaded_resolved = loaded_root.resolve() if loaded_exists else None
-        for inst in installs:
-            inst_skill_root = inst["skill_root"]
-            if not inst_skill_root.is_dir() or not (inst_skill_root / "SKILL.md").is_file():
-                raise RegistryError("installed byte-stack root is missing from disk")
-            inst_resolved = inst_skill_root.resolve()
-            if inst_resolved in seen_roots:
-                continue
-            seen_roots.add(inst_resolved)
-            inst_files = collect_skill_hashes(inst_skill_root)
+        loaded_key = str(loaded_root.resolve()) if loaded_exists else None
+        for root_key, (inst, inst_files) in _install_hashes(installs).items():
             added, changed, removed = diff_hashes(baseline_files, inst_files)
-            same_root = loaded_resolved is not None and inst_resolved == loaded_resolved
-            if added or changed or removed or (loaded_orphaned and not same_root):
-                drifts.append({
-                    "source": inst["source"],
-                    "version": inst["version"],
-                    "git_commit": inst["git_commit"],
-                    "root": str(inst_skill_root),
-                    "plugin_root": str(inst["plugin_root"]),
-                    "added": added,
-                    "changed": changed,
-                    "removed": removed,
-                })
+            if not (added or changed or removed or (loaded_orphaned and root_key != loaded_key)):
+                continue
+            entry = {
+                "source": inst["source"],
+                "version": inst["version"],
+                "git_commit": inst["git_commit"],
+                "root": str(inst["skill_root"]),
+                "plugin_root": str(inst["plugin_root"]),
+                "added": added,
+                "changed": changed,
+                "removed": removed,
+            }
+            # A difference the manifest recorded with the same hashes predates the run; anything else is new.
+            recorded = recorded_installs.get(root_key)
+            (known if recorded is not None and recorded["files"] == inst_files else drifts).append(entry)
     elif manifest_path is None:
         info = detect_loaded_info(loaded_root)
         loaded_version = info["version"]
@@ -705,9 +748,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
         watch_path = Path(watch_str)
         if not watch_path.exists():
             watched_drifts.append({"path": watch_str, "status": "removed"})
-            continue
-        actual_sha = sha256_file(watch_path)
-        if actual_sha != expected_sha:
+        elif sha256_file(watch_path) != expected_sha:
             watched_drifts.append({"path": watch_str, "status": "changed"})
 
     if scan_args is not None:
@@ -719,7 +760,7 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
     pinned_paths = scan_paths(targets, skip_file=manifest_path)
 
     has_drift = bool(drifts or loaded_orphaned or watched_drifts or pinned_paths)
-    report = {
+    return {
         "status": "drift" if has_drift else "ok",
         "loaded": {
             "root": str(loaded_root),
@@ -733,10 +774,10 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
         },
         "manifest": str(manifest_path.resolve()) if manifest_path is not None else None,
         "drifts": drifts,
+        "known": known,
         "watched": watched_drifts,
         "pinned_paths": pinned_paths,
     }
-    return report
 
 
 def format_check_report(report):
@@ -744,24 +785,27 @@ def format_check_report(report):
     loaded = report["loaded"]
     ver = loaded["version"] or loaded["host"]
     if report["status"] == "ok":
-        return f"ok: loaded={ver} ({loaded['root']})"
-    lines = [f"drift: loaded={ver} host={loaded['host']} root={loaded['root']}"]
+        lines = [f"ok: loaded={ver} ({loaded['root']})"]
+    else:
+        lines = [f"drift: loaded={ver} host={loaded['host']} root={loaded['root']}"]
     if loaded["orphaned"]:
         lines.append("orphaned: loaded plugin root has .orphaned_at marker")
-    for item in report["drifts"]:
-        target_ver = item["version"] or item["source"]
-        lines.append(f"target: {item['source']} version={target_ver} root={item['root']}")
-        for rel in item["added"]:
-            lines.append(f"  added: {rel}")
-        for rel in item["changed"]:
-            lines.append(f"  changed: {rel}")
-        for rel in item["removed"]:
-            lines.append(f"  removed: {rel}")
+    for label, items in (("target", report["drifts"]), ("recorded (not new)", report["known"])):
+        for item in items:
+            lines.append(f"{label}: {item['source']} version={item['version'] or item['source']} root={item['root']}")
+            lines.extend(f"  {kind}: {rel}" for kind in ("added", "changed", "removed") for rel in item[kind])
     for item in report["watched"]:
         lines.append(f"watched {item['status']}: {item['path']}")
     for hit in report["pinned_paths"]:
         lines.append(f"pinned: {hit['path']}:{hit['line']}: {hit['match']}")
     return "\n".join(lines)
+
+
+def _fixed_usage_error(name):
+    def error(_message):
+        sys.stderr.write(f"assets.py {name}: usage error (run with --help for usage)\n")
+        raise SystemExit(2)
+    return error
 
 
 def main():
@@ -782,7 +826,13 @@ def main():
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
     chk.add_argument("--json", action="store_true", dest="as_json", help="emit findings as JSON")
-    args = parser.parse_args()
+    # record and check print fixed usage text: their arguments can hold paths or other user input.
+    rec.error, chk.error = _fixed_usage_error("record"), _fixed_usage_error("check")
+    args, extra = parser.parse_known_args()
+    if extra:
+        if args.command in ("record", "check"):
+            _fixed_usage_error(args.command)(None)
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     owner = args.owner.resolve()
     if not (owner / "SKILL.md").is_file():
         parser.error("missing installed skill for --owner")
@@ -817,6 +867,11 @@ def main():
         parser.exit(2, f"{error}\n")
     except ValueError as error:
         parser.exit(2, f"{error}\n")
+    except Exception:
+        # A traceback would exit 1, which callers read as drift; report unknown instead.
+        if args.command in ("record", "check"):
+            parser.exit(2, f"unexpected error during {args.command}\n")
+        raise
 
 
 if __name__ == "__main__":
