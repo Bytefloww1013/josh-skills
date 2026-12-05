@@ -28,6 +28,9 @@ import sys
 
 POSTS = {("issue", "create"), ("issue", "comment"), ("pr", "create"), ("pr", "comment"), ("pr", "edit"), ("pr", "review")}
 ALIASES = {("issue", "new"): ("issue", "create"), ("pr", "new"): ("pr", "create")}  # gh's built-in aliases
+# `gh pr create` flags that take the next word as their value, other than the title and body flags.
+PR_CREATE_VALUE_FLAGS = frozenset({"-a", "--assignee", "-B", "--base", "-H", "--head", "-l", "--label", "-m", "--milestone",
+                                   "-p", "--project", "--recover", "-r", "--reviewer", "-T", "--template", "-R", "--repo"})
 # A `$` or backquote inside single quotes is marked by the tokenizer, so it is not mistaken for an expansion.
 MARK = str.maketrans({"$": "\x01", "`": "\x02"})
 UNMARK = str.maketrans({"\x01": "$", "\x02": "`"})
@@ -105,10 +108,12 @@ def post_args(words):
         w = rest[k]
         if w == "--":
             break
-        if w in ("--dry-run", "--dry-run=true"):
-            dry_run = True
-        elif w == "--dry-run=false":
-            dry_run = False
+        if w in PR_CREATE_VALUE_FLAGS and command == ("pr", "create"):
+            k += 2  # gh reads the next word as this flag's value, even when it is --dry-run
+            continue
+        if w == "--dry-run" or w.startswith("--dry-run="):
+            dry_run = w in ("--dry-run", "--dry-run=true", "--dry-run=1", "--dry-run=t", "--dry-run=T",
+                            "--dry-run=TRUE", "--dry-run=True")  # the last one wins, as in gh
         if w in names and k + 1 < len(rest):
             flags[names[w]] = rest[k + 1]
             k += 2

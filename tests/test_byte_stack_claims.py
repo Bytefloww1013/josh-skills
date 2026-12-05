@@ -231,6 +231,11 @@ class CheckerTests(Fixture):
 class CheckFormTests(Fixture):
     """Finding 1: a CHECK runs only as one of the allowed read-only forms, checked before anything runs."""
 
+    def need(self, *tools):
+        missing = [tool for tool in tools if not claims.shutil.which(tool, path=claims.SAFE_PATH)]
+        if missing:
+            self.skipTest(f"not on the system PATH: {', '.join(missing)}")
+
     def run_mocked(self, claims_text):
         made = self.repo / "made.txt"
         names = claims.place_names(self.root)  # the checker's own git call, made before dispatch is watched
@@ -277,22 +282,37 @@ class CheckFormTests(Fixture):
                             ("jq -e '.a == 1' data.json", True),
                             ("jq -e '.a == 2' data.json", False)):
             with self.subTest(command=command):
+                self.need(command.split()[0])
                 result = self.check(body="x\n", title="", claims_text=f"CLAIM x || CHECK {command}\n")
                 self.assertEqual(result["ok"], ok, claims.describe(result))
 
     def test_a_check_runs_without_the_callers_environment(self):
+        self.need("jq")
         os.environ["CLAIMS_PROBE_VALUE"] = MARKER
         self.addCleanup(os.environ.pop, "CLAIMS_PROBE_VALUE", None)
         result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK jq -e 'env.CLAIMS_PROBE_VALUE == null' data.json\n")
         self.assertTrue(result["ok"], claims.describe(result))
 
     def test_ripgrep_config_is_ignored(self):
+        self.need("rg")
         config = self.temp / "rgrc"
         config.write_text("--max-count=0\n")
         os.environ["RIPGREP_CONFIG_PATH"] = str(config)
         self.addCleanup(os.environ.pop, "RIPGREP_CONFIG_PATH", None)
         result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK rg -q serde Cargo.toml\n")
         self.assertTrue(result["ok"], claims.describe(result))
+
+
+    def test_every_documented_check_is_an_allowed_form(self):
+        lines = []
+        for doc in sorted(PLUGIN.rglob("*.md")):
+            lines += [line.split("|| CHECK ", 1)[1].strip().rstrip("`") for line in doc.read_text(encoding="utf-8").splitlines()
+                      if line.lstrip().startswith("CLAIM ") and "|| CHECK " in line]
+        self.assertGreater(len(lines), 3)
+        for command in lines:
+            with self.subTest(command=command):
+                argv, why = claims.check_argv(command)
+                self.assertIsNotNone(argv, why)
 
 
 class VerdictTests(Fixture):
@@ -353,8 +373,15 @@ class GhFormTests(Fixture):
     def test_pr_create_dry_run_is_left_alone(self):
         self.assertIsNone(self.hook("gh pr create --dry-run --title Example --body 'Uses 1.2.3'"))
         self.assertIsNone(self.hook("gh pr create --title Example --body 'Uses 1.2.3' --dry-run=true"))
-        self.assertIn("1.2.3", self.hook("gh pr create --dry-run=false --title Example --body 'Uses 1.2.3'"))
-        self.assertIn("1.2.3", self.hook("gh issue create --dry-run --title Example --body 'Uses 1.2.3'"))
+        self.assertIsNone(self.hook("gh pr create --dry-run=1 --title Example --body 'Uses 1.2.3'"))
+        for command in ("gh pr create --dry-run=false --title Example --body 'Uses 1.2.3'",
+                        "gh pr create --dry-run --dry-run=0 --title Example --body 'Uses 1.2.3'",
+                        "gh pr create --dry-run --dry-run=F --title Example --body 'Uses 1.2.3'",
+                        "gh pr create --label --dry-run --title Example --body 'Uses 1.2.3'",
+                        "gh pr create --recover --dry-run --title Example --body 'Uses 1.2.3'",
+                        "gh issue create --dry-run --title Example --body 'Uses 1.2.3'"):
+            with self.subTest(command=command):
+                self.assertIn("1.2.3", self.hook(command) or "")
 
 
 class PlaceTests(Fixture):
