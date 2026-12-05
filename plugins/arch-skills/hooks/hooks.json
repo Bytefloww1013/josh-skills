@@ -9,6 +9,12 @@
             "if": "Bash(gh pr create*)",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_pr_reminder.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "Bash(*pr-create.sh*)",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_pr_reminder.py\" --wrapper",
+            "timeout": 10
           }
         ]
       }
