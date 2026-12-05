@@ -20,15 +20,15 @@ on:
       default-model:
         description: Default tier model, provider/model
         type: string
-        default: opencode-go/hy4-flash
+        default: opencode-go/deepseek-v4.1-flash
       fallback-model:
         description: Fallback tier model, provider/model; a different provider from default-model
         type: string
-        default: opencode-go/deepseek-v4.1-flash
+        default: opencode-go/glm-5.3
       complex-model:
         description: Complex tier model, provider/model
         type: string
-        default: opencode-go/hy4
+        default: opencode-go/kimi-k3.1-pro
       large-diff-lines:
         description: Changed lines (additions + deletions) above which a refactor or feature PR goes to Complex
         type: number
