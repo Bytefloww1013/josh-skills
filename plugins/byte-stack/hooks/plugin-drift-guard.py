@@ -199,8 +199,12 @@ def handle_write_edit(assets, file_path, text):
                      "(set BYTE_STACK_ALLOW_PINNED_PATHS=1 to silence deliberate pins).")
 
 
-def tokenize(cmd):
-    """Split a shell command into words, operators, redirections and heredoc bodies (quotes removed)."""
+def tokenize(cmd, mark=None):
+    """Split a shell command into words, operators, redirections and heredoc bodies (quotes removed).
+
+    `mark`, a str.translate table, is applied to the text of each single-quoted part, so a caller can tell a `$` the
+    shell passes on literally from one it expands.
+    """
     tokens, pending, word, i, n = [], [], None, 0, len(cmd)
 
     def flush():
@@ -216,7 +220,8 @@ def tokenize(cmd):
             if end is None or end == -1:
                 raise ValueError("unbalanced quote")
             end = end if c == "'" else end.end() - 1
-            word = (word or "") + cmd[i + 1:end]
+            part = cmd[i + 1:end]
+            word = (word or "") + (part.translate(mark) if mark and c == "'" else part)
             i = end + 1
         elif c == "\\" and i + 1 < n:
             word = (word or "") + ("" if cmd[i + 1] == "\n" else cmd[i + 1])

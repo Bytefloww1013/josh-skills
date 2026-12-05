@@ -85,10 +85,16 @@ Add any other labels from Step 1 that clearly fit (type, area, priority). Never 
 
 ## Step 5 - Create
 
-Write the body to a temp file outside the repo, then:
+Write the body to a temp file outside the repo. Beside it, write `<temp file>.claims` with one claim per checkable fact in the title and body: each URL, `#N`, advisory id, version, commit SHA and `path:line`, and each cited `path:line` as a `QUOTE` line with its quoted text (the Decider's proof when Step 1b ran). The format and examples are in bmode's `references/claims.md`; resolve it and `scripts/check_claims.py` with bmode's `assets.py`. From the target checkout, run:
+
+```
+python3 "<check_claims.py>" --title "<title>" <temp file>
+```
+
+Fix the body or the claims until it prints PASS. A `JUDGEMENT` line needs a claims refuter first (see `claims.md`). Then:
 
 ```
 gh issue create --title "<title>" --body-file <temp file> [--label "<a>" --label "<b>"]
 ```
 
-Delete the temp file. Reply with the issue URL and the title only.
+In Claude Code the byte-stack claims gate runs the same check again and refuses the post if it fails. Delete the temp file and its claims file. Reply with the issue URL and the title only.
