@@ -72,11 +72,11 @@ def main():
             check(label, ok, f"rc={rc} reason={reason!r} out={out[:200]!r}")
 
         post = f"gh issue create --title 'Release' --body-file {body}"
-        expect("body file without claims is denied", post, True, ".claims is missing")
+        expect("body file without claims is denied", post, True, "claims file is missing")
         claims.write_text(good.replace("-F 2.1.0", "-F 2.1.9"), encoding="utf-8")
-        expect("failing CHECK is denied and named", post, True, "-F 2.1.9")
+        expect("failing CHECK is denied and named", post, True, "claims line 1: CHECK (git grep) did not pass: exit 1")
         claims.write_text(good.replace("src/lib.rs:2 ||", "src/lib.rs:1 ||"), encoding="utf-8")
-        expect("shifted QUOTE is denied", post, True, "not at src/lib.rs:1")
+        expect("shifted QUOTE is denied", post, True, "claims line 2: QUOTE did not pass")
         claims.write_text(good, encoding="utf-8")
         expect("passing claims are allowed", post, False)
         expect("uncovered title token is denied", post.replace("'Release'", "'Release, see #4'"), True, "uncovered #N `#4`")
@@ -86,7 +86,7 @@ def main():
         expect("-F<file> is checked", f"gh pr edit 3 -F{body}", False)
         expect("--body \"$(cat <file>)\" is checked like a body file", f"gh pr comment 3 --body \"$(cat {body})\"", False)
         claims.unlink()
-        expect("--body \"$(cat <file>)\" without claims is denied", f"gh pr comment 3 --body \"$(cat {body})\"", True, ".claims is missing")
+        expect("--body \"$(cat <file>)\" without claims is denied", f"gh pr comment 3 --body \"$(cat {body})\"", True, "claims file is missing")
 
         expect("inline version is denied", "gh pr comment 3 --body 'Fixed in 2.1.0'", True, "version `2.1.0`")
         expect("inline -b path:line is denied", "gh issue comment 3 -b 'see src/lib.rs:2'", True, "path:line")

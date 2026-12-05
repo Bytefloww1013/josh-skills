@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
@@ -34,6 +35,7 @@ def load(name, path):
 
 claims = load("check_claims_under_test", BMODE / "scripts/check_claims.py")
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_GUARD", "CLAIMS_CHECK_TIMEOUT")}
+MARKER = "SYNTHETICMARKERQX"  # stands in for user input that must not come back in a diagnostic
 
 CARGO = """[package]
 name = "cache"
@@ -70,6 +72,10 @@ PROPOSED 0.33.0
 """
 
 
+def report_text(entries):
+    return "```json\n" + json.dumps(entries) + "\n```\n"
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -77,13 +83,18 @@ class Fixture(unittest.TestCase):
         self.temp = Path(temp.name)
         self.repo = self.temp / "cache repo"
         (self.repo / "src").mkdir(parents=True)
+        (self.repo / ".github").mkdir()
         (self.repo / "Cargo.toml").write_text(CARGO)
         (self.repo / "src/db.rs").write_text(DB)
         (self.repo / "CHANGELOG.md").write_text("- Move the pool setup (#12)\n")
+        (self.repo / "Makefile").write_text("all:\n\tcargo build\n")
+        (self.repo / ".github/CODEOWNERS").write_text("* @example-owner\n")
+        (self.repo / "data.json").write_text('{"a": 1}\n')
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "fixture"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, env=env, capture_output=True)
+        self.root = claims.repo_root(self.repo)
         self.scratch = self.temp / "scratch"
         self.scratch.mkdir()
 
@@ -96,7 +107,7 @@ class Fixture(unittest.TestCase):
         return path
 
     def check(self, body=BODY, claims_text=CLAIMS, title=TITLE, verdicts=None, **kw):
-        return claims.check(body, title, claims_text, claims.repo_root(self.repo), verdicts, **kw)
+        return claims.check(body, title, claims_text, self.root, verdicts, **kw)
 
     def hook(self, command, env=None):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(self.repo),
@@ -116,18 +127,16 @@ class CheckerTests(Fixture):
         result = self.check()
         self.assertTrue(result["ok"], claims.describe(result))
 
-    def test_false_check_fails_and_names_claim_and_command(self):
+    def test_false_check_fails_and_names_the_claim_line_and_form(self):
         result = self.check(claims_text=CLAIMS.replace("'serde = \"1.0.210\"'", "'serde = \"1.0.211\"'"))
         self.assertFalse(result["ok"])
-        text = "\n".join(claims.describe(result))
-        self.assertIn("serde 1.0.210", text)
-        self.assertIn("git grep -q -F 'serde = \"1.0.211\"'", text)
+        self.assertIn("claims line 1: CHECK (git grep) did not pass: exit 1", claims.describe(result))
 
     def test_shifted_quote_fails(self):
         result = self.check(claims_text=CLAIMS.replace("QUOTE src/db.rs:4", "QUOTE src/db.rs:5").replace(
             "moved the pool setup to src/db.rs:4", "moved the pool setup to src/db.rs:5"))
         self.assertFalse(result["ok"])
-        self.assertIn("the text is not at src/db.rs:5", "\n".join(claims.describe(result)))
+        self.assertIn("claims line 5: QUOTE did not pass: the text is not at the cited line", claims.describe(result))
 
     def test_quote_outside_the_checkout_fails(self):
         result = self.check(body="see ../x.md:1\n", claims_text="QUOTE ../x.md:1 || TEXT anything\n", title="")
@@ -143,10 +152,10 @@ class CheckerTests(Fixture):
                 self.assertIn(token, [u["token"] for u in result["uncovered"]])
 
     def test_a_near_miss_does_not_cover_a_token(self):
-        for body, claim in (("serde 1.0.21\n", "CLAIM serde 1.0.210 || CHECK true"),
+        for body, claim in (("serde 1.0.21\n", "CLAIM serde 1.0.210 || CHECK git rev-parse --verify HEAD"),
                             ("see src/db.rs:4\n", "QUOTE src/db.rs:42 || TEXT x"),
-                            ("fixed by #1\n", "CLAIM PR #12 || CHECK true"),
-                            ("see other/repo#5\n", "CLAIM other/repo#55 || CHECK true")):
+                            ("fixed by #1\n", "CLAIM PR #12 || CHECK git rev-parse --verify HEAD"),
+                            ("see other/repo#5\n", "CLAIM other/repo#55 || CHECK git rev-parse --verify HEAD")):
             with self.subTest(body=body):
                 result = self.check(body=body, title="", claims_text=claim + "\n")
                 self.assertEqual(len(result["uncovered"]), 1, result["uncovered"])
@@ -168,6 +177,13 @@ class CheckerTests(Fixture):
         self.assertFalse(self.check(body="Fixed in 1.2.3.\n", claims_text="NO CLAIMS\n", title="")["ok"])
         self.assertFalse(self.check(body="x\n", claims_text="NO CLAIMS\nPROPOSED 1.2\n", title="")["ok"])
 
+    def test_empty_claims_file_fails_with_the_no_claims_form(self):
+        for text in ("", "  \n\n"):
+            with self.subTest(text=text):
+                result = self.check(body="Plain note.\n", title="", claims_text=text)
+                self.assertFalse(result["ok"])
+                self.assertIn("NO CLAIMS", "\n".join(result["problems"]))
+
     def test_malformed_line_fails(self):
         result = self.check(claims_text=CLAIMS + "CLAIM serde is fine\n")
         self.assertFalse(result["ok"])
@@ -181,11 +197,12 @@ class CheckerTests(Fixture):
                 self.assertFalse((self.repo / "out.txt").exists())
 
     def test_check_timeout_fails_the_claim(self):
-        sleeper = f"{sys.executable} -c 'import time; time.sleep(5)'"
-        result = self.check(body="x\n", title="", claims_text=f"CLAIM slow || CHECK {sleeper}\n", timeout=0.5)
+        line = "CLAIM slow || CHECK git rev-parse --verify HEAD\n"
+        with mock.patch.object(claims.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 0.5)):
+            result = self.check(body="x\n", title="", claims_text=line, timeout=0.5)
         self.assertFalse(result["ok"])
         self.assertIn("timed out", result["claims"][0]["why"])
-        result = self.check(body="x\n", title="", claims_text=f"CLAIM slow || CHECK {sleeper}\n", budget=0.5)
+        result = self.check(body="x\n", title="", claims_text=line, budget=0.5)
         self.assertIn("budget", result["claims"][0]["why"])
 
     def test_tokens_skip_dates_ports_ids_and_hex_words(self):
@@ -200,16 +217,244 @@ class CheckerTests(Fixture):
         body = BODY + "\nThe upgrade is low risk.\n"
         text = CLAIMS + "JUDGEMENT The upgrade is low risk\n"
         self.assertIn("no upheld", "\n".join(claims.describe(self.check(body=body, claims_text=text))))
-        [entry] = claims.judgements(body, text)
+        [entry] = claims.judgements(body, text, TITLE)
 
         def report(verdict, digest=entry["digest"]):
-            return "```json\n" + json.dumps([{"index": 0, "digest": digest, "verdict": verdict,
-                                               "evidence": "Cargo.toml:8: a patch-level bump"}]) + "\n```\n"
+            return report_text([{"index": 0, "digest": digest, "verdict": verdict, "evidence": "Cargo.toml:8: a patch-level bump"}])
 
         self.assertTrue(self.check(body=body, claims_text=text, verdicts=report("upheld"))["ok"])
         self.assertFalse(self.check(body=body, claims_text=text, verdicts=report("refuted"))["ok"])
         stale = body.replace("low risk", "low-risk")
         self.assertFalse(self.check(body=stale, claims_text=text.replace("low risk", "low-risk"), verdicts=report("upheld"))["ok"])
+
+
+class CheckFormTests(Fixture):
+    """Finding 1: a CHECK runs only as one of the allowed read-only forms, checked before anything runs."""
+
+    def run_mocked(self, claims_text):
+        made = self.repo / "made.txt"
+        names = claims.place_names(self.root)  # the checker's own git call, made before dispatch is watched
+        with mock.patch.object(claims.subprocess, "run") as run:
+            result = self.check(body="x\n", title="", claims_text=claims_text, names=names)
+        self.assertFalse(result["ok"])
+        run.assert_not_called()
+        self.assertFalse(made.exists())
+        return result
+
+    def test_unapproved_executable_is_refused_before_dispatch(self):
+        for command in ("touch made.txt", "python3 -c \"open('made.txt', 'w')\"", "/usr/bin/git grep -q x",
+                        "git -c core.pager=touch grep -q x", "sh -c true", "git commit -m x", "gh pr create --fill",
+                        "cargo metadata", "curl -fsS https://example.com"):
+            with self.subTest(command=command):
+                result = self.run_mocked(f"CLAIM x || CHECK {command}\n")
+                self.assertIn("not an allowed CHECK form", "\n".join(claims.describe(result)))
+
+    def test_forbidden_flag_on_an_allowed_tool_is_refused(self):
+        for command in ("git grep -O touch x", "git grep --open-files-in-pager=touch x", "git grep -qO x",
+                        "git grep --out=made.txt x", "git grep --textconv x", "rg --pre touch x", "rg -qz x",
+                        "rg --search-zip x", "rg --hostname-bin=touch x", "rg --pre-glob '*' x",
+                        "gh api -X POST repos/a/b/issues", "gh api --method=PATCH repos/a/b", "gh api -XPOST repos/a/b",
+                        "gh api -f title=x repos/a/b/issues", "gh api --input made.txt repos/a/b", "gh api graphql",
+                        "gh api https://example.com/x", "gh api --hostname example.com repos/a/b", "gh pr view 1 --web",
+                        "gh issue view 1 -R example.com/a/b", "jq -f prog.jq data.json", "jq --rawfile x made.txt . data.json",
+                        "jq --slurpfile x made.txt . data.json"):
+            with self.subTest(command=command):
+                self.run_mocked(f"CLAIM x || CHECK {command}\n")
+
+    def test_one_refused_check_stops_every_check_in_the_file(self):
+        result = self.run_mocked("CLAIM a || CHECK git rev-parse --verify HEAD\nCLAIM b || CHECK touch made.txt\n")
+        self.assertIn("not run", result["claims"][0]["why"])
+
+    def test_allowed_forms_run_and_their_exit_is_honored(self):
+        for command, ok in (("git grep -q -F 'serde = \"1.0.210\"' -- Cargo.toml", True),
+                            ("git grep -qF 'serde = \"9.9.9\"' -- Cargo.toml", False),
+                            ("git merge-base --is-ancestor HEAD HEAD", True),
+                            ("git cat-file -e HEAD:Makefile", True),
+                            ("git cat-file -e HEAD:missing.txt", False),
+                            ("git ls-files --error-unmatch src/db.rs", True),
+                            ("rg -q -F 'rusqlite = \"0.32.1\"' Cargo.toml", True),
+                            ("rg -q -F 'rusqlite = \"0.0.1\"' Cargo.toml", False),
+                            ("jq -e '.a == 1' data.json", True),
+                            ("jq -e '.a == 2' data.json", False)):
+            with self.subTest(command=command):
+                result = self.check(body="x\n", title="", claims_text=f"CLAIM x || CHECK {command}\n")
+                self.assertEqual(result["ok"], ok, claims.describe(result))
+
+    def test_a_check_runs_without_the_callers_environment(self):
+        os.environ["CLAIMS_PROBE_VALUE"] = MARKER
+        self.addCleanup(os.environ.pop, "CLAIMS_PROBE_VALUE", None)
+        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK jq -e 'env.CLAIMS_PROBE_VALUE == null' data.json\n")
+        self.assertTrue(result["ok"], claims.describe(result))
+
+    def test_ripgrep_config_is_ignored(self):
+        config = self.temp / "rgrc"
+        config.write_text("--max-count=0\n")
+        os.environ["RIPGREP_CONFIG_PATH"] = str(config)
+        self.addCleanup(os.environ.pop, "RIPGREP_CONFIG_PATH", None)
+        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK rg -q serde Cargo.toml\n")
+        self.assertTrue(result["ok"], claims.describe(result))
+
+
+class VerdictTests(Fixture):
+    """Finding 2: one typed verdict validator; a malformed or conflicting verdict list is a fixed problem."""
+
+    def judged(self):
+        body, text = "Only a note.\n", "JUDGEMENT The note concerns the build.\n"
+        [entry] = claims.judgements(body, text, "Example")
+        return body, text, entry
+
+    def test_malformed_or_conflicting_verdicts_fail_with_a_fixed_problem(self):
+        body, text, entry = self.judged()
+        good = {"index": 0, "digest": entry["digest"], "verdict": "upheld", "evidence": "Makefile:1 shows it"}
+        for label, entries in (("array digest", [{**good, "digest": []}]),
+                               ("object digest", [{**good, "digest": {"a": 1}}]),
+                               ("bool index", [{**good, "index": False}]),
+                               ("conflict", [good, {**good, "index": 1, "verdict": "refuted"}]),
+                               ("list evidence", [{**good, "evidence": [MARKER]}])):
+            with self.subTest(label=label):
+                result = self.check(body=body, title="Example", claims_text=text, verdicts=report_text(entries))
+                self.assertFalse(result["ok"])
+                self.assertTrue(any(p.startswith("claims-refuter report:") for p in result["problems"]), result["problems"])
+                self.assertNotIn(MARKER, json.dumps(result))
+        self.assertTrue(self.check(body=body, title="Example", claims_text=text, verdicts=report_text([good]))["ok"])
+
+    def test_hook_denies_a_post_whose_verdict_list_is_malformed(self):
+        body, text, entry = self.judged()
+        path = self.post(body, text, name="note.md")
+        Path(f"{path}.refuter.md").write_text(report_text([{"index": 0, "digest": [], "verdict": "upheld", "evidence": "x"}]))
+        self.assertIn("claims-refuter report", self.hook(f"gh issue create --title Example --body-file {path}"))
+
+    def test_hook_denies_a_recognized_post_when_the_check_breaks(self):
+        hook = load("claims_guard_under_test", HOOK)
+        drift = load("drift_under_test", PLUGIN / "hooks/plugin-drift-guard.py")
+
+        class Broken:
+            INLINE_KINDS = claims.INLINE_KINDS
+
+            def __getattr__(self, name):
+                raise RuntimeError("synthetic failure")
+
+        path = self.post("Only a note.\n", "NO CLAIMS\n")
+        reason = hook.classify(Broken(), drift, f"gh issue create --title Example --body-file {path}", self.repo)
+        self.assertIn("internal error", reason)
+        self.assertIsNone(hook.classify(Broken(), drift, "gh issue view 3", self.repo))
+
+
+class GhFormTests(Fixture):
+    """Finding 3: built-in aliases are posts; a pr create dry run posts nothing."""
+
+    def test_new_alias_is_gated_like_create(self):
+        body = self.post("Only a note.\n")
+        for group in ("issue", "pr"):
+            with self.subTest(group=group):
+                self.assertIn("claims file is missing", self.hook(f"gh {group} new --title Example --body-file {body}"))
+                self.assertIn("version `1.2.3`", self.hook(f"gh {group} new --title Example --body 'Uses 1.2.3'"))
+
+    def test_pr_create_dry_run_is_left_alone(self):
+        self.assertIsNone(self.hook("gh pr create --dry-run --title Example --body 'Uses 1.2.3'"))
+        self.assertIsNone(self.hook("gh pr create --title Example --body 'Uses 1.2.3' --dry-run=true"))
+        self.assertIn("1.2.3", self.hook("gh pr create --dry-run=false --title Example --body 'Uses 1.2.3'"))
+        self.assertIn("1.2.3", self.hook("gh issue create --dry-run --title Example --body 'Uses 1.2.3'"))
+
+
+class PlaceTests(Fixture):
+    """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
+
+    def test_extensionless_citations_need_a_claim(self):
+        for body, quote in (("See Makefile:2 for the build.\n", "QUOTE Makefile:2 || TEXT cargo build\n"),
+                            ("Owners are in .github/CODEOWNERS:1.\n", "QUOTE .github/CODEOWNERS:1 || TEXT * @example-owner\n")):
+            with self.subTest(body=body):
+                result = self.check(body=body, title="", claims_text="NO CLAIMS\n")
+                self.assertEqual([u["kind"] for u in result["uncovered"]], ["path:line"])
+                self.assertTrue(self.check(body=body, title="", claims_text=quote)["ok"])
+
+    def test_untracked_bare_words_with_a_number_are_not_tokens(self):
+        for body in ("Ratio:3 and note:12 and localhost:8080.\n", "Build:2 passed.\n"):
+            with self.subTest(body=body):
+                self.assertEqual(self.check(body=body, title="", claims_text="NO CLAIMS\n")["uncovered"], [])
+
+    def test_hook_refuses_an_inline_extensionless_citation(self):
+        self.assertIn("path:line", self.hook("gh pr comment 3 --body 'see Makefile:2'"))
+        self.assertIsNone(self.hook("gh pr comment 3 --body 'build:2 passed'"))
+
+
+class TitleBindingTests(Fixture):
+    """Finding 5: a verdict is bound to the title as well as the body and claim."""
+
+    def test_changing_the_title_makes_the_verdict_stale(self):
+        body, text = "Only a note.\n", "JUDGEMENT Release 1.2.3 is usable\n"
+        [entry] = claims.judgements(body, text, "Release 1.2.3 is usable")
+        verdicts = report_text([{**entry, "verdict": "upheld", "evidence": "Makefile:1 shows it"}])
+        self.assertTrue(self.check(body=body, title="Release 1.2.3 is usable", claims_text=text, verdicts=verdicts)["ok"])
+        self.assertFalse(self.check(body=body, title="Release 1.2.3 is unusable", claims_text=text, verdicts=verdicts)["ok"])
+
+    def test_cli_judgements_take_the_title(self):
+        path = self.post("Only a note.\n", "JUDGEMENT The note is right\n")
+        script = BMODE / "scripts/check_claims.py"
+        digests = [json.loads(subprocess.run([sys.executable, script, "--judgements", "--title", title, path], text=True,
+                                             capture_output=True, check=True).stdout)[0]["digest"] for title in ("A", "B")]
+        self.assertNotEqual(*digests)
+
+
+class ProposedTests(Fixture):
+    """Finding 6: one PROPOSED line waives exactly one token."""
+
+    def test_proposed_with_trailing_text_is_refused(self):
+        result = self.check(body="Uses 1.2.3; see src/db.rs:4.\n", title="",
+                            claims_text="PROPOSED 2.3.4 from 1.2.3 per src/db.rs:4\n")
+        self.assertFalse(result["ok"])
+        self.assertIn("PROPOSED", "\n".join(result["problems"]))
+        self.assertEqual({u["token"] for u in result["uncovered"]}, {"1.2.3", "src/db.rs:4"})
+
+    def test_proposed_with_one_token_covers_only_it(self):
+        self.assertTrue(self.check(body="Upgrade to 2.3.4.\n", title="", claims_text="PROPOSED 2.3.4\n")["ok"])
+        self.assertFalse(self.check(body="Upgrade to 2.3.4.\n", title="", claims_text="PROPOSED 2.3\n")["ok"])
+
+
+class LiteralBodyTests(Fixture):
+    """Finding 7: a `$` the shell passes on literally is not a computed body."""
+
+    def test_literal_dollar_text_is_allowed(self):
+        heredoc = "gh pr create --title Example --body \"$(cat <<'EOF'\nMention $PATH here\nEOF\n)\""
+        self.assertIsNone(self.hook(heredoc))
+        self.assertIsNone(self.hook("gh issue comment 12 --body 'Mention $PATH here'"))
+        self.assertIsNone(self.hook("gh issue comment 12 -F - <<< 'Mention $PATH here'"))
+
+    def test_computed_bodies_and_facts_are_still_refused(self):
+        for command, says in (("gh issue comment 12 --body \"Mention $PATH here\"", "computed"),
+                              ("bash -c 'gh pr comment 3 --body \"$X\"'", "computed"),
+                              ("gh issue comment 12 --body 'cost $5 in 1.2.3'", "1.2.3"),
+                              ("gh pr create --title Example --body \"$(cat <<'EOF'\nUses 1.2.3 and $PATH\nEOF\n)\"", "1.2.3"),
+                              ("gh pr create --title Example --body \"$(cat <<EOF\nMention $PATH\nEOF\n)\"", "computed"),
+                              ("gh issue comment 12 --body \"$(cat <<'EOF'\nok\nEOF\n) $X\"", "computed")):
+            with self.subTest(command=command):
+                self.assertIn(says, self.hook(command) or "")
+
+
+class DiagnosticTests(Fixture):
+    """Finding 8: failures print fixed text, never the claim text, command, child output or file names."""
+
+    def test_failures_do_not_echo_user_input(self):
+        text = (f"CLAIM {MARKER} || CHECK git grep -q {MARKER} -- Cargo.toml\n"
+                f"QUOTE {MARKER}.md:1 || TEXT {MARKER}\n"
+                f"not a claim {MARKER}\n"
+                f"CLAIM {MARKER} || CHECK touch {MARKER}\n")
+        result = self.check(body=f"see https://example.com/a?token={MARKER}#{MARKER}\n", title="", claims_text=text)
+        self.assertFalse(result["ok"])
+        self.assertNotIn(MARKER, "\n".join(claims.describe(result)))
+        self.assertNotIn(MARKER, json.dumps(result))
+        self.assertIn("uncovered url `https://example.com/a`", "\n".join(claims.describe(result)))
+
+    def test_child_output_is_not_echoed(self):
+        result = self.check(body="x\n", title="", claims_text=f"CLAIM x || CHECK git rev-parse --verify {MARKER}\n")
+        self.assertFalse(result["ok"])
+        self.assertNotIn(MARKER, json.dumps(result) + "\n".join(claims.describe(result)))
+
+    def test_hook_does_not_echo_file_names(self):
+        body = self.post("Only a note.\n", name=f"{MARKER}.md")
+        reason = self.hook(f"gh issue create --title Example --body-file {body}")
+        self.assertIn("claims file is missing", reason)
+        self.assertNotIn(MARKER, reason)
 
 
 class QuoteRuleParityTests(unittest.TestCase):
@@ -231,12 +476,14 @@ class RefuterReportTests(Fixture):
         return result.returncode, result.stdout
 
     def test_check_report_accepts_upheld_and_rejects_refuted_or_missing(self):
-        upheld = {"index": 0, "digest": "abc123", "verdict": "upheld", "evidence": "src/db.rs:4 shows it"}
+        upheld = {"index": 0, "digest": "0123456789abcdef", "verdict": "upheld", "evidence": "src/db.rs:4 shows it"}
         self.assertEqual(self.run_report([upheld])[0], 0)
         for label, entries, says in (
                 ("refuted", [{**upheld, "verdict": "refuted"}], "refuted"),
                 ("missing verdict", [{k: v for k, v in upheld.items() if k != "verdict"}], "verdict isn't upheld"),
                 ("no digest", [{k: v for k, v in upheld.items() if k != "digest"}], "no claim digest"),
+                ("array digest", [{**upheld, "digest": []}], "no claim digest"),
+                ("conflict", [upheld, {**upheld, "index": 1, "verdict": "refuted"}], "conflicts"),
                 ("empty", [], "empty"),
                 ("no list", None, "no ```json")):
             with self.subTest(label=label):
@@ -251,12 +498,10 @@ class ReplayTests(Fixture):
     def test_file_post_is_refused_without_claims_and_with_a_wrong_version(self):
         body = self.post()
         command = f"gh issue create --title '{TITLE}' --body-file {body}"
-        self.assertIn(".claims is missing", self.hook(command))
+        self.assertIn("claims file is missing", self.hook(command))
         wrong = BODY.replace("rusqlite 0.32.1", "rusqlite 0.32.2")
         self.post(wrong, CLAIMS.replace("0.32.1", "0.32.2"))
-        reason = self.hook(command)
-        self.assertIn("rusqlite 0.32.2", reason)
-        self.assertIn("git grep -q -F 'rusqlite = \"0.32.2\"'", reason)
+        self.assertIn("claims line 2: CHECK (git grep) did not pass: exit 1", self.hook(command))
 
     def test_file_post_is_allowed_only_when_every_fact_has_a_passing_claim(self):
         body = self.post(claims_text=CLAIMS.replace("CLAIM MSRV 1.80 || CHECK git grep -q -F 'rust-version = \"1.80\"' -- Cargo.toml\n", ""))

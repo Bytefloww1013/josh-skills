@@ -2,14 +2,18 @@
 """Claude Code claims gate for byte-stack: check the facts in an issue, PR or comment body before gh posts it.
 
 PreToolUse (Bash). For each `gh issue create`, `gh issue comment`, `gh pr create`, `gh pr comment`, `gh pr edit` and
-`gh pr review` in the command (after any leading `cd`, and inside `sh -c`):
+`gh pr review` in the command (also as the built-in alias `gh issue new` or `gh pr new`, after any leading `cd`, and
+inside `sh -c`; `gh pr create --dry-run` posts nothing and is left alone):
 - `--body-file <file>` (or `--body "$(cat <file>)"`): `<file>.claims` must exist and pass skills/bmode/scripts/check_claims.py,
   run now from the post's checkout. A saved pass is never trusted.
 - `--body <text>`, a quoted heredoc in `--body "$(cat <<'EOF' ... EOF)"`, or `--body-file -` fed by a heredoc: refused when
   the title or body holds a URL, RUSTSEC/CVE/GHSA id, version, commit SHA or path:line, until the text moves to a body file
   with claims. Text without one is allowed, so short replies stay cheap.
-- A body the hook can't read (a variable, another command's output, a pipe): refused, with the body-file route.
-Anything else, including gh commands that post nothing, is left alone.
+- A body the hook can't read (a variable, another command's output, a pipe): refused, with the body-file route. A `$`
+  inside single quotes or a quoted heredoc is literal text, not a computed body.
+- If the check itself breaks on a recognized post, that post is refused.
+Anything else, including gh commands that post nothing, is left alone. Denials name claims lines, kinds and tokens,
+never file names or the body's text.
 
 Set CLAIMS_GUARD=0 to turn the gate off. The hook exits 0 and stays silent on malformed input, on a command it can't
 parse, and whenever check_claims.py or plugin-drift-guard.py (whose shell tokenizer it uses) can't be loaded. It makes no
@@ -23,6 +27,11 @@ import re
 import sys
 
 POSTS = {("issue", "create"), ("issue", "comment"), ("pr", "create"), ("pr", "comment"), ("pr", "edit"), ("pr", "review")}
+ALIASES = {("issue", "new"): ("issue", "create"), ("pr", "new"): ("pr", "create")}  # gh's built-in aliases
+# A `$` or backquote inside single quotes is marked by the tokenizer, so it is not mistaken for an expansion.
+MARK = str.maketrans({"$": "\x01", "`": "\x02"})
+UNMARK = str.maketrans({"\x01": "$", "\x02": "`"})
+INTERNAL_ERROR = "the claims check stopped on an internal error, so this post is refused; run check_claims.py on its body file"
 PREFIX_WORDS = frozenset({"env", "command", "nohup", "exec", "time"})
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 HOOK_DIR = Path(__file__).resolve().parent
@@ -58,16 +67,21 @@ def cut_heredocs(cmd):
 
 
 def expand(value, bodies):
-    """The literal text of a flag value, ("file", path) for `$(cat <path>)`, or None when the shell computes it."""
+    """The literal text of a flag value, ("file", path) for `$(cat <path>)`, or None when the shell computes it.
+
+    The value is checked for expansions before a literal heredoc body is put in, so a `$` in that body stays text.
+    """
     m = FILE_SUB.fullmatch(value)
     if m:
-        return ("file", m.group(1))
+        return ("file", m.group(1).translate(UNMARK))
+    if OPAQUE.search(value):
+        return None
     for key, text in bodies.items():
         if key in value:
             if text is None:
                 return None
             value = value.replace(key, text)
-    return None if OPAQUE.search(value) else value
+    return value.translate(UNMARK)
 
 
 def post_args(words):
@@ -81,15 +95,20 @@ def post_args(words):
         if not w.startswith("-"):
             positional.append(w)
         i += 1
-    if tuple(positional) not in POSTS:
+    command = ALIASES.get(tuple(positional), tuple(positional))
+    if command not in POSTS:
         return None
-    flags, rest = {}, words[i:]
+    flags, rest, dry_run = {}, words[i:], False
     names = {"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body_file", "-F": "body_file"}
     k = 0
     while k < len(rest):
         w = rest[k]
         if w == "--":
             break
+        if w in ("--dry-run", "--dry-run=true"):
+            dry_run = True
+        elif w == "--dry-run=false":
+            dry_run = False
         if w in names and k + 1 < len(rest):
             flags[names[w]] = rest[k + 1]
             k += 2
@@ -101,7 +120,9 @@ def post_args(words):
         elif short_form:
             flags[names["-" + short_form.group(1)]] = short_form.group(2)
         k += 1
-    return " ".join(positional), flags
+    if dry_run and command == ("pr", "create"):
+        return None  # gh prints the post instead of making it
+    return " ".join(command), flags
 
 
 def refuse(label, lines):
@@ -116,11 +137,11 @@ def check_file(checker, label, path, title, cwd):
     try:
         body = body_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return refuse(label, [f"can't read the body file {body_path}"])
+        return refuse(label, ["can't read the body file"])
     try:
         claims = claims_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return refuse(label, [f"{claims_path} is missing: a post from a body file needs its claims file "
+        return refuse(label, ["the claims file is missing: a post from a body file needs <body file>.claims beside it "
                               "(`NO CLAIMS` when it has no checkable token)"])
     try:
         verdicts = Path(f"{body_path}.refuter.md").read_text(encoding="utf-8")
@@ -130,12 +151,37 @@ def check_file(checker, label, path, title, cwd):
     return None if result["ok"] else refuse(label, checker.describe(result))
 
 
-def check_inline(checker, label, text, title):
-    found = checker.tokens(f"{title}\n{text}", checker.INLINE_KINDS)
+def check_inline(checker, label, text, title, cwd):
+    found = checker.tokens(f"{title}\n{text}", checker.INLINE_KINDS, checker.place_names(checker.repo_root(cwd)))
     if not found:
         return None
-    shown = ", ".join(f"{kind} `{token}`" for kind, token in found[:6]) + (" and more" if len(found) > 6 else "")
+    shown = ", ".join(f"{kind} `{checker.shown(kind, token)}`" for kind, token in found[:6]) + (" and more" if len(found) > 6 else "")
     return refuse(label, [f"the inline title or body holds checkable facts: {shown}"])
+
+
+def check_post(checker, label, flags, stage, bodies, cwd):
+    """The deny reason for one recognized gh post, else None."""
+    title = flags.get("title", "")
+    title = expand(title, bodies) if title else ""
+    title = title if isinstance(title, str) else ""  # a computed title is not scanned
+    if "body_file" in flags:
+        path = flags["body_file"]
+        if path == "-":
+            stdin = "\n".join(stage["stdin"])
+            if not stage["stdin"] or (not stage["literal"] and OPAQUE.search(stdin)):
+                return refuse(label, ["the body comes from standard input the hook can't read"])
+            return check_inline(checker, label, stdin.translate(UNMARK), title, cwd)
+        if OPAQUE.search(path):
+            return refuse(label, ["the body file path is computed by the shell"])
+        return check_file(checker, label, path.translate(UNMARK), title, cwd)
+    if "body" in flags:
+        body = expand(flags["body"], bodies)
+        if body is None:
+            return refuse(label, ["the body is computed by the shell, so the hook can't read it"])
+        if isinstance(body, tuple):
+            return check_file(checker, label, body[1], title, cwd)
+        return check_inline(checker, label, body, title, cwd)
+    return None
 
 
 def classify(checker, drift, cmd, cwd, depth=0, outer=None):
@@ -143,7 +189,7 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None):
     cmd, bodies = cut_heredocs(cmd)
     bodies.update(outer or {})
     try:
-        groups = drift.pipelines(drift.tokenize(cmd))
+        groups = drift.pipelines(drift.tokenize(cmd, MARK))
     except ValueError:
         return None  # bash would reject it too; nothing to classify
     for stages in groups:
@@ -155,12 +201,13 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None):
             if head == "cd" and len(stages) == 1:
                 target = words[1] if len(words) > 1 else "~"
                 if not OPAQUE.search(target):
-                    cwd = (cwd / Path(target).expanduser()).resolve()
+                    cwd = (cwd / Path(target.translate(UNMARK)).expanduser()).resolve()
                 continue
             if head in SHELLS and depth < 3:
                 flag = next((k for k, a in enumerate(words) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
                 if flag is not None and flag + 1 < len(words):
-                    reason = classify(checker, drift, words[flag + 1], cwd, depth + 1, bodies)
+                    # The inner command is shell source again: a marked `$` in it is one the inner shell expands.
+                    reason = classify(checker, drift, words[flag + 1].translate(UNMARK), cwd, depth + 1, bodies)
                     if reason:
                         return reason
                 continue
@@ -170,30 +217,10 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None):
             if post is None:
                 continue
             label, flags = post
-            title = flags.get("title", "")
-            title = expand(title, bodies) if title else ""
-            title = title if isinstance(title, str) else ""  # a computed title is not scanned
-            reason = None
-            if "body_file" in flags:
-                path = flags["body_file"]
-                if path == "-":
-                    stdin = "\n".join(stage["stdin"])
-                    if not stage["stdin"] or (not stage["literal"] and OPAQUE.search(stdin)):
-                        reason = refuse(label, ["the body comes from standard input the hook can't read"])
-                    else:
-                        reason = check_inline(checker, label, stdin, title)
-                elif OPAQUE.search(path):
-                    reason = refuse(label, [f"the body file path `{path}` is computed by the shell"])
-                else:
-                    reason = check_file(checker, label, path, title, cwd)
-            elif "body" in flags:
-                body = expand(flags["body"], bodies)
-                if body is None:
-                    reason = refuse(label, ["the body is computed by the shell, so the hook can't read it"])
-                elif isinstance(body, tuple):
-                    reason = check_file(checker, label, body[1], title, cwd)
-                else:
-                    reason = check_inline(checker, label, body, title)
+            try:
+                reason = check_post(checker, label, flags, stage, bodies, cwd)
+            except Exception:
+                reason = refuse(label, [INTERNAL_ERROR])  # a recognized post the gate couldn't check is not let through
             if reason:
                 return reason
     return None
