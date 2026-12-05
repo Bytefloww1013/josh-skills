@@ -602,6 +602,10 @@ check("report gate: the deny names the installed check-report.py --summary comma
 check("report gate: a whole-file Read is narrowed to the ## Summary block (lines 5-8)", hso(out).get("updatedInput") == {"file_path": str(report), "offset": 5, "limit": 4} and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report), "offset": 10, "limit": 40})
 check("report gate: a Read with its own range is left alone", out is None and not err, err or out)
+out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": f"cat {report}"})
+check("HANDOFF_AT=0: the report gate is off", out is None and not err, err or out)
+out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", OPUS, 50_000))
+check("HANDOFF_AT=0: the Bash cap is off and no ledger is kept", out is None and not budget_file("check-cap-handoff-off") and not err, err or out)
 
 if not failed:
     shutil.rmtree(home)  # kept on a failure, to look at
