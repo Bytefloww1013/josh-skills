@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse hook (and, on Antigravity, PreInvocation hook): when the agent is
-about to run `gh pr create`, add a reminder to run pr-erosion-check first. It
-never blocks the command.
+about to run `gh pr create`, or a wrapper script whose name ends in
+`pr-create.sh` (such as `bash scripts/pr-create.sh`), add a reminder to run
+pr-erosion-check first. It never blocks the command.
 
 Supports both Antigravity (`toolCall` / `hookEventName`) and Claude Code
 (`tool_input`) payloads, answering each in its own response format.
@@ -22,6 +23,13 @@ drops reminders older than a day. When the reminder cannot be kept (no
 conversationId, or the folder cannot be written), PreToolUse answers with
 `reason` as before.
 
+Claude Code runs the script once per handler whose `if` matches, so one command
+with both forms (or a `gh pr create` whose text mentions pr-create.sh) runs it
+twice for the same tool call. The first run claims the call's `tool_use_id`
+with a marker file under $CLAUDE_PLUGIN_DATA and answers; a later run for that
+id answers nothing. Without an id, or when the marker cannot be written, every
+run answers: two reminders are better than none.
+
 Reads the hook JSON on stdin; prints one JSON object (or nothing on Claude Code
 when no reminder applies)."""
 import json
@@ -34,6 +42,9 @@ import tempfile
 import time
 
 PR_CREATE = re.compile(r"\bgh\s+pr\s+create\b")
+WRAPPER_SUFFIX = "pr-create.sh"
+LAUNCHERS = {"bash", "sh", "env"}
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 DOC_EXTENSIONS = {".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc"}
 
 REMINDER = (
@@ -41,7 +52,7 @@ REMINDER = (
     "branch in this session, run it now with the linked issue as the yardstick, fix Critical and "
     "High findings, and include its verdict in your report. If you already ran it, go on. "
     "Skip it for a PR that only changes docs or makes text-only edits to non-code files.")
-KEPT_FOR = 24 * 3600  # seconds a kept Antigravity reminder waits for its conversation's next model call
+KEPT_FOR = 24 * 3600  # seconds a kept Antigravity reminder or a Claude Code claim marker is kept
 
 
 def git(repo, *args):
@@ -59,6 +70,35 @@ def shell_words(cmd):
         return list(lexer)
     except ValueError:
         return cmd.split()
+
+
+def runs_wrapper(cmd):
+    """True when a subcommand's command word, after any `VAR=x`, `bash`, `sh` or `env` and their options, is a file
+    whose name ends in `pr-create.sh`. A mention as an argument (`cat scripts/pr-create.sh`) or a redirect target
+    (`echo x > scripts/pr-create.sh`) does not count."""
+    starts_command = True
+    redirect_target = False
+    for word in shell_words(cmd.replace("\n", " ; ")):
+        if word and not word.strip("();<>|&"):
+            redirect_target = "<" in word or ">" in word
+            if not redirect_target:
+                starts_command = True
+            continue
+        if redirect_target:
+            redirect_target = False
+            continue
+        if not starts_command:
+            continue
+        if word in LAUNCHERS or ASSIGNMENT.match(word) or (word.startswith("-") and word != "-"):
+            continue
+        if os.path.basename(word).endswith(WRAPPER_SUFFIX):
+            return True
+        starts_command = False
+    return False
+
+
+def runs_pr_create(cmd):
+    return bool(PR_CREATE.search(cmd)) or runs_wrapper(cmd)
 
 
 def parse(cmd, cwd):
@@ -102,18 +142,64 @@ def docs_only(cmd, cwd):
     return bool(files) and all(os.path.splitext(f)[1].lower() in DOC_EXTENSIONS for f in files)
 
 
-def pending_dir():
-    base = os.environ.get("PLUGIN_DATA") or os.path.join(
+def data_dir(variable):
+    """The plugin data folder named by the environment variable, else a per-user folder in the temp folder."""
+    return os.environ.get(variable) or os.path.join(
         tempfile.gettempdir(), f"arch-skills-{getattr(os, 'getuid', lambda: 'user')()}")
-    return os.path.join(base, "pending-pr-reminders")
+
+
+def pending_dir():
+    return os.path.join(data_dir("PLUGIN_DATA"), "pending-pr-reminders")
+
+
+def claims_dir():
+    return os.path.join(data_dir("CLAUDE_PLUGIN_DATA"), "claimed-pr-reminders")
+
+
+def file_name(key):
+    """A file name for a payload id, or None when the id is missing."""
+    if not isinstance(key, str) or not key:
+        return None
+    return re.sub(r"[^A-Za-z0-9_-]", "_", key)[:128]
+
+
+def drop_old(folder):
+    """Deletes files in `folder` older than KEPT_FOR."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        try:
+            old = os.path.join(folder, name)
+            if now - os.path.getmtime(old) > KEPT_FOR:
+                os.remove(old)
+        except OSError:
+            pass
 
 
 def pending_path(data):
     """The file that keeps a reminder for this conversation, or None when the payload names no conversation."""
-    conversation = data.get("conversationId")
-    if not isinstance(conversation, str) or not conversation:
-        return None
-    return os.path.join(pending_dir(), re.sub(r"[^A-Za-z0-9_-]", "_", conversation)[:128])
+    name = file_name(data.get("conversationId"))
+    return None if name is None else os.path.join(pending_dir(), name)
+
+
+def first_claim(data):
+    """False only when another run already answered this Claude Code tool call (same `tool_use_id`)."""
+    name = file_name(data.get("tool_use_id"))
+    if name is None:
+        return True
+    folder = claims_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+        drop_old(folder)
+        os.close(os.open(os.path.join(folder, name), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def keep_reminder(data):
@@ -132,19 +218,7 @@ def keep_reminder(data):
 
 def take_reminder(data):
     """True once for a kept reminder; drops reminders older than KEPT_FOR."""
-    folder = pending_dir()
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return False
-    now = time.time()
-    for name in names:
-        try:
-            old = os.path.join(folder, name)
-            if now - os.path.getmtime(old) > KEPT_FOR:
-                os.remove(old)
-        except OSError:
-            pass
+    drop_old(pending_dir())
     path = pending_path(data)
     if path is None:
         return False
@@ -188,14 +262,14 @@ def main():
         print(json.dumps(out))
         return
     is_antigravity, cmd, cwd = extract_request(data)
-    remind = bool(PR_CREATE.search(cmd)) and not docs_only(cmd, cwd)
+    remind = runs_pr_create(cmd) and not docs_only(cmd, cwd)
     if is_antigravity:
         out = {"decision": "allow"}
         if remind and not keep_reminder(data):
             out["reason"] = REMINDER
         print(json.dumps(out))
         return
-    if not remind:
+    if not remind or not first_claim(data):
         return
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",

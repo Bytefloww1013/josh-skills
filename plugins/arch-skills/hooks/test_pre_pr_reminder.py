@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for pre_pr_reminder.py (Claude Code and Antigravity payloads). Standard library only."""
+import fnmatch
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "pre_pr_reminder.py"
+HOOKS_JSON = Path(__file__).resolve().parent / "hooks.json"
 ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "Test",
@@ -52,9 +54,11 @@ def invoke(payload_text, proc_cwd=None, env=None):
     return out.stdout.strip()
 
 
-def run_claude(command, cwd):
-    payload = json.dumps({"tool_input": {"command": command}, "cwd": str(cwd)})
-    return invoke(payload)
+def run_claude(command, cwd, tool_use_id=None, env=None):
+    payload = {"tool_input": {"command": command}, "cwd": str(cwd)}
+    if tool_use_id is not None:
+        payload["tool_use_id"] = tool_use_id
+    return invoke(json.dumps(payload), env=env)
 
 
 def run_antigravity(command, cwd=None, *, arg_key="CommandLine", workspace_paths=None, proc_cwd=None):
@@ -214,6 +218,71 @@ class PrePrReminderTest(unittest.TestCase):
             with self.subTest(harness=harness):
                 self.assert_skipped(harness, raw)
 
+    def test_pr_create_wrapper_gets_reminder_on_a_code_branch(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["src/app.py"])
+        for command in (
+            "bash scripts/pr-create.sh --title t",
+            "sh scripts/pr-create.sh --title t",
+            "./scripts/pr-create.sh --title t",
+            "env GH_HOST=github.com bash scripts/pr-create.sh --title t",
+            "GH_TOKEN=x bash -e scripts/pr-create.sh --title t",
+            f"cd {repo} && bash scripts/pr-create.sh --base main --title t",
+            "git push -u origin HEAD && bash /abs/path/scripts/pr-create.sh --title t",
+            "git push -u origin HEAD\nbash scripts/pr-create.sh --title t",
+        ):
+            for harness, raw in self.run_for_both(command, repo):
+                with self.subTest(command=command, harness=harness):
+                    self.assert_reminded(harness, raw)
+
+    def test_pr_create_wrapper_on_a_docs_only_branch_skips_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["docs/a.md"])
+        for harness, raw in self.run_for_both("bash scripts/pr-create.sh --base main --title t", repo):
+            with self.subTest(case="--base", harness=harness):
+                self.assert_skipped(harness, raw)
+        for harness, raw in self.run_for_both("bash scripts/pr-create.sh -B main --title t", repo):
+            with self.subTest(case="-B", harness=harness):
+                self.assert_skipped(harness, raw)
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        for harness, raw in self.run_for_both("bash scripts/pr-create.sh --title t", repo):
+            with self.subTest(case="origin/HEAD", harness=harness):
+                self.assert_skipped(harness, raw)
+
+    def test_pr_create_wrapper_with_unknown_base_gets_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["docs/a.md"])
+        for harness, raw in self.run_for_both("bash scripts/pr-create.sh --title t", repo):
+            with self.subTest(harness=harness):
+                self.assert_reminded(harness, raw)
+
+    def test_mentioning_pr_create_wrapper_as_an_argument_gets_no_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["src/app.py"])
+        for command in (
+            "rg pr-create.sh",
+            "cat scripts/pr-create.sh",
+            'git commit -m "add pr-create.sh"',
+            "bash -n scripts/lint.sh scripts/pr-create.sh",
+            "echo bash scripts/pr-create.sh",
+            "echo x > scripts/pr-create.sh",
+            "cat > scripts/pr-create.sh <<'EOF'\nexit 0\nEOF",
+        ):
+            for harness, raw in self.run_for_both(command, repo):
+                with self.subTest(command=command, harness=harness):
+                    self.assert_skipped(harness, raw)
+
+    def test_both_forms_in_one_command_get_one_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["src/app.py"])
+        command = "bash scripts/pr-create.sh --title t || gh pr create --title t"
+        for harness, raw in self.run_for_both(command, repo):
+            with self.subTest(harness=harness):
+                self.assertEqual(len(raw.splitlines()), 1, raw)
+                self.assert_reminded(harness, raw)
+                self.assertEqual(raw.count("pr-erosion-check"), 1, raw)
+
     def test_nul_byte_in_the_folder_still_answers(self):
         payload = {"toolCall": {"args": {"CommandLine": "gh pr create", "Cwd": "\u0000"}}}
         self.assert_reminded("antigravity", invoke(json.dumps(payload)))
@@ -317,6 +386,83 @@ class AntigravityDeliveryTest(unittest.TestCase):
         self.assertIn("pr-erosion-check", out.get("reason", ""))
         out = self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation=None)
         self.assertIn("pr-erosion-check", out.get("reason", ""))
+
+
+class ClaudeOneReminderPerCallTest(unittest.TestCase):
+    """Claude Code runs every handler whose `if` matches, so `bash scripts/pr-create.sh || gh pr create` (or a
+    `gh pr create` whose title mentions pr-create.sh) runs the script twice for one tool call. Only the first
+    answers."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "plugin-data"
+        self.env = {**ENV, "CLAUDE_PLUGIN_DATA": str(self.data)}
+        self.repo = self.root / "repo"
+        make_branch(self.repo, ["src/app.py"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_two_handlers_for_one_call_give_one_reminder(self):
+        command = "bash scripts/pr-create.sh --title t || gh pr create --title t"
+        outs = [run_claude(command, self.repo, "toolu_same", self.env) for _ in range(2)]
+        self.assertEqual(sum(1 for o in outs if "pr-erosion-check" in o), 1, outs)
+        self.assertEqual(sorted(outs)[0], "")
+
+    def test_separate_calls_each_get_the_reminder(self):
+        for call in ("toolu_a", "toolu_b"):
+            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, call, self.env))
+
+    def test_without_a_tool_use_id_every_run_reminds(self):
+        for _ in range(2):
+            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, env=self.env))
+
+    def test_a_folder_that_cannot_be_written_still_reminds(self):
+        blocked = self.root / "not-a-folder"
+        blocked.write_text("x", encoding="utf-8")
+        env = {**self.env, "CLAUDE_PLUGIN_DATA": str(blocked)}
+        for _ in range(2):
+            self.assertIn("pr-erosion-check", run_claude("gh pr create --title t", self.repo, "toolu_x", env))
+
+    def test_a_call_with_no_reminder_claims_nothing(self):
+        docs = self.root / "docs"
+        make_branch(docs, ["docs/a.md"])
+        self.assertEqual(run_claude("gh pr create --base main --title t", docs, "toolu_d", self.env), "")
+        self.assertFalse(self.data.exists() and any(self.data.rglob("*toolu_d*")))
+
+
+class HooksConfigTest(unittest.TestCase):
+    """Claude Code runs the script only when a handler's `if` permission rule matches the Bash command. The globs are
+    checked with fnmatch, which is close to, but not, Claude's own matcher; the README's Tests section gives the
+    manual `claude --debug hooks` check against the real matcher."""
+
+    def bash_globs(self):
+        config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
+        globs = []
+        for group in config["hooks"]["PreToolUse"]:
+            self.assertEqual(group.get("matcher"), "Bash")
+            for handler in group["hooks"]:
+                rule = handler.get("if", "")
+                self.assertTrue(rule.startswith("Bash(") and rule.endswith(")"), rule)
+                self.assertIn("pre_pr_reminder.py", handler["command"])
+                globs.append(rule[len("Bash("):-1])
+        return globs
+
+    def assert_registered(self, command):
+        globs = self.bash_globs()
+        self.assertTrue(any(fnmatch.fnmatchcase(command, g) for g in globs), f"no `if` in {globs} matches {command!r}")
+
+    def test_gh_pr_create_is_registered(self):
+        self.assert_registered("gh pr create --title t")
+
+    def test_pr_create_wrapper_is_registered(self):
+        self.assert_registered("bash scripts/pr-create.sh --title t")
+
+    def test_each_handler_has_one_rule(self):
+        # Claude's `if` takes one permission rule per handler, so each form needs its own handler.
+        for glob in self.bash_globs():
+            self.assertNotIn("|", glob)
 
 
 if __name__ == "__main__":
