@@ -302,6 +302,26 @@ class CheckFormTests(Fixture):
         result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK rg -q serde Cargo.toml\n")
         self.assertTrue(result["ok"], claims.describe(result))
 
+    def test_the_checkers_own_git_calls_run_hardened(self):
+        marker = self.temp / "fsmonitor-ran"
+        subprocess.run(["git", "config", "core.fsmonitor", f"touch {marker}"], cwd=self.repo, check=True)
+        seen, real = [], subprocess.run
+
+        def spy(argv, *args, **kwargs):
+            seen.append((argv, kwargs.get("env") or {}))
+            return real(argv, *args, **kwargs)
+
+        with mock.patch.object(claims.subprocess, "run", side_effect=spy):
+            self.assertEqual(claims.repo_root(self.repo), self.root)
+            self.assertIn("Makefile", claims.place_names(self.root))
+            self.assertTrue(self.check(body="x\n", title="", claims_text="CLAIM x || CHECK git rev-parse --verify HEAD\n",
+                                       names=frozenset())["ok"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(seen), 3)
+        for argv, env in seen:
+            with self.subTest(argv=argv):
+                self.assertEqual(argv[1:4], ["--no-pager", "-c", "core.fsmonitor=false"])
+                self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
 
     def test_every_documented_check_is_an_allowed_form(self):
         lines = []
@@ -383,6 +403,22 @@ class GhFormTests(Fixture):
             with self.subTest(command=command):
                 self.assertIn("1.2.3", self.hook(command) or "")
 
+    def test_bundled_value_flag_before_dry_run_is_a_post(self):
+        body = self.post("Uses 1.2.3.\n", name="bundle.md")
+        for command, says in (("gh pr create -dl --dry-run --title Example --body 'Uses 1.2.3'", "1.2.3"),
+                              ("gh pr create -fl --dry-run --title Example --body 'Uses 1.2.3'", "1.2.3"),
+                              ("gh pr create -dt --dry-run --body 'Uses 1.2.3'", "1.2.3"),
+                              ("gh pr create -dz --dry-run --title Example --body 'Uses 1.2.3'", "1.2.3"),
+                              ("gh pr create -db 'Uses 1.2.3' --title Example", "1.2.3"),
+                              (f"gh pr create -dl --dry-run --title Example --body-file {body}", "claims file is missing")):
+            with self.subTest(command=command):
+                self.assertIn(says, self.hook(command) or "")
+        for command in ("gh pr create -df --dry-run --title Example --body 'Uses 1.2.3'",
+                        "gh pr create -dlbug --dry-run --title Example --body 'Uses 1.2.3'",
+                        "gh pr create -a@me --dry-run --title Example --body 'Uses 1.2.3'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command))
+
 
 class PlaceTests(Fixture):
     """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
@@ -456,6 +492,29 @@ class LiteralBodyTests(Fixture):
                               ("gh issue comment 12 --body \"$(cat <<'EOF'\nok\nEOF\n) $X\"", "computed")):
             with self.subTest(command=command):
                 self.assertIn(says, self.hook(command) or "")
+
+    def test_outer_shell_expansion_in_sh_c_is_computed(self):
+        for command, says in (("""bash -c "gh pr comment 3 --body '$X'" """, "computed"),
+                              ("""bash -c "gh pr comment 3 --body '$(cat draft.md)'" """, "computed"),
+                              ("""sh -c "gh issue comment 12 --body '`cat draft.md`'" """, "computed"),
+                              ("""bash -c "gh pr comment 3 --body 'in 2.1.0'" """, "2.1.0")):
+            with self.subTest(command=command):
+                self.assertIn(says, self.hook(command.strip()) or "")
+        self.assertIsNone(self.hook(r"""bash -c 'gh pr comment 3 --body '\''Mention $PATH here'\'''"""))
+
+    def test_an_older_sibling_tokenizer_still_gates(self):
+        hook = load("claims_guard_under_test", HOOK)
+        drift = load("drift_under_test", PLUGIN / "hooks/plugin-drift-guard.py")
+
+        class OldDrift:  # plugin-drift-guard.py before tokenize took `mark`
+            pipelines = staticmethod(drift.pipelines)
+
+            @staticmethod
+            def tokenize(cmd):
+                return drift.tokenize(cmd)
+
+        self.assertIn("1.2.3", hook.classify(claims, OldDrift(), "gh issue comment 12 --body 'Uses 1.2.3'", self.repo))
+        self.assertIn("computed", hook.classify(claims, OldDrift(), "gh issue comment 12 --body 'Mention $PATH'", self.repo))
 
 
 class DiagnosticTests(Fixture):

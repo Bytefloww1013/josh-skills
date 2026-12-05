@@ -195,12 +195,20 @@ def read_in_repo(root, file):
 # --- end of the quote rule copies ---
 
 
+def own_git(args, cwd):
+    """The stdout of a git command the checker runs itself, hardened like a git CHECK; raises when it fails."""
+    git = shutil.which("git", path=SAFE_PATH)
+    if not git:
+        raise OSError("git is not installed on the system PATH")
+    return subprocess.run([git, *LEAD["git"], *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL,
+                          check=True, timeout=CHECK_TIMEOUT, env=check_env("git")).stdout.decode("utf-8", "replace")
+
+
 def repo_root(start):
     """The git top level above `start`, or `start` itself outside git."""
     try:
-        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True,
-                             stdin=subprocess.DEVNULL, check=True).stdout.strip()
-    except (subprocess.CalledProcessError, OSError):
+        out = own_git(["rev-parse", "--show-toplevel"], start).strip()
+    except (subprocess.SubprocessError, OSError):
         out = ""
     return Path(out or start).resolve()
 
@@ -208,8 +216,7 @@ def repo_root(start):
 def place_names(root):
     """The basenames of the checkout's tracked files that have no dotted extension, such as Makefile or CODEOWNERS."""
     try:
-        out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
-                             check=True, timeout=CHECK_TIMEOUT).stdout.decode("utf-8", "replace")
+        out = own_git(["ls-files", "-z"], root)
     except (subprocess.SubprocessError, OSError):
         return frozenset()
     names = {name.rsplit("/", 1)[-1] for name in out.split("\0") if name}
@@ -314,8 +321,9 @@ def check_argv(command):
 
 
 def check_env(executable):
-    """The minimal environment a CHECK runs with: no pager, no system git config, gh's auth only for gh."""
-    env = {"PATH": SAFE_PATH, "GIT_CONFIG_NOSYSTEM": "1", "GIT_PAGER": "cat", "PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
+    """The minimal environment a CHECK runs with: no pager, no system git config, no lazy fetch, gh's auth only for gh."""
+    env = {"PATH": SAFE_PATH, "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_PAGER": "cat", "PAGER": "cat",
+           "GIT_TERMINAL_PROMPT": "0"}
     keep = ("HOME", "LANG")
     if executable == "gh":
         keep += ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")

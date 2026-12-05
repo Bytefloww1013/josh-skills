@@ -31,6 +31,7 @@ ALIASES = {("issue", "new"): ("issue", "create"), ("pr", "new"): ("pr", "create"
 # `gh pr create` flags that take the next word as their value, other than the title and body flags.
 PR_CREATE_VALUE_FLAGS = frozenset({"-a", "--assignee", "-B", "--base", "-H", "--head", "-l", "--label", "-m", "--milestone",
                                    "-p", "--project", "--recover", "-r", "--reviewer", "-T", "--template", "-R", "--repo"})
+PR_CREATE_SWITCHES = frozenset("dfw")  # `gh pr create` short flags that take no value: --draft, --fill, --web
 # A `$` or backquote inside single quotes is marked by the tokenizer, so it is not mistaken for an expansion.
 MARK = str.maketrans({"$": "\x01", "`": "\x02"})
 UNMARK = str.maketrans({"\x01": "$", "\x02": "`"})
@@ -69,12 +70,14 @@ def cut_heredocs(cmd):
     return HEREDOC_SUB.sub(swap, cmd), bodies
 
 
-def expand(value, bodies):
+def expand(value, bodies, files=True):
     """The literal text of a flag value, ("file", path) for `$(cat <path>)`, or None when the shell computes it.
 
     The value is checked for expansions before a literal heredoc body is put in, so a `$` in that body stays text.
+    With `files` False (an outer shell expanded the command, so the inner one parses the file's text again),
+    `$(cat <path>)` is computed too.
     """
-    m = FILE_SUB.fullmatch(value)
+    m = FILE_SUB.fullmatch(value) if files else None
     if m:
         return ("file", m.group(1).translate(UNMARK))
     if OPAQUE.search(value):
@@ -85,6 +88,18 @@ def expand(value, bodies):
                 return None
             value = value.replace(key, text)
     return value.translate(UNMARK)
+
+
+def pr_create_bundle(word):
+    """For a bundle of `gh pr create` short flags such as -dl, -dt or -dlbug: (letter, attached value or None) for its
+    first flag that takes a value, ("", None) when every flag is a switch, or None when a letter is unknown."""
+    for i, c in enumerate(word[1:], 1):
+        if c in PR_CREATE_SWITCHES:
+            continue
+        if f"-{c}" in PR_CREATE_VALUE_FLAGS or c in "tbF":
+            return c, word[i + 1:] or None
+        return None
+    return "", None
 
 
 def post_args(words):
@@ -101,7 +116,7 @@ def post_args(words):
     command = ALIASES.get(tuple(positional), tuple(positional))
     if command not in POSTS:
         return None
-    flags, rest, dry_run = {}, words[i:], False
+    flags, rest, dry_run, unsure = {}, words[i:], False, False
     names = {"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "body_file", "-F": "body_file"}
     k = 0
     while k < len(rest):
@@ -110,6 +125,23 @@ def post_args(words):
             break
         if w in PR_CREATE_VALUE_FLAGS and command == ("pr", "create"):
             k += 2  # gh reads the next word as this flag's value, even when it is --dry-run
+            continue
+        if command == ("pr", "create") and len(w) > 2 and w[0] == "-" and w[1] != "-":
+            bundle = pr_create_bundle(w)
+            if bundle is None:
+                unsure = True  # a bundle the hook can't read: no --dry-run is trusted, so the post is gated
+                k += 1
+                continue
+            letter, value = bundle
+            name = names.get(f"-{letter}") if letter else None
+            if letter and value is None:
+                if name and k + 1 < len(rest):
+                    flags[name] = rest[k + 1]
+                k += 2  # as with -l, gh reads the next word as the value, even when it is --dry-run
+                continue
+            if name:
+                flags[name] = value
+            k += 1
             continue
         if w == "--dry-run" or w.startswith("--dry-run="):
             dry_run = w in ("--dry-run", "--dry-run=true", "--dry-run=1", "--dry-run=t", "--dry-run=T",
@@ -125,7 +157,7 @@ def post_args(words):
         elif short_form:
             flags[names["-" + short_form.group(1)]] = short_form.group(2)
         k += 1
-    if dry_run and command == ("pr", "create"):
+    if dry_run and not unsure and command == ("pr", "create"):
         return None  # gh prints the post instead of making it
     return " ".join(command), flags
 
@@ -164,7 +196,7 @@ def check_inline(checker, label, text, title, cwd):
     return refuse(label, [f"the inline title or body holds checkable facts: {shown}"])
 
 
-def check_post(checker, label, flags, stage, bodies, cwd):
+def check_post(checker, label, flags, stage, bodies, cwd, files=True):
     """The deny reason for one recognized gh post, else None."""
     title = flags.get("title", "")
     title = expand(title, bodies) if title else ""
@@ -180,7 +212,7 @@ def check_post(checker, label, flags, stage, bodies, cwd):
             return refuse(label, ["the body file path is computed by the shell"])
         return check_file(checker, label, path.translate(UNMARK), title, cwd)
     if "body" in flags:
-        body = expand(flags["body"], bodies)
+        body = expand(flags["body"], bodies, files)
         if body is None:
             return refuse(label, ["the body is computed by the shell, so the hook can't read it"])
         if isinstance(body, tuple):
@@ -189,12 +221,29 @@ def check_post(checker, label, flags, stage, bodies, cwd):
     return None
 
 
-def classify(checker, drift, cmd, cwd, depth=0, outer=None):
-    """The deny reason for the first gh post in `cmd` that fails the gate, else None."""
+def tokenize(drift, cmd, mark):
+    """The sibling tokenizer's tokens, with single-quoted `$` and backquotes marked when `mark` is set.
+
+    An older plugin-drift-guard.py takes no `mark`: then nothing is marked, so a single-quoted `$` reads as computed and
+    the post is gated rather than let through.
+    """
+    if mark is None:
+        return drift.tokenize(cmd)
+    try:
+        return drift.tokenize(cmd, mark)
+    except TypeError:
+        return drift.tokenize(cmd)
+
+
+def classify(checker, drift, cmd, cwd, depth=0, outer=None, mark=MARK):
+    """The deny reason for the first gh post in `cmd` that fails the gate, else None.
+
+    `mark` is None when the outer shell expands part of `cmd` first: quotes inside it then prove nothing literal.
+    """
     cmd, bodies = cut_heredocs(cmd)
     bodies.update(outer or {})
     try:
-        groups = drift.pipelines(drift.tokenize(cmd, MARK))
+        groups = drift.pipelines(tokenize(drift, cmd, mark))
     except ValueError:
         return None  # bash would reject it too; nothing to classify
     for stages in groups:
@@ -212,7 +261,10 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None):
                 flag = next((k for k, a in enumerate(words) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
                 if flag is not None and flag + 1 < len(words):
                     # The inner command is shell source again: a marked `$` in it is one the inner shell expands.
-                    reason = classify(checker, drift, words[flag + 1].translate(UNMARK), cwd, depth + 1, bodies)
+                    # An unmarked one the outer shell expands first, so inner single quotes around it prove nothing.
+                    raw = words[flag + 1]
+                    inner = None if mark is None or OPAQUE.search(raw) else MARK
+                    reason = classify(checker, drift, raw.translate(UNMARK), cwd, depth + 1, bodies, inner)
                     if reason:
                         return reason
                 continue
@@ -223,7 +275,7 @@ def classify(checker, drift, cmd, cwd, depth=0, outer=None):
                 continue
             label, flags = post
             try:
-                reason = check_post(checker, label, flags, stage, bodies, cwd)
+                reason = check_post(checker, label, flags, stage, bodies, cwd, files=mark is not None)
             except Exception:
                 reason = refuse(label, [INTERNAL_ERROR])  # a recognized post the gate couldn't check is not let through
             if reason:
