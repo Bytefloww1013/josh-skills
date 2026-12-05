@@ -219,6 +219,31 @@ class AssetTests(unittest.TestCase):
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
 
+    def test_report_summary_block_is_required_capped_and_printed(self):
+        check = self.bundle / "references/briefs/check-report.py"
+        for role in ("reviewer", "scout", "implementor", "gen-issue-decider"):
+            with self.subTest(role=role):
+                text = (self.bundle / f"references/briefs/{role}.md").read_text(encoding="utf-8")
+                self.assertIn("\n## Summary\n", text.split("````markdown", 1)[1])
+        head = "# Review report: fixture\n\n**Verdict:** PASS\n\nReady.\n\n"
+        rest = "".join(f"## {h}\n\nNo findings.\n\n" for h in ("1. Fit with the repo", "2. Findings, most urgent first", "3. Checks run", "4. Hand-offs", "5. Gaps"))
+        report = self.temp / "report.md"
+
+        def check_report(*args, summary_lines=None, code=0):
+            if summary_lines is not None or not args or args[0] != "--summary":
+                block = "## Summary\n\n" + "".join(f"- line {n}\n" for n in range(summary_lines)) + "\n" if summary_lines else ""
+                report.write_text(head + block + rest)
+            result = subprocess.run([sys.executable, "-I", check, *args, report], cwd=self.nested, capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return result.stdout
+
+        self.assertIn("PASS", check_report("reviewer", summary_lines=12))
+        self.assertIn("missing heading: ## Summary", check_report("reviewer", summary_lines=0, code=1))
+        self.assertIn("## Summary has 13 lines; the cap is 12", check_report("reviewer", summary_lines=13, code=1))
+        check_report("reviewer", summary_lines=4)
+        self.assertEqual(check_report("--summary").splitlines(), ["## Summary", "", "- line 0", "- line 1", "- line 2", "- line 3"])
+        self.assertIn("no ## Summary block", check_report("--summary", summary_lines=0, code=1))
+
 
 class DriftAndPinTests(unittest.TestCase):
     def setUp(self):
