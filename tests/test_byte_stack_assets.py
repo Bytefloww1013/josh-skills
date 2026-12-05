@@ -1,8 +1,10 @@
 """Run from any directory with python3 tests/test_byte_stack_assets.py."""
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -216,6 +218,326 @@ class AssetTests(unittest.TestCase):
                 self.assertIn(rule, output)
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
+
+
+class DriftAndPinTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.claude_dir = self.temp / "claude"
+        self.codex_dir = self.temp / "codex"
+        self.claude_dir.mkdir()
+        self.codex_dir.mkdir()
+        self.run_dir = self.temp / "run"
+        self.run_dir.mkdir()
+        self.base_env = {
+            **os.environ,
+            "HOME": str(self.temp / "home"),
+            "CLAUDE_CONFIG_DIR": str(self.claude_dir),
+            "CODEX_HOME": str(self.codex_dir),
+        }
+        (self.temp / "home").mkdir()
+
+    def make_plugin_root(self, parent, version, *, shipping_text="Old shipping.\n", include_pr_check=False, orphaned=False):
+        plugin_root = parent / version
+        skill_root = plugin_root / "skills" / "bmode"
+        shutil.copytree(SKILLS / "bmode", skill_root)
+        (plugin_root / ".claude-plugin").mkdir(parents=True)
+        (plugin_root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "byte-stack"}), encoding="utf-8")
+        (plugin_root / ".codex-plugin").mkdir(parents=True)
+        (plugin_root / ".codex-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "byte-stack", "version": version}), encoding="utf-8"
+        )
+        (skill_root / "playbooks" / "shipping.md").write_text(
+            f"# Shipping\n\nUse when: Land an approved change.\n\n{shipping_text}", encoding="utf-8"
+        )
+        pr_script = skill_root / "scripts" / "pr_review_status.py"
+        if not include_pr_check and pr_script.exists():
+            pr_script.unlink()
+        elif include_pr_check and not pr_script.exists():
+            pr_script.write_text("print('ok')\n", encoding="utf-8")
+        if orphaned:
+            (plugin_root / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
+        return plugin_root, skill_root
+
+    def write_claude_registry(self, install_path, version, commit_sha):
+        plugins_dir = self.claude_dir / "plugins"
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        reg = {
+            "version": 2,
+            "plugins": {
+                "byte-stack@josh-skills": [
+                    {
+                        "scope": "user",
+                        "installPath": str(install_path),
+                        "version": version,
+                        "gitCommitSha": commit_sha,
+                    }
+                ]
+            },
+        }
+        (plugins_dir / "installed_plugins.json").write_text(json.dumps(reg), encoding="utf-8")
+
+    def run_assets(self, resolver, *args, cwd=None, code=0, env=None):
+        result = subprocess.run(
+            [sys.executable, "-I", str(resolver), *args],
+            cwd=cwd or self.run_dir,
+            env=env or self.base_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return result.stdout, result.stderr
+
+    def test_incident_replay_detects_drift_added_script_and_pinned_helpers(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        old_plugin, old_skill = self.make_plugin_root(
+            cache_base, "ba7edf0e1622", shipping_text="Merge when checks pass.\n", include_pr_check=False, orphaned=True
+        )
+        new_plugin, new_skill = self.make_plugin_root(
+            cache_base, "171f80800625", shipping_text="Run scripts/pr_review_status.py before merge.\n", include_pr_check=True
+        )
+        self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+
+        # Three pinned helpers matching the 2026-12-04 incident layout.
+        (self.run_dir / "prep.sh").write_text(f"#!/bin/sh\nASSETS='{old_skill}/scripts/assets.py'\n", encoding="utf-8")
+        (self.run_dir / "rev.sh").write_text(f"#!/bin/sh\n# review\npython3 '{old_skill}/scripts/assets.py' list-playbooks\n", encoding="utf-8")
+        (self.run_dir / "fix.sh").write_text(f"#!/bin/sh\nset -e\n# fix\nROOT={old_plugin}\n", encoding="utf-8")
+
+        out, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", code=1)
+        self.assertIn("changed: playbooks/shipping.md", out)
+        self.assertIn("added: scripts/pr_review_status.py", out)
+        self.assertIn("orphaned:", out)
+
+        raw_json, _ = self.run_assets(
+            old_skill / "scripts" / "assets.py", "check", "--scan", str(self.run_dir), "--json", code=1
+        )
+        data = json.loads(raw_json)
+        self.assertEqual(data["status"], "drift")
+        self.assertTrue(data["loaded"]["orphaned"])
+        self.assertEqual(data["loaded"]["version"], "ba7edf0e1622")
+        self.assertEqual(len(data["drifts"]), 1)
+        self.assertIn("playbooks/shipping.md", data["drifts"][0]["changed"])
+        self.assertIn("scripts/pr_review_status.py", data["drifts"][0]["added"])
+        self.assertEqual(data["drifts"][0]["version"], "171f80800625")
+
+        pinned_by_name = {(Path(hit["path"]).name, hit["line"]) for hit in data["pinned_paths"]}
+        self.assertEqual(pinned_by_name, {("prep.sh", 2), ("rev.sh", 3), ("fix.sh", 4)})
+
+        # Unchanged fixture (loaded == installed == new root, no pinned scripts) exits 0.
+        clean_dir = self.temp / "clean-run"
+        clean_dir.mkdir()
+        (clean_dir / "notes.md").write_text("Use assets.py, not plugins/cache/<marketplace>/<plugin>/<version>/.\n", encoding="utf-8")
+        ok_out, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--scan", str(clean_dir), code=0)
+        self.assertIn("ok:", ok_out)
+        ok_json, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--scan", str(clean_dir), "--json", code=0)
+        self.assertEqual(json.loads(ok_json)["status"], "ok")
+
+    def test_record_watches_external_rules_and_survives_old_root_cleanup(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        old_plugin, old_skill = self.make_plugin_root(
+            cache_base, "ba7edf0e1622", shipping_text="Old rule.\n", include_pr_check=False
+        )
+        self.write_claude_registry(old_plugin, "ba7edf0e1622", "ba7edf0e16220000000000000000000000000000")
+
+        agents_md = self.temp / "AGENTS.md"
+        standards_md = self.temp / "standards.md"
+        agents_md.write_text("Rule v1\n", encoding="utf-8")
+        standards_md.write_text("Standards v1\n", encoding="utf-8")
+        manifest = self.run_dir / "manifest.json"
+
+        self.run_assets(
+            old_skill / "scripts" / "assets.py",
+            "record",
+            "--out",
+            str(manifest),
+            "--watch",
+            str(agents_md),
+            str(standards_md),
+            code=0,
+        )
+        recorded = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["host"], "claude")
+        self.assertEqual(recorded["plugin_version"], "ba7edf0e1622")
+        self.assertIn("SKILL.md", recorded["files"])
+        self.assertIn("playbooks/shipping.md", recorded["files"])
+        self.assertIn("scripts/assets.py", recorded["files"])
+
+        # Manifest lives in run_dir and holds loaded_root, yet check skips its own manifest and exits 0.
+        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=0)
+
+        # Modifying a watched rule file triggers exit 1 and names that file.
+        agents_md.write_text("Rule v2\n", encoding="utf-8")
+        raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        data = json.loads(raw)
+        self.assertEqual(data["watched"], [{"path": str(agents_md.resolve()), "status": "changed"}])
+
+        # Removing a watched rule file reports it as removed.
+        standards_md.unlink()
+        raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        data = json.loads(raw)
+        self.assertEqual(
+            data["watched"],
+            [
+                {"path": str(agents_md.resolve()), "status": "changed"},
+                {"path": str(standards_md.resolve()), "status": "removed"},
+            ],
+        )
+
+        # Even after the old root is cleaned up, manifest hashes still give the file-level delta against a new install.
+        new_plugin, new_skill = self.make_plugin_root(
+            cache_base, "171f80800625", shipping_text="New rule.\n", include_pr_check=True
+        )
+        self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+        shutil.rmtree(old_plugin)
+        raw, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        data = json.loads(raw)
+        self.assertTrue(data["loaded"]["missing"])
+        self.assertIn("playbooks/shipping.md", data["drifts"][0]["changed"])
+        self.assertIn("scripts/pr_review_status.py", data["drifts"][0]["added"])
+
+    def test_identical_different_install_path_is_clean_unless_orphaned_and_codex_drift_detected(self):
+        claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        codex_cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        c_plugin, c_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="Same.\n", include_pr_check=True)
+        self.write_claude_registry(c_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+        x_plugin, x_skill = self.make_plugin_root(codex_cache, "2.3.0", shipping_text="Same.\n", include_pr_check=True)
+
+        # Identical bmode files across Claude and Codex with no orphan marker -> clean (exit 0).
+        self.run_assets(c_skill / "scripts" / "assets.py", "check", code=0)
+
+        # Adding .orphaned_at to loaded root -> drift (exit 1) even when bmode files match.
+        (c_plugin / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
+        raw, _ = self.run_assets(c_skill / "scripts" / "assets.py", "check", "--json", code=1)
+        self.assertTrue(json.loads(raw)["loaded"]["orphaned"])
+        (c_plugin / ".orphaned_at").unlink()
+
+        # Changing Codex's copy triggers drift from Codex discovery.
+        (x_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nUpdated in Codex.\n", encoding="utf-8")
+        raw, _ = self.run_assets(c_skill / "scripts" / "assets.py", "check", "--json", code=1)
+        data = json.loads(raw)
+        self.assertEqual(data["drifts"][0]["source"], "codex")
+        self.assertEqual(data["drifts"][0]["version"], "2.3.0")
+        self.assertIn("playbooks/shipping.md", data["drifts"][0]["changed"])
+
+    def test_source_checkout_skips_registry_and_uses_hashes_only(self):
+        # Install a different version in Claude registry to prove source checkouts skip registry comparison.
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        inst_plugin, _ = self.make_plugin_root(cache_base, "171f80800625", shipping_text="Installed.\n", include_pr_check=True)
+        self.write_claude_registry(inst_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+
+        src_repo = self.temp / "src-repo"
+        subprocess.run(["git", "init", "-q", str(src_repo)], check=True)
+        src_skill = src_repo / "plugins" / "byte-stack" / "skills" / "bmode"
+        shutil.copytree(SKILLS / "bmode", src_skill)
+        (src_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nLocal edit.\n", encoding="utf-8")
+
+        raw, _ = self.run_assets(src_skill / "scripts" / "assets.py", "check", "--json", code=0)
+        self.assertTrue(json.loads(raw)["loaded"]["source_checkout"])
+
+        manifest = self.run_dir / "source-manifest.json"
+        self.run_assets(src_skill / "scripts" / "assets.py", "record", "--out", str(manifest), code=0)
+        self.run_assets(src_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=0)
+        (src_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nEdited again.\n", encoding="utf-8")
+        raw, _ = self.run_assets(src_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        self.assertIn("playbooks/shipping.md", json.loads(raw)["drifts"][0]["changed"])
+
+    def test_registry_errors_and_cli_fallback(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        old_plugin, old_skill = self.make_plugin_root(cache_base, "ba7edf0e1622", shipping_text="Old.\n", include_pr_check=False)
+        new_plugin, _ = self.make_plugin_root(cache_base, "171f80800625", shipping_text="New.\n", include_pr_check=True)
+        reg_path = self.claude_dir / "plugins" / "installed_plugins.json"
+        reg_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Corrupt JSON exits 2.
+        reg_path.write_text("{corrupt", encoding="utf-8")
+        self.run_assets(old_skill / "scripts" / "assets.py", "check", code=2)
+
+        # Unreadable file falls back to `claude plugin list --json`.
+        reg_path.write_text("{}", encoding="utf-8")
+        reg_path.chmod(0)
+        self.addCleanup(lambda: reg_path.chmod(0o600) if reg_path.exists() else None)
+
+        fake_bin = self.temp / "fake-bin"
+        fake_bin.mkdir()
+        fake_claude = fake_bin / "claude"
+        payload = json.dumps([
+            {
+                "id": "byte-stack@josh-skills",
+                "version": "171f80800625",
+                "scope": "user",
+                "installPath": str(new_plugin),
+            }
+        ])
+        fake_claude.write_text(f"#!/bin/sh\nprintf '%s\\n' '{payload}'\n", encoding="utf-8")
+        fake_claude.chmod(0o755)
+
+        if os.geteuid() != 0:
+            env_with_fake = {**self.base_env, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+            raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--json", code=1, env=env_with_fake)
+            self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
+
+            env_no_claude = {**self.base_env, "PATH": str(self.temp / "empty-bin")}
+            (self.temp / "empty-bin").mkdir(exist_ok=True)
+            self.run_assets(old_skill / "scripts" / "assets.py", "check", code=2, env=env_no_claude)
+
+        # Missing manifest / missing scan path exits 2.
+        reg_path.chmod(0o600)
+        reg_path.unlink()
+        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(self.temp / "missing.json"), code=2)
+        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--scan", str(self.temp / "missing-dir"), code=2)
+
+    def test_scan_skips_symlinks_binaries_oversized_and_rejects_hostile_neighbours(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        plugin, skill = self.make_plugin_root(cache_base, "171f80800625", shipping_text="Same.\n", include_pr_check=True)
+        self.write_claude_registry(plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
+
+        scan_dir = self.temp / "scan-clean"
+        scan_dir.mkdir()
+        # Allowed placeholder and variable forms must pass cleanly.
+        (scan_dir / "placeholders.md").write_text(
+            "\n".join([
+                "plugins/cache/<marketplace>/<plugin>/<version>/skills/bmode",
+                "plugins/cache/*/byte-stack/*/skills/bmode",
+                "plugins/cache/josh-skills/byte-stack/$VERSION/skills/bmode",
+                "plugins/cache/josh-skills/byte-stack/${VERSION}/skills/bmode",
+                "myplugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        # Symlink, binary file, and >1 MiB file are skipped.
+        outside = self.temp / "outside.sh"
+        outside.write_text("X=plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n", encoding="utf-8")
+        (scan_dir / "link.sh").symlink_to(outside)
+        (scan_dir / "blob.bin").write_bytes(b"\x00plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n")
+        (scan_dir / "huge.txt").write_text(("a" * (1024 * 1024 + 10)) + "\nplugins/cache/josh-skills/byte-stack/ba7edf0e1622/\n", encoding="utf-8")
+
+        self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), code=0)
+
+        # Hostile neighbours of allowed forms must all be rejected (per CODING_STANDARDS.md).
+        hostile_cases = [
+            "plugins/cache/josh-skills/byte-stack/ba7edf0e1622/<file>",
+            "plugins/cache//josh-skills/byte-stack/ba7edf0e1622/skills/bmode",
+            "plugins/cache/./josh-skills/byte-stack/ba7edf0e1622/skills/bmode",
+            "plugins\\/cache\\/josh-skills\\/byte-stack\\/ba7edf0e1622\\/skills",
+            "plugins\\cache\\josh-skills\\byte-stack\\2.3.0\\skills",
+            "plugins%2Fcache%2Fjosh-skills%2Fbyte-stack%2Fba7edf0e1622%2Fskills",
+            "plugins/cache/josh-skills/byte-stack/ba7edf0e1622;echo hi",
+            "plugins/cache/josh-skills/byte-stack/ba7edf0e1622|cat",
+            "plugins/cache/josh-skills/byte-stack/ba7edf0e1622&&true",
+            'ROOT="~/.claude/plugins/cache/josh-skills/byte-stack/171f80800625"',
+            "~/.codex/plugins/cache/josh-skills/byte-stack/2.3.0/skills/bmode",
+            "~/.codex/plugins/cache/josh-skills/byte-stack/v2.4.0-rc.1/skills/bmode",
+        ]
+        for idx, sample in enumerate(hostile_cases):
+            with self.subTest(sample=sample):
+                case_file = self.temp / f"hostile-{idx}.sh"
+                case_file.write_text(f"echo {sample}\n", encoding="utf-8")
+                raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(case_file), "--json", code=1)
+                data = json.loads(raw)
+                self.assertEqual(len(data["pinned_paths"]), 1, sample)
+                self.assertEqual(data["pinned_paths"][0]["line"], 1)
 
 
 if __name__ == "__main__":

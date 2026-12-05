@@ -55,6 +55,28 @@ class DistributionTests(unittest.TestCase):
         names = self.command("rg", "--files", "--hidden", str(PLUGIN))
         self.assertNotRegex(names.lower(), pattern)
 
+    def test_bundled_tree_has_no_pinned_cache_paths_and_registers_drift_guard(self):
+        assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
+        check_out = self.command("python3", str(assets_py), "check", "--scan", str(ROOT / "plugins"))
+        self.assertIn("ok:", check_out)
+        rg_pattern = r"plugins/cache/[^/<]+/[^/<]+/([0-9a-f]{7,12}|[0-9]+\.[0-9]+\.[0-9]+)/"
+        rg_res = subprocess.run(["rg", "-n", rg_pattern, str(PLUGIN)], capture_output=True, text=True)
+        self.assertEqual(rg_res.returncode, 1, rg_res.stdout or rg_res.stderr)
+
+        self.assertTrue((PLUGIN / "hooks/plugin-drift-guard.py").is_file())
+        self.assertTrue((PLUGIN / "hooks/check-plugin-drift-guard.py").is_file())
+        hooks_cfg = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+        def has_drift_hook(entries, matcher=None):
+            return any(
+                (matcher is None or entry.get("matcher") == matcher)
+                and any("plugin-drift-guard.py" in h.get("command", "") for h in entry.get("hooks", []))
+                for entry in entries
+            )
+        self.assertTrue(has_drift_hook(hooks_cfg.get("SessionStart", [])))
+        self.assertTrue(has_drift_hook(hooks_cfg.get("UserPromptSubmit", [])))
+        self.assertTrue(has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Write|Edit"))
+        self.assertTrue(has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Bash"))
+
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI unavailable")
     def test_codex_install(self):
         self.command("codex", "plugin", "marketplace", "add", str(ROOT))
@@ -75,6 +97,7 @@ class DistributionTests(unittest.TestCase):
                       self.command("python3", cached / "skills/extract-assets/scripts/extract_assets.py", "schema"))
         self.assertIn("bundled\t", self.command("python3", cached / "skills/bmode/scripts/assets.py",
                                               "resolve", "playbooks", "investigation.md"))
+        self.assertIn("ok:", self.command("python3", cached / "skills/bmode/scripts/assets.py", "check"))
 
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI unavailable")
     def test_claude_install(self):
@@ -82,7 +105,8 @@ class DistributionTests(unittest.TestCase):
         self.command("claude", "plugin", "marketplace", "add", str(ROOT))
         self.command("claude", "plugin", "install", "byte-stack@josh-skills")
         details = self.command("claude", "plugin", "details", "byte-stack@josh-skills")
-        for name in ("bmode", "init", "capture-playbook", "extract-assets", "review-loop", "byte-agent", "PreCompact"):
+        for name in ("bmode", "init", "capture-playbook", "extract-assets", "review-loop", "byte-agent",
+                     "SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact"):
             self.assertIn(name, details)
         self.assertFalse((self.project / ".byte-stack").exists())
 

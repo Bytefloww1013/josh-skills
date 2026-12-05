@@ -1,15 +1,39 @@
 """Find repository-owned assets and the defaults shipped by an installed skill."""
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
+import tempfile
 
 KINDS = ("playbooks", "workflows", "references", "scripts")
 SKILL = Path(__file__).resolve().parents[1]
 FRONTMATTER_KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+MANIFEST_SCHEMA_VERSION = 1
+MAX_SCAN_BYTES = 1024 * 1024
+SKIP_SCAN_DIRS = frozenset({".git", "__pycache__"})
+PLUGIN_MANIFEST_DIRS = (".claude-plugin", ".codex-plugin", ".antigravity-plugin")
+# Build the cache-path separator and regex from parts so this file itself never contains a literal cache path.
+_CACHE_SEP = r"(?:(?:\\?/)+|\\+|(?:%2[fF])+)(?:\.(?:(?:\\?/)+|\\+|(?:%2[fF])+))*"
+_CACHE_SEG = r"[A-Za-z0-9._-]+"
+_CACHE_VER = r"(?:[0-9a-fA-F]{7,40}|v?[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][A-Za-z0-9._-]+)?)"
+PINNED_CACHE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_-])|(?<=%2f)|(?<=%2F))"
+    r"plugins" + _CACHE_SEP + r"cache" + _CACHE_SEP
+    + r"(?P<marketplace>" + _CACHE_SEG + r")" + _CACHE_SEP
+    + r"(?P<plugin>" + _CACHE_SEG + r")" + _CACHE_SEP
+    + r"(?P<version>" + _CACHE_VER + r")"
+    + r"(?=$|[/\\ \"'`\t\r\n;|&)>:,\]}]|%2[fF])"
+)
+
+
+class RegistryError(ValueError):
+    """Raised when a host plugin registry cannot be read or parsed."""
 
 
 def checkout(cwd):
@@ -166,6 +190,580 @@ def catalog(cwd, kind, owner):
     return entries
 
 
+def sha256_file(path):
+    """Return lowercase SHA-256 hex digest of a regular file."""
+    st = path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("expected regular file")
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def collect_skill_hashes(skill_root):
+    """Return sorted {relative_posix_path: sha256} for SKILL.md and asset directories."""
+    if skill_root.is_symlink() or not skill_root.is_dir():
+        raise ValueError("expected skill directory")
+    skill_md = checked(skill_root, ["SKILL.md"])
+    if not skill_md.is_file():
+        raise ValueError("missing SKILL.md in skill root")
+    hashes = {"SKILL.md": sha256_file(skill_md)}
+    for kind in KINDS:
+        base = skill_root / kind
+        if not os.path.lexists(base):
+            continue
+        if base.is_symlink() or not base.is_dir():
+            raise ValueError(f"expected directory for {kind}")
+        for path in sorted(base.rglob("*")):
+            rel_kind = path.relative_to(base)
+            if any(part.startswith(".") or part == "__pycache__" for part in rel_kind.parts):
+                continue
+            checked(base, rel_kind.parts)
+            if path.is_dir():
+                continue
+            rel = path.relative_to(skill_root).as_posix()
+            hashes[rel] = sha256_file(path)
+    return dict(sorted(hashes.items()))
+
+
+def diff_hashes(baseline, target):
+    """Return (added, changed, removed) sorted relative paths from baseline to target."""
+    added = sorted(key for key in target if key not in baseline)
+    removed = sorted(key for key in baseline if key not in target)
+    changed = sorted(key for key in baseline if key in target and baseline[key] != target[key])
+    return added, changed, removed
+
+
+def cache_path_components(path):
+    """If path contains plugins/cache/<marketplace>/<plugin>/<version>, return (marketplace, plugin, version)."""
+    parts = path.parts
+    for idx in range(len(parts) - 4):
+        if parts[idx] == "plugins" and parts[idx + 1] == "cache":
+            marketplace, plugin, version = parts[idx + 2], parts[idx + 3], parts[idx + 4]
+            if marketplace not in ("", ".", "..") and plugin not in ("", ".", "..") and version not in ("", ".", ".."):
+                return marketplace, plugin, version
+    return None
+
+
+def infer_plugin_root(skill_root):
+    """Infer the enclosing plugin root for a skill directory, or None for a standalone skill."""
+    if skill_root.parent.name != "skills":
+        return None
+    candidate = skill_root.parents[1]
+    if any((candidate / marker).exists() for marker in (*PLUGIN_MANIFEST_DIRS, ".orphaned_at")):
+        return candidate
+    if cache_path_components(candidate) is not None:
+        return candidate
+    return None
+
+
+def _manifest_version(plugin_root):
+    """Read version from a plugin manifest under plugin_root when present."""
+    if plugin_root is None:
+        return None
+    for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
+        manifest = plugin_root / rel
+        if not manifest.is_file() or manifest.is_symlink():
+            continue
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
+            return data["version"].strip()
+    return None
+
+
+def claude_config_dir():
+    raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".claude"
+
+
+def codex_home_dir():
+    raw = os.environ.get("CODEX_HOME", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".codex"
+
+
+def _is_under(path, ancestor):
+    try:
+        path.resolve().relative_to(ancestor.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def is_source_checkout(skill_root):
+    """Return True when skill_root lives in a Git checkout outside any plugin cache."""
+    if cache_path_components(skill_root) is not None:
+        return False
+    if _is_under(skill_root, claude_config_dir() / "plugins") or _is_under(skill_root, codex_home_dir() / "plugins"):
+        return False
+    if not skill_root.exists():
+        return False
+    try:
+        return checkout(skill_root) is not None
+    except ValueError:
+        return False
+
+
+def _git_head(path):
+    result = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
+def _parse_claude_cli_list():
+    claude = shutil.which("claude")
+    if not claude:
+        raise RegistryError("Claude Code plugin registry is unreadable and claude CLI is unavailable")
+    try:
+        proc = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RegistryError("failed to run claude plugin list --json fallback") from exc
+    if proc.returncode != 0:
+        raise RegistryError("claude plugin list --json fallback exited non-zero")
+    try:
+        items = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise RegistryError("claude plugin list --json returned invalid JSON") from exc
+    if not isinstance(items, list):
+        raise RegistryError("claude plugin list --json returned unexpected structure")
+    records = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        plugin_id = item.get("id")
+        if not isinstance(plugin_id, str) or (plugin_id != "byte-stack" and not plugin_id.startswith("byte-stack@")):
+            continue
+        install_path = item.get("installPath")
+        if not isinstance(install_path, str) or not install_path.strip():
+            raise RegistryError("invalid installPath in claude plugin list output")
+        plugin_root = Path(install_path)
+        records.append({
+            "source": "claude",
+            "plugin_id": plugin_id,
+            "plugin_root": plugin_root,
+            "skill_root": plugin_root / "skills" / "bmode",
+            "version": item.get("version") if isinstance(item.get("version"), str) and item["version"].strip() else None,
+            "git_commit": item.get("gitCommitSha") if isinstance(item.get("gitCommitSha"), str) and item["gitCommitSha"].strip() else None,
+            "scope": item.get("scope") if isinstance(item.get("scope"), str) else None,
+        })
+    return records
+
+
+def discover_claude_installs():
+    """Return installed byte-stack records from Claude Code's registry (or CLI fallback if unreadable)."""
+    reg_path = claude_config_dir() / "plugins" / "installed_plugins.json"
+    if not os.path.lexists(reg_path):
+        return []
+    try:
+        raw = reg_path.read_text(encoding="utf-8")
+    except OSError:
+        return _parse_claude_cli_list()
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise RegistryError("invalid JSON in Claude Code installed_plugins.json") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("plugins"), dict):
+        raise RegistryError("unexpected structure in Claude Code installed_plugins.json")
+    records = []
+    for plugin_id, entries in data["plugins"].items():
+        if plugin_id != "byte-stack" and not plugin_id.startswith("byte-stack@"):
+            continue
+        entry_list = [entries] if isinstance(entries, dict) else entries
+        if not isinstance(entry_list, list):
+            raise RegistryError("invalid plugin entry list in Claude Code installed_plugins.json")
+        for rec in entry_list:
+            if not isinstance(rec, dict):
+                raise RegistryError("invalid plugin record in Claude Code installed_plugins.json")
+            install_path = rec.get("installPath")
+            if not isinstance(install_path, str) or not install_path.strip():
+                raise RegistryError("missing installPath in Claude Code installed_plugins.json")
+            plugin_root = Path(install_path)
+            records.append({
+                "source": "claude",
+                "plugin_id": plugin_id,
+                "plugin_root": plugin_root,
+                "skill_root": plugin_root / "skills" / "bmode",
+                "version": rec.get("version") if isinstance(rec.get("version"), str) and rec["version"].strip() else None,
+                "git_commit": rec.get("gitCommitSha") if isinstance(rec.get("gitCommitSha"), str) and rec["gitCommitSha"].strip() else None,
+                "scope": rec.get("scope") if isinstance(rec.get("scope"), str) else None,
+            })
+    return records
+
+
+def discover_codex_installs():
+    """Return installed byte-stack records from Codex's plugin cache."""
+    cache_root = codex_home_dir() / "plugins" / "cache"
+    if not os.path.lexists(cache_root):
+        return []
+    if cache_root.is_symlink() or not cache_root.is_dir():
+        raise RegistryError("invalid Codex plugin cache path")
+    records = []
+    for marketplace_dir in sorted(cache_root.iterdir()):
+        if marketplace_dir.is_symlink() or not marketplace_dir.is_dir():
+            continue
+        plugin_dir = marketplace_dir / "byte-stack"
+        if not os.path.lexists(plugin_dir) or plugin_dir.is_symlink() or not plugin_dir.is_dir():
+            continue
+        for version_dir in sorted(plugin_dir.iterdir()):
+            if version_dir.is_symlink() or not version_dir.is_dir():
+                continue
+            if (version_dir / ".orphaned_at").exists():
+                continue
+            skill_root = version_dir / "skills" / "bmode"
+            if skill_root.is_symlink() or not skill_root.is_dir():
+                continue
+            version = _manifest_version(version_dir) or version_dir.name
+            records.append({
+                "source": "codex",
+                "plugin_id": f"byte-stack@{marketplace_dir.name}",
+                "plugin_root": version_dir,
+                "skill_root": skill_root,
+                "version": version,
+                "git_commit": None,
+                "scope": None,
+            })
+    return records
+
+
+def detect_loaded_info(skill_root, installs=None):
+    """Describe the loaded skill root's host, plugin root, version, commit and checkout status."""
+    plugin_root = infer_plugin_root(skill_root)
+    source = is_source_checkout(skill_root)
+    cache_parts = cache_path_components(plugin_root or skill_root)
+    version = None
+    git_commit = None
+
+    if source:
+        host = "source"
+        git_commit = _git_head(skill_root)
+        version = _manifest_version(plugin_root)
+    else:
+        matched = None
+        if installs:
+            resolved = skill_root.resolve()
+            for inst in installs:
+                try:
+                    if inst["skill_root"].resolve() == resolved:
+                        matched = inst
+                        break
+                except OSError:
+                    continue
+        if matched is not None:
+            host = matched["source"]
+            version = matched["version"]
+            git_commit = matched["git_commit"]
+        elif _is_under(skill_root, claude_config_dir() / "plugins") or ".claude" in skill_root.parts:
+            host = "claude"
+        elif _is_under(skill_root, codex_home_dir() / "plugins") or ".codex" in skill_root.parts:
+            host = "codex"
+        elif plugin_root and (plugin_root / ".antigravity-plugin").is_dir() and any(
+            part in (".gemini", ".agents") for part in skill_root.parts
+        ):
+            host = "antigravity"
+        else:
+            host = "unknown"
+        if version is None:
+            if host == "claude" and cache_parts is not None:
+                version = cache_parts[2]
+            else:
+                version = _manifest_version(plugin_root) or (cache_parts[2] if cache_parts is not None else None)
+
+    return {
+        "root": str(skill_root),
+        "plugin_root": plugin_root,
+        "host": host,
+        "source_checkout": source,
+        "version": version,
+        "git_commit": git_commit,
+    }
+
+
+def find_pinned_cache_matches(text):
+    """Yield (marketplace, plugin, version) for each pinned plugin cache path in text."""
+    for match in PINNED_CACHE_RE.finditer(text):
+        marketplace = match.group("marketplace")
+        plugin = match.group("plugin")
+        version = match.group("version")
+        if marketplace in (".", "..") or plugin in (".", ".."):
+            continue
+        yield marketplace, plugin, version
+
+
+def scan_text_file(path):
+    """Scan a single regular non-symlink file for pinned cache paths; return list of hit dicts."""
+    if path.is_symlink():
+        return []
+    st = path.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SCAN_BYTES:
+        return []
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return []
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    hits = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        for marketplace, plugin, version in find_pinned_cache_matches(line):
+            hits.append({
+                "path": str(path),
+                "line": line_no,
+                "match": f"plugins/cache/{marketplace}/{plugin}/{version}",
+            })
+    return hits
+
+
+def scan_paths(targets, skip_file=None):
+    """Scan files/directories under targets for pinned cache paths."""
+    hits = []
+    skip_resolved = skip_file.resolve() if skip_file is not None else None
+    for target in targets:
+        if not os.path.lexists(target):
+            raise ValueError("scan path does not exist")
+        if target.is_symlink():
+            continue
+        if target.is_file():
+            if skip_resolved is not None and target.resolve() == skip_resolved:
+                continue
+            hits.extend(scan_text_file(target))
+            continue
+        if not target.is_dir():
+            continue
+        for root_str, dirnames, filenames in os.walk(target, followlinks=False):
+            root_path = Path(root_str)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in SKIP_SCAN_DIRS and not (root_path / d).is_symlink()
+            )
+            for name in sorted(filenames):
+                file_path = root_path / name
+                if file_path.is_symlink():
+                    continue
+                if skip_resolved is not None and file_path.resolve() == skip_resolved:
+                    continue
+                hits.extend(scan_text_file(file_path))
+    return hits
+
+
+def _write_json_atomic(out_path, payload):
+    if os.path.lexists(out_path) and (out_path.is_symlink() or out_path.is_dir()):
+        raise ValueError("manifest output path must be a regular file path")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".assets-manifest-", suffix=".tmp", dir=str(out_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def record_manifest(cwd, owner, out_arg, watch_args):
+    """Record loaded bmode root, metadata, asset SHA-256 hashes, and watched file hashes."""
+    out_path = out_arg if out_arg.is_absolute() else (cwd / out_arg)
+    files = collect_skill_hashes(owner)
+    watched = {}
+    for watch_arg in watch_args:
+        watch_path = watch_arg if watch_arg.is_absolute() else (cwd / watch_arg)
+        resolved = watch_path.resolve()
+        if not resolved.exists() or not stat.S_ISREG(resolved.stat().st_mode):
+            raise ValueError("watched path must be an existing regular file")
+        watched[str(resolved)] = sha256_file(resolved)
+    installs = [] if is_source_checkout(owner) else (discover_claude_installs() + discover_codex_installs())
+    info = detect_loaded_info(owner, installs=installs)
+    manifest = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "loaded_root": info["root"],
+        "plugin_root": str(info["plugin_root"]) if info["plugin_root"] else None,
+        "host": info["host"],
+        "source_checkout": info["source_checkout"],
+        "plugin_version": info["version"],
+        "git_commit": info["git_commit"],
+        "files": files,
+        "watched": dict(sorted(watched.items())),
+    }
+    _write_json_atomic(out_path, manifest)
+    return out_path, manifest
+
+
+def _load_manifest(path):
+    if not os.path.lexists(path) or path.is_symlink() or not path.is_file():
+        raise ValueError("manifest path must be an existing regular file")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError("invalid JSON in manifest file") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+        raise ValueError("unsupported or malformed manifest")
+    if not isinstance(data.get("loaded_root"), str) or not data["loaded_root"].strip():
+        raise ValueError("manifest missing loaded_root")
+    files = data.get("files")
+    if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        raise ValueError("manifest has invalid files map")
+    watched = data.get("watched", {})
+    if not isinstance(watched, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in watched.items()):
+        raise ValueError("manifest has invalid watched map")
+    return data
+
+
+def check_drift(cwd, owner, manifest_arg=None, scan_args=None):
+    """Check plugin drift against installed roots, watched files, and pinned paths."""
+    manifest_path = None
+    if manifest_arg is not None:
+        manifest_path = manifest_arg if manifest_arg.is_absolute() else (cwd / manifest_arg)
+        manifest = _load_manifest(manifest_path)
+        baseline_files = manifest["files"]
+        loaded_root = Path(manifest["loaded_root"])
+        loaded_plugin_root = Path(manifest["plugin_root"]) if manifest.get("plugin_root") else infer_plugin_root(loaded_root)
+        source_checkout = bool(manifest.get("source_checkout"))
+        loaded_host = manifest.get("host") or "unknown"
+        loaded_version = manifest.get("plugin_version")
+        loaded_commit = manifest.get("git_commit")
+        watched_map = manifest.get("watched") or {}
+    else:
+        loaded_root = owner
+        baseline_files = collect_skill_hashes(owner)
+        source_checkout = is_source_checkout(owner)
+        loaded_plugin_root = infer_plugin_root(owner)
+        loaded_host = "source" if source_checkout else "unknown"
+        loaded_version = None
+        loaded_commit = None
+        watched_map = {}
+
+    loaded_exists = loaded_root.is_dir() and (loaded_root / "SKILL.md").is_file()
+    loaded_orphaned = bool(loaded_plugin_root and (loaded_plugin_root / ".orphaned_at").exists())
+    drifts = []
+
+    if manifest_path is not None and loaded_exists:
+        current_loaded_files = collect_skill_hashes(loaded_root)
+        added, changed, removed = diff_hashes(baseline_files, current_loaded_files)
+        if added or changed or removed:
+            drifts.append({
+                "source": "loaded",
+                "version": loaded_version,
+                "git_commit": loaded_commit,
+                "root": str(loaded_root),
+                "plugin_root": str(loaded_plugin_root) if loaded_plugin_root else None,
+                "added": added,
+                "changed": changed,
+                "removed": removed,
+            })
+
+    if not source_checkout:
+        installs = discover_claude_installs() + discover_codex_installs()
+        if manifest_path is None:
+            info = detect_loaded_info(loaded_root, installs=installs)
+            loaded_host = info["host"]
+            loaded_version = info["version"]
+            loaded_commit = info["git_commit"]
+            loaded_plugin_root = info["plugin_root"]
+            loaded_orphaned = bool(loaded_plugin_root and (loaded_plugin_root / ".orphaned_at").exists())
+        seen_roots = set()
+        loaded_resolved = loaded_root.resolve() if loaded_exists else None
+        for inst in installs:
+            inst_skill_root = inst["skill_root"]
+            if not inst_skill_root.is_dir() or not (inst_skill_root / "SKILL.md").is_file():
+                raise RegistryError("installed byte-stack root is missing from disk")
+            inst_resolved = inst_skill_root.resolve()
+            if inst_resolved in seen_roots:
+                continue
+            seen_roots.add(inst_resolved)
+            inst_files = collect_skill_hashes(inst_skill_root)
+            added, changed, removed = diff_hashes(baseline_files, inst_files)
+            same_root = loaded_resolved is not None and inst_resolved == loaded_resolved
+            if added or changed or removed or (loaded_orphaned and not same_root):
+                drifts.append({
+                    "source": inst["source"],
+                    "version": inst["version"],
+                    "git_commit": inst["git_commit"],
+                    "root": str(inst_skill_root),
+                    "plugin_root": str(inst["plugin_root"]),
+                    "added": added,
+                    "changed": changed,
+                    "removed": removed,
+                })
+    elif manifest_path is None:
+        info = detect_loaded_info(loaded_root)
+        loaded_version = info["version"]
+        loaded_commit = info["git_commit"]
+
+    watched_drifts = []
+    for watch_str, expected_sha in sorted(watched_map.items()):
+        watch_path = Path(watch_str)
+        if not watch_path.exists():
+            watched_drifts.append({"path": watch_str, "status": "removed"})
+            continue
+        actual_sha = sha256_file(watch_path)
+        if actual_sha != expected_sha:
+            watched_drifts.append({"path": watch_str, "status": "changed"})
+
+    if scan_args is not None:
+        targets = [p if p.is_absolute() else (cwd / p) for p in scan_args]
+    elif manifest_path is not None:
+        targets = [manifest_path.resolve().parent]
+    else:
+        targets = []
+    pinned_paths = scan_paths(targets, skip_file=manifest_path)
+
+    has_drift = bool(drifts or loaded_orphaned or watched_drifts or pinned_paths)
+    report = {
+        "status": "drift" if has_drift else "ok",
+        "loaded": {
+            "root": str(loaded_root),
+            "plugin_root": str(loaded_plugin_root) if loaded_plugin_root else None,
+            "host": loaded_host,
+            "version": loaded_version,
+            "git_commit": loaded_commit,
+            "orphaned": loaded_orphaned,
+            "source_checkout": source_checkout,
+            "missing": not loaded_exists,
+        },
+        "manifest": str(manifest_path.resolve()) if manifest_path is not None else None,
+        "drifts": drifts,
+        "watched": watched_drifts,
+        "pinned_paths": pinned_paths,
+    }
+    return report
+
+
+def format_check_report(report):
+    """Format a check report dict as concise plain text."""
+    loaded = report["loaded"]
+    ver = loaded["version"] or loaded["host"]
+    if report["status"] == "ok":
+        return f"ok: loaded={ver} ({loaded['root']})"
+    lines = [f"drift: loaded={ver} host={loaded['host']} root={loaded['root']}"]
+    if loaded["orphaned"]:
+        lines.append("orphaned: loaded plugin root has .orphaned_at marker")
+    for item in report["drifts"]:
+        target_ver = item["version"] or item["source"]
+        lines.append(f"target: {item['source']} version={target_ver} root={item['root']}")
+        for rel in item["added"]:
+            lines.append(f"  added: {rel}")
+        for rel in item["changed"]:
+            lines.append(f"  changed: {rel}")
+        for rel in item["removed"]:
+            lines.append(f"  removed: {rel}")
+    for item in report["watched"]:
+        lines.append(f"watched {item['status']}: {item['path']}")
+    for hit in report["pinned_paths"]:
+        lines.append(f"pinned: {hit['path']}:{hit['line']}: {hit['match']}")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
@@ -177,10 +775,17 @@ def main():
     get = commands.add_parser("resolve")
     get.add_argument("kind", choices=KINDS)
     get.add_argument("key")
+    rec = commands.add_parser("record", help="record loaded bmode asset hashes and watched rule files")
+    rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
+    rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
+    chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
+    chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
+    chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
+    chk.add_argument("--json", action="store_true", dest="as_json", help="emit findings as JSON")
     args = parser.parse_args()
     owner = args.owner.resolve()
     if not (owner / "SKILL.md").is_file():
-        parser.error(f"missing installed skill: {owner}")
+        parser.error("missing installed skill for --owner")
     kind = getattr(args, "kind", "playbooks")
     try:
         if args.command == "resolve":
@@ -190,10 +795,27 @@ def main():
                 keys = ", ".join(sorted(catalog(args.cwd, kind, owner))) or "(none)"
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
+        elif args.command == "record":
+            out_path, manifest = record_manifest(args.cwd, owner, args.out, args.watch)
+            print(f"recorded\t{out_path}\t{len(manifest['files'])}\t{len(manifest['watched'])}")
+        elif args.command == "check":
+            report = check_drift(args.cwd, owner, args.manifest, args.scan)
+            if args.as_json:
+                print(json.dumps(report, indent=2, sort_keys=True))
+            else:
+                print(format_check_report(report))
+            if report["status"] != "ok":
+                parser.exit(1)
         else:
             for key, (source, trigger) in sorted(catalog(args.cwd, kind, owner).items()):
                 print(f"{key}\t{trigger}\t{source}")
-    except (OSError, ValueError) as error:
+    except RegistryError as error:
+        parser.exit(2, f"{error}\n")
+    except OSError as error:
+        if args.command in ("record", "check"):
+            parser.exit(2, f"I/O error during {args.command}: {error.strerror or 'os error'}\n")
+        parser.exit(2, f"{error}\n")
+    except ValueError as error:
         parser.exit(2, f"{error}\n")
 
 
