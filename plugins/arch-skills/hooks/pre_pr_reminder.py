@@ -60,8 +60,8 @@ COMPOUND_WORDS = KEYWORDS | {"for", "case", "esac", "select", "function"}  # a b
 SHELLS = {"bash", "sh"}
 OPERATORS = ("&&", "||", "|&", ";;", "&", "|", ";", "(", ")")  # longest first
 REDIRECTS = ("&>>", "<<<", "<<-", "&>", "<<", ">>", "<&", ">&", "<>", ">|", "<", ">")  # longest first
-ENV_VALUE_FLAGS = "uCSP"  # env -u NAME, -C DIR, -S STRING, -P PATH
-ENV_VALUE_OPTIONS = {"--unset", "--chdir", "--split-string"}  # an unambiguous prefix (`--ch`) works too
+ENV_VALUE_FLAGS = "uCSPaf"  # env -u NAME, -C DIR, -S STRING, -P PATH, -a ARGV0, -f FILE
+ENV_VALUE_OPTIONS = {"--unset", "--chdir", "--split-string", "--argv0", "--file"}  # an unambiguous prefix (`--ch`) works too
 # gh pr create's options that take a value (`gh pr create --help`), short and long.
 GH_VALUE_FLAGS = "aBbFHlmprTtR"
 GH_VALUE_OPTIONS = {"--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project",

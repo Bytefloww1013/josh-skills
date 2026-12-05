@@ -446,6 +446,9 @@ class CommandSplitTest(unittest.TestCase):
         self.check("env --unset=UNUSED -- bash scripts/pr-create.sh", True)
         self.check("bash -o pipefail scripts/pr-create.sh", True)
         self.check("/usr/bin/env -u UNUSED /bin/bash scripts/pr-create.sh", True)
+        self.check("env -a name bash scripts/pr-create.sh", True)
+        self.check("env --file=.env bash scripts/pr-create.sh", True)
+        self.check("env -f .env bash scripts/pr-create.sh", True)
         self.check("bash -eo pipefail --norc scripts/pr-create.sh", True)
 
     def test_wrapper_after_a_comment_line(self):
