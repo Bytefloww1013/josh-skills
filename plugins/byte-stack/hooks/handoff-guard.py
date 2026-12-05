@@ -619,7 +619,10 @@ def report_reads(cmd):
                 seg.append(tok)
         for n, (words, sep) in enumerate(segs):
             words, to_file = stdout_to_file(words)
-            if to_file:  # written to a file, not read into the context
+            last = n
+            while last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
+                last += 1
+            if to_file or (last != n and stdout_to_file(segs[last][0])[1]):  # written to a file, not read into the context
                 continue
             cap = piped_lines(segs[n + 1][0]) if sep in ("|", "|&") and n + 1 < len(segs) else None
             if words[:1] == ["cat"]:
@@ -877,9 +880,10 @@ def main():
             marker = wrap_up_file(sid)
             if status == "done":
                 if coordinator and tokens >= budget and not side.get("wrapped"):
+                    # Publish the marker first: if its write fails, wrapped stays unset and the next hook retries.
+                    marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget, after a handoff\n")
                     side["wrapped"] = True
                     save_budget(sid, side)
-                    marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget, after a handoff\n")
                     return say(event, f"CONTEXT BUDGET 100%: this session became a coordinator ({side.get('delegates')} delegate calls) after its handoff, "
                                       f"and its context ({tokens} tokens) is past the {budget}-token coordinator budget (COORDINATOR_AT; {ledger_text(side)}). "
                                       "The saved handoff stands. Task, Agent and MCP delegate tools are blocked for the rest of the session, after a "

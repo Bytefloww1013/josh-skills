@@ -539,6 +539,24 @@ marker.unlink(missing_ok=True)
 out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
 out2, err2 = run("PreToolUse", sid, tool_name="Agent", tool_input={})
 check("late coordinator: deleting the marker clears it for good", out is None and out2 is None and not marker.exists() and not (err or err2), err or err2 or (out, out2))
+# A failed marker write leaves the enrollment unrecorded, so the next hook retries it.
+sid = "check-late-coordinator-retry"
+late = home / f"{sid}.jsonl"
+write(late, [call("Agent"), reply(OPUS, opus_at)])
+run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+saved = Path(state(sid)["path"])
+saved.write_text("# Handoff\n")
+run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
+with late.open("a") as f:
+    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+marker = states / f"{sid}.wrap-up"
+marker.mkdir()  # the marker write fails
+run("PostToolUse", sid, tool_name="Agent", transcript_path=str(late))
+marker.rmdir()
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+out2, err2 = run("PreToolUse", sid, tool_name="Agent", tool_input={})
+check("late coordinator: after a failed marker write the next hook writes it, sends the wrap-up and denies the delegate",
+      context(out).startswith("CONTEXT BUDGET 100%") and marker.is_file() and denied(out2) and not (err or err2), err or err2 or (context(out), out2))
 sid = "check-late-coordinator-off"
 late = home / f"{sid}.jsonl"
 write(late, [call("Agent"), reply(OPUS, opus_at)])
@@ -662,7 +680,8 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a cat with both streams to a file", "cat runs/task/report.md &>/tmp/x"), ("a 40-line sed after `cd DIR &&`", "cd runs && sed -n '1,40p' task/report.md"),
                  ("a cat piped into wc -l", "cat runs/task/report.md | wc -l"), ("a cat piped into head -n 20", "cat runs/task/report.md | head -n 20"),
                  ("a cat piped into head -5", "cat runs/task/report.md | head -5"), ("a cat piped into tail -n 60", "cat runs/task/report.md 2>/dev/null | tail -n 60"),
-                 ("a cat piped into grep -c", "cat runs/task/report.md | grep -c detail"), ("a cat piped into rg -c", "cat runs/task/report.md | rg -c detail"),
+                 ("a cat piped into sort with stdout to a file", "cd runs && cat task/report.md | sort > /tmp/sorted.txt"),
+                 ("a cat piped into grep -c","cat runs/task/report.md | grep -c detail"), ("a cat piped into rg -c", "cat runs/task/report.md | rg -c detail"),
                  ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30"),
                  ("a cat piped into a consumer on the next line (not classified)", "cat runs/task/report.md |\n  wc -l")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
