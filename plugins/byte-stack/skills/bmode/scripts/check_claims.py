@@ -16,7 +16,7 @@ JUDGEMENT lines is BODY.refuter.md unless --verdicts names another. One claim pe
 A CHECK is one command with arguments, run without a shell, stdin closed, from the checkout's top level, with a timeout
 (CLAIMS_CHECK_TIMEOUT seconds, default 30) inside a total budget (--budget, default 240). It may not hold a pipe, list,
 redirection or substitution. Every URL, #N, RUSTSEC/CVE/GHSA id, version, commit SHA and path:line in the title or body
-must appear in some claim line, and every claim must pass. --judgements prints the JUDGEMENT lines with the digest a
+must appear as the same whole token on some claim line, and every claim must pass. --judgements prints the JUDGEMENT lines with the digest a
 claims-refuter verdict must carry, as JSON for the refuter brief's CLAIMS value.
 
 Exit 0 when every claim passes and covers the text, 1 when one does not, 2 on bad usage or an unreadable body or claims
@@ -45,6 +45,7 @@ ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-
 VERSION = re.compile(r"(?<![\w.])v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?(?![\w.]*\w)")
 SHA = re.compile(r"(?<![\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])")
 ISSUE_REF = re.compile(r"(?<![\w&#/])#\d+\b")
+CROSS_REF = re.compile(r"(?<![\w./-])[\w.-]+/[\w.-]+#\d+\b")  # owner/repo#N
 # host:port is not a path:line.
 HOST_SUFFIXES = frozenset({"com", "org", "net", "io", "dev", "app", "ai", "local", "localhost", "internal", "lan"})
 
@@ -75,6 +76,7 @@ def tokens(text, kinds=FILE_KINDS):
     take("advisory", ADVISORY)
     take("version", VERSION, lambda m: not re.match(r":\d", text[m.end():m.end() + 2]))  # not host:port
     take("sha", SHA)
+    take("#N", CROSS_REF)
     take("#N", ISSUE_REF)
     return found
 
@@ -255,7 +257,12 @@ def refuter_problems(entries):
 
 def check(body, title, claims_text, root, verdicts_text=None, budget=BUDGET, timeout=None):
     """The check result: {"ok", "claims": [{"line", "kind", "text", "ok", "why"}], "uncovered", "problems"}."""
-    timeout = timeout or float(os.environ.get("CLAIMS_CHECK_TIMEOUT") or CHECK_TIMEOUT)
+    if not timeout:
+        try:
+            timeout = float(os.environ.get("CLAIMS_CHECK_TIMEOUT") or CHECK_TIMEOUT)
+        except ValueError:
+            timeout = CHECK_TIMEOUT
+        timeout = timeout if timeout > 0 else CHECK_TIMEOUT
     claims, problems = parse_claims(claims_text)
     upheld = set()
     if any(c["kind"] == "JUDGEMENT" for c in claims) and verdicts_text is not None:
@@ -283,9 +290,9 @@ def check(body, title, claims_text, root, verdicts_text=None, budget=BUDGET, tim
                 why = "no upheld claims-refuter verdict for this body and claim"
         results.append({"line": c["line"], "kind": c["kind"], "text": c["text"], "command": c.get("command"),
                         "ok": why is None, "why": why})
-    sources = [c["source"] for c in claims]
-    uncovered = [{"kind": kind, "token": token} for kind, token in tokens(f"{title or ''}\n{body}")
-                 if not any(token in s for s in sources)]
+    # A token is covered only by the same whole token on a claim line: 1.0.21 is not covered by 1.0.210.
+    covered = {token for c in claims for _, token in tokens(c["source"])}
+    uncovered = [{"kind": kind, "token": token} for kind, token in tokens(f"{title or ''}\n{body}") if token not in covered]
     ok = not problems and not uncovered and all(r["ok"] for r in results)
     return {"ok": ok, "claims": results, "uncovered": uncovered, "problems": problems}
 

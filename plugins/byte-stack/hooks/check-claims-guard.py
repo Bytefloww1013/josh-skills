@@ -37,7 +37,7 @@ def check(label, ok, detail=""):
 def invoke(hook, command, cwd, env=None, raw=None):
     payload = raw if raw is not None else json.dumps(
         {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(cwd), "tool_input": {"command": command}})
-    base = {k: v for k, v in os.environ.items() if k != "CLAIMS_GUARD"}
+    base = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_GUARD", "CLAIMS_CHECK_TIMEOUT")}
     proc = subprocess.run([sys.executable, str(hook)], input=payload, capture_output=True, text=True, timeout=60,
                           env={**base, **(env or {})})
     reason = None

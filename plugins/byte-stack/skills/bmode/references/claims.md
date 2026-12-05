@@ -18,7 +18,7 @@ Write the body to a file and the claims beside it as `<body file>.claims`, one c
 
 A CHECK is one read-only command with arguments. It runs without a shell, with stdin closed and a 30-second timeout (`CLAIMS_CHECK_TIMEOUT`), inside a 240-second budget for the whole file. A pipe, `&&`, `;`, a redirection or a `$(...)` is refused. Pick a command whose exit code is the proof: `rg -q`, `git grep -q`, `git merge-base --is-ancestor`, `cargo tree -i <crate>@<version>` or `curl -fsS`, not a command that prints the value and exits 0 either way. A network CHECK adds seconds and fails offline; the refusal names the claim and the command.
 
-Coverage: every URL, `#N`, RUSTSEC, CVE or GHSA id, version-like token, commit SHA (7 to 40 hex characters with a digit and a letter) and `path:line` in the title or body must appear somewhere on a claim line. Dates, `host:port` and plain numbers are not tokens. Prose facts with none of these tokens go in as `JUDGEMENT` lines.
+Coverage: every URL, `#N` or `owner/repo#N`, RUSTSEC, CVE or GHSA id, version-like token, commit SHA (7 to 40 hex characters with a digit and a letter) and `path:line` in the title or body must appear as the same whole token on a claim line: `1.0.210` on a claim line does not cover `1.0.21` in the body. Dates, `host:port` and plain numbers are not tokens. Prose facts with none of these tokens go in as `JUDGEMENT` lines.
 
 ## Worked examples
 

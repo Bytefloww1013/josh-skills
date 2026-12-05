@@ -33,6 +33,7 @@ def load(name, path):
 
 
 claims = load("check_claims_under_test", BMODE / "scripts/check_claims.py")
+CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_GUARD", "CLAIMS_CHECK_TIMEOUT")}
 
 CARGO = """[package]
 name = "cache"
@@ -101,7 +102,7 @@ class Fixture(unittest.TestCase):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(self.repo),
                    "tool_input": {"command": command}}
         result = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
-                                timeout=120, env={**os.environ, **(env or {})})
+                                timeout=120, env={**CLEAN_ENV, **(env or {})})
         self.assertEqual(result.returncode, 0, result.stderr)
         if not result.stdout:
             return None
@@ -140,6 +141,23 @@ class CheckerTests(Fixture):
                 result = self.check(claims_text=kept)
                 self.assertFalse(result["ok"])
                 self.assertIn(token, [u["token"] for u in result["uncovered"]])
+
+    def test_a_near_miss_does_not_cover_a_token(self):
+        for body, claim in (("serde 1.0.21\n", "CLAIM serde 1.0.210 || CHECK true"),
+                            ("see src/db.rs:4\n", "QUOTE src/db.rs:42 || TEXT x"),
+                            ("fixed by #1\n", "CLAIM PR #12 || CHECK true"),
+                            ("see other/repo#5\n", "CLAIM other/repo#55 || CHECK true")):
+            with self.subTest(body=body):
+                result = self.check(body=body, title="", claims_text=claim + "\n")
+                self.assertEqual(len(result["uncovered"]), 1, result["uncovered"])
+
+    def test_cross_repo_refs_are_tokens(self):
+        self.assertEqual(claims.tokens("see other/repo#12 and #3"), [("#N", "other/repo#12"), ("#N", "#3")])
+
+    def test_bad_timeout_setting_falls_back_to_the_default(self):
+        os.environ["CLAIMS_CHECK_TIMEOUT"] = "soon"
+        self.addCleanup(os.environ.pop, "CLAIMS_CHECK_TIMEOUT", None)
+        self.assertTrue(self.check()["ok"])
 
     def test_title_tokens_need_claims_too(self):
         result = self.check(claims_text=CLAIMS.replace("PROPOSED 0.33.0\n", ""), body=BODY.replace("0.33.0", "the next release"))
