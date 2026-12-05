@@ -304,8 +304,39 @@ def pipelines(tokens):
     return result
 
 
+def sed_replacements(args):
+    """The replacement operands of the simple `s` expressions in a sed argument list.
+
+    Returns None when any expression is not a plain `s<d>pattern<d>replacement<d>flags`, so the
+    caller falls back to a warning instead of guessing.
+    """
+    exprs = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-e", "--expression")]
+    exprs = exprs or [a for a in args if not a.startswith("-")][:1]
+    out = []
+    for expr in exprs:
+        if len(expr) < 4 or expr[0] != "s" or expr[1].isalnum() or expr[1] in "\\\n":
+            return None
+        d, parts, cur, k = expr[1], [], "", 2
+        while k < len(expr):
+            ch = expr[k]
+            if ch == "\\" and k + 1 < len(expr):
+                cur += expr[k:k + 2]
+                k += 2
+                continue
+            if ch == d:
+                parts.append(cur)
+                cur = ""
+            else:
+                cur += ch
+            k += 1
+        if len(parts) != 2 or not re.fullmatch(r"[gpiIwe0-9]*", cur):
+            return None
+        out.append(parts[1])
+    return out
+
+
 def classify_bash(assets, cmd, depth=0):
-    """Return "deny" for a literal pinned write, "warn" for a possible one, else None."""
+    """Return "deny" for a literal pinned write (redirect, tee, heredoc, or a sed -i replacement), "warn" for a possible one, else None."""
     try:
         groups = pipelines(tokenize(cmd))
     except ValueError:
@@ -329,6 +360,10 @@ def classify_bash(assets, cmd, depth=0):
                 data, data_literal = stdin, literal
             elif head == "tee" and has_local_pin(assets, stdin, literal) and [a for a in args if not a.startswith("-") and a not in NULL_TARGETS]:
                 return "deny"
+            elif in_place:
+                repls = sed_replacements(args)
+                if repls and any(has_local_pin(assets, r, True) for r in repls):
+                    return "deny"
             elif head in SHELLS and depth < 3:
                 flag = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
                 inner = args[flag + 1] if flag is not None and flag + 1 < len(args) else (stdin if not args else None)
