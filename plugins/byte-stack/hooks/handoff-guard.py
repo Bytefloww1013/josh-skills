@@ -379,7 +379,11 @@ def load_budget(sid):
 
 
 def save_budget(sid, side):
-    (STATE_DIR / f"{sid}.budget").write_text(json.dumps(side))
+    """Write the sidecar whole (temp file, then rename): parallel tool calls run their hooks at the same time, and a torn read
+    would come back empty and drop the role and the notices sent."""
+    tmp = STATE_DIR / f"{sid}.budget.{os.getpid()}"
+    tmp.write_text(json.dumps(side))
+    os.replace(tmp, STATE_DIR / f"{sid}.budget")
 
 
 def count_delegates(transcript, side):
@@ -465,9 +469,15 @@ def cap_output(data, sid):
 
 
 def summary_block(lines):
-    """(first, last): 1-based lines of a report's ## Summary heading and of the block's last non-blank line, or None."""
+    """(first, last): 1-based lines of a report's ## Summary heading and of the block's last non-blank line, or None. A heading
+    inside a code fence doesn't count: a filled brief under runs/ quotes the report template, ## Summary included."""
+    fence = None
     for i, line in enumerate(lines):
-        if re.fullmatch(r"## Summary\s*", line):
+        mark = re.match(r"\s*(`{3,}|~{3,})", line)
+        if mark and (fence is None or mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence)):
+            fence = None if fence else mark.group(1)
+            continue
+        if fence is None and re.fullmatch(r"## Summary\s*", line):
             j = i + 1
             while j < len(lines) and not lines[j].startswith("## ") and not lines[j].startswith("````"):
                 j += 1

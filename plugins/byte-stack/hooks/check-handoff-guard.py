@@ -22,6 +22,8 @@ from pathlib import Path
 if sys.argv[1:2] in (["-h"], ["--help"]):
     sys.exit(print(__doc__.strip()))
 HOOK = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("handoff-guard.py")).resolve()
+# The report gate names check-report.py from the bmode skill beside the hook; a lone project copy has none and names a placeholder.
+CHECK_REPORT = (HOOK.parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py").is_file()
 RESERVE = 33_000  # Claude Code autocompacts at window - min(maxOutputTokens, 20000) - 13000
 WINDOWS = {"claude-opus-5-5": 335_000, "claude-fable-5-2": 335_000, "claude-sonnet-5-5": 150_000}  # named by the sample user settings
 DEFAULTS = {"claude-haiku-5-5": 1_000_000, "claude-haiku-4-5-20251001": 200_000, "claude-test-9": 200_000}  # left out: their model's own window
@@ -591,17 +593,24 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     check(f"report gate: {label} is denied and names --summary", denied(out) and "--summary" in hso(out).get("permissionDecisionReason", "") and not err, err or out)
 reason = hso(run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {report}"})[0]).get("permissionDecisionReason", "")
-cmd = re.search(r"(python3 \S+ --summary \S+)", reason)
+cmd = re.search(r"(python3 \S+ --summary \S+)", reason) if CHECK_REPORT else None
 for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), ("two short sed ranges", "sed -n '1,30p;40,60p' runs/task/report.md"),
-                 ("the summary command the deny names", cmd.group(1) if cmd else "missing"), ("a report without ## Summary", "cat runs/task/plain.md"),
+                 ("the summary command the deny names", cmd.group(1) if cmd else f"python3 x.py --summary {report}"), ("a report without ## Summary", "cat runs/task/plain.md"),
                  ("a cat written to a file", "cat runs/task/report.md > /dev/null"), ("a file outside runs/", f"cat {project / '.gitignore'}")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report)})
-check("report gate: the deny names the installed check-report.py --summary command", bool(cmd) and "check-report.py" in reason, reason)
+check("report gate: the deny names check-report.py --summary" + (" (the installed one)" if CHECK_REPORT else " (a lone hook copy: a placeholder path)"),
+      "check-report.py" in reason and "--summary" in reason and (bool(cmd) or not CHECK_REPORT), reason)
 check("report gate: a whole-file Read is narrowed to the ## Summary block (lines 5-8)", hso(out).get("updatedInput") == {"file_path": str(report), "offset": 5, "limit": 4} and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report), "offset": 10, "limit": 40})
 check("report gate: a Read with its own range is left alone", out is None and not err, err or out)
+brief = runs / "brief.md"
+brief.write_text("# Role: reviewer\n\n" + "rule\n" * 70 + "````markdown\n# Review report\n\n**Verdict:** PASS\n\n## Summary\n\n- **Verdict:** <v>\n\n## 1. Fit\n````\n")
+out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {brief}"})
+check("report gate: a brief whose ## Summary is inside the template fence is not a report (cat allowed)", out is None and not err, err or out)
+out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(brief)})
+check("report gate: and a whole-file Read of that brief is not narrowed", out is None and not err, err or out)
 out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": f"cat {report}"})
 check("HANDOFF_AT=0: the report gate is off", out is None and not err, err or out)
 out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", OPUS, 50_000))
