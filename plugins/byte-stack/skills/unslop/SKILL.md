@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: Cut AI tells from any writing.
+description: "Cut AI tells from any writing: AI vocabulary, filler, hedging, mannered prose and formatting tells. Use when writing or editing prose a person will read, such as a report, an answer or a comment, or when asked to unslop text. Docs, PR bodies and commit messages go through technical-writing, which applies this skill."
 disable-model-invocation: false
 ---
 
