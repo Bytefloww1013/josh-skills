@@ -49,7 +49,7 @@ Use the target repository’s title or branch conventions when specified. The fo
 
 ## Step 3 - Body
 
-Markdown, in this order. Concise: enough to work from, nothing padded. Skip filler like "This issue is about...".
+Markdown, in this order, written with technical-writing. Concise: enough to work from, nothing padded. Skip filler like "This issue is about...".
 
 ```markdown
 ## Why

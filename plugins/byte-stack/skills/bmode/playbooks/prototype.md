@@ -2,4 +2,4 @@
 
 Use when: Test an uncertain design using a disposable implementation.
 
-Name the decision and observations that distinguish the options. Build the smallest isolated interaction that exposes them. Exercise each option with comparable inputs. Report observations and what to carry into production.
+Name the decision and observations that distinguish the options. Build the smallest isolated interaction that exposes them. Exercise each option with comparable inputs. Report observations and what to carry into production. Write the report with unslop.

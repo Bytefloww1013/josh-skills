@@ -1,6 +1,6 @@
 # Byte Stack
 
-Run **bmode** to route a task to an engineering playbook. The plugin also includes engineering principles, documentation and review helpers, and a session handoff skill. Git and Python 3.9+ are required for asset lookup and initialization. Repositories can use the bundled playbooks immediately.
+Run **bmode** to route a task to an engineering playbook. The plugin also includes engineering principles, documentation and review helpers, and a session handoff skill. Playbooks that scope work or write prose call the in-your-own-words, technical-writing and unslop skills. Git and Python 3.9+ are required for asset lookup and initialization. Repositories can use the bundled playbooks immediately.
 
 ## Install
 

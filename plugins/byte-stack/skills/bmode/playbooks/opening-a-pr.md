@@ -2,6 +2,6 @@
 
 Use when: Prepare a tested change for pull request review.
 
-Verify scope against the issue and run the repository checks. Run review-loop or the review process named by the repo. Use its PR template and Conventional Commit title where applicable. Resolve outstanding findings, confirm authorization to publish, then verify the PR base and head.
+Verify scope against the issue and run the repository checks. Run review-loop or the review process named by the repo. Use its PR template and Conventional Commit title where applicable. Write the PR body and commit messages with technical-writing. Resolve outstanding findings, confirm authorization to publish, then verify the PR base and head.
 
 For repositories using the shared issue convention, name the branch `<descriptor>/<action>-issue<N>-<description>` and use its corresponding Conventional Commit type in the PR title. Check the base branch and head before publishing. Squash-merge only when authorized and consistent with the repository’s merge policy, and only after the shipping playbook's review check (`scripts/pr_review_status.py`) and then, right before the merge call, its final `assets.py check` (from another worktree, add `--project <session project dir>` to `record` and `check`) both exit 0 on the head being merged (on exit 1 from the check, hard-stop, re-read changed files, re-record (from the new root `record` or `check` names when the loaded root was replaced, and use it for every later `resolve` and `check`) and repeat both; on exit 2, stop).
