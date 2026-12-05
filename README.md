@@ -48,6 +48,42 @@ npx skills add Bytefloww1013/josh-skills -s byte-docs-glossary -s byte-docs-revi
 
 Test them with `python3 tests/test_byte_docs_skills.py`.
 
+### OpenCode PR review
+
+`.github/workflows/opencode-review.yml` is a reusable workflow that reviews a pull request with OpenCode through [`dceoy/opencode-action`](https://github.com/dceoy/opencode-action) in review-only mode. It picks the model from the labels on the issues the PR closes (`Closes #N`) and on the PR itself:
+
+| Label | Review starts at |
+| --- | --- |
+| `one-way-door` (wins over every other label) | Complex |
+| `two-way-door` | Default |
+| `refactor`, `feature` or `enhancement` with a large diff | Complex |
+| a normal-size `refactor`/`feature`/`enhancement`, or no label | Default |
+
+From Default, a failed run (provider error, rate limit, timeout, no review posted) moves to Fallback, then to Complex. A review that finds problems is a finished run. The `review` job's summary shows the labels it read, the tier it chose, and each tier's outcome.
+
+Call it from a repo that has the `OPENCODE_API_KEY` Actions secret and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
+
+```yaml
+name: OpenCode PR review
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions: {}
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    uses: Bytefloww1013/josh-skills/.github/workflows/opencode-review.yml@<commit SHA>
+    secrets:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+```
+
+Inputs, all optional: `default-model` (default `opencode-go/hy4-flash`), `fallback-model` (`opencode-go/deepseek-v4.1-flash`), `complex-model` (`opencode-go/hy4`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+
 ### BPHS
 
 `bphs/` holds BrightPath Human Services work skills, one folder per skill.

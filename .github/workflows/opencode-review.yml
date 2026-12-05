@@ -1,0 +1,246 @@
+# Reusable OpenCode pull request review.
+#
+# A caller runs it on `pull_request`. The route step reads the labels on the issues the PR closes (and on the PR itself)
+# and the diff size, then picks where the review starts:
+#
+#   one-way-door (wins over every other label)   -> Complex
+#   two-way-door                                 -> Default -> Fallback -> Complex
+#   refactor / feature / enhancement, large diff -> Complex
+#   anything else (normal diff, no label)        -> Default -> Fallback -> Complex
+#
+# A tier runs only when the tier before it failed to post a review (provider error, rate limit, timeout). A review
+# that finds problems is a finished run and does not escalate. The job fails only when the last tier it reached failed.
+#
+# Callers pin this file to a commit SHA and pass OPENCODE_API_KEY; see the README's "OpenCode PR review" section.
+name: OpenCode review
+
+on:
+  workflow_call:
+    inputs:
+      default-model:
+        description: Default tier model, provider/model
+        type: string
+        default: opencode-go/hy4-flash
+      fallback-model:
+        description: Fallback tier model, provider/model; a different provider from default-model
+        type: string
+        default: opencode-go/deepseek-v4.1-flash
+      complex-model:
+        description: Complex tier model, provider/model
+        type: string
+        default: opencode-go/hy4
+      large-diff-lines:
+        description: Changed lines (additions + deletions) above which a refactor or feature PR goes to Complex
+        type: number
+        default: 500
+      large-diff-files:
+        description: Changed files above which a refactor or feature PR goes to Complex
+        type: number
+        default: 20
+      timeout-minutes:
+        description: Minutes each tier's OpenCode run may take; Hy4 took up to 41 minutes on a large PR
+        type: number
+        default: 45
+    secrets:
+      OPENCODE_API_KEY:
+        required: true
+        description: OpenCode API key for the tier models
+
+permissions: {}
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    concurrency:
+      group: opencode-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - name: Choose the review tier
+        id: route
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LARGE_DIFF_LINES: ${{ inputs.large-diff-lines }}
+          LARGE_DIFF_FILES: ${{ inputs.large-diff-files }}
+        run: |
+          """Pick where the review starts from the PR's linked-issue labels and diff size."""
+          import json
+          import os
+          import subprocess
+
+          SIZE_LABELS = frozenset({"refactor", "feature", "enhancement"})
+          TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+          QUERY = """
+          query($owner: String!, $name: String!, $number: Int!) {
+            repository(owner: $owner, name: $name) {
+              pullRequest(number: $number) {
+                closingIssuesReferences(first: 10) {
+                  nodes { number labels(first: 50) { nodes { name } } }
+                }
+              }
+            }
+          }
+          """
+
+
+          def skip_reason(event):
+              """Return why this PR gets no review, or None."""
+              pr = event["pull_request"]
+              head_repo = pr["head"]["repo"]
+              if pr["draft"]:
+                  return "draft PR"
+              if head_repo is None or head_repo["full_name"] != event["repository"]["full_name"]:
+                  return "PR from a fork: Actions withholds the OpenCode secret"
+              if pr["user"]["type"] == "Bot":
+                  return "PR opened by a bot"
+              if pr["author_association"] not in TRUSTED:
+                  return f"author association {pr['author_association']} is not trusted"
+              return None
+
+
+          def choose(labels, changed_lines, changed_files, large_lines, large_files):
+              """Return (start, reason); start is "default" or "complex"."""
+              if "one-way-door" in labels:
+                  return "complex", "one-way-door label"
+              if "two-way-door" in labels:
+                  return "default", "two-way-door label"
+              sized = ", ".join(sorted(labels & SIZE_LABELS))
+              size = f"{changed_lines} lines, {changed_files} files"
+              if sized and (changed_lines > large_lines or changed_files > large_files):
+                  return "complex", f"{sized} label with a large diff ({size})"
+              if sized:
+                  return "default", f"{sized} label with a normal diff ({size})"
+              return "default", "no routing label"
+
+
+          def linked_issues(repository, number):
+              """Return {issue number: [label names]} for the issues the PR closes."""
+              owner, name = repository.split("/")
+              result = subprocess.run(
+                  ["gh", "api", "graphql", "-f", f"query={QUERY}",
+                   "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}"],
+                  check=True, capture_output=True, text=True,
+              )
+              pull = json.loads(result.stdout)["data"]["repository"]["pullRequest"]
+              return {
+                  node["number"]: [label["name"] for label in node["labels"]["nodes"]]
+                  for node in pull["closingIssuesReferences"]["nodes"]
+              }
+
+
+          def main():
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+                  event = json.load(f)
+              pr = event["pull_request"]
+              reason = skip_reason(event)
+              if reason:
+                  start = "skip"
+                  lines = [f"Skipping the review: {reason}."]
+              else:
+                  issues = linked_issues(event["repository"]["full_name"], pr["number"])
+                  pr_labels = [label["name"] for label in pr["labels"]]
+                  labels = set(pr_labels).union(*issues.values())
+                  start, reason = choose(
+                      labels,
+                      pr["additions"] + pr["deletions"],
+                      pr["changed_files"],
+                      int(os.environ["LARGE_DIFF_LINES"]),
+                      int(os.environ["LARGE_DIFF_FILES"]),
+                  )
+                  lines = [
+                      f"Linked issues: {', '.join(f'#{n} {sorted(l)}' for n, l in issues.items()) or 'none'}",
+                      f"PR labels: {sorted(pr_labels)}",
+                      f"Start tier: {start} ({reason})",
+                  ]
+              print("\n".join(lines))
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write(f"start={start}\n")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  f.write("### OpenCode review route\n\n" + "".join(f"- {line}\n" for line in lines))
+
+
+          if __name__ == "__main__":
+              main()
+
+      - name: Check out the repository
+        if: steps.route.outputs.start != 'skip'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Review with the Default model
+        id: default
+        if: steps.route.outputs.start == 'default'
+        continue-on-error: true
+        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_REVIEW_URL: ${{ github.event.pull_request.html_url }}
+          PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          model: ${{ inputs.default-model }}
+          review-only: true
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+
+      - name: Review with the Fallback model
+        id: fallback
+        if: steps.default.outcome == 'failure'
+        continue-on-error: true
+        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_REVIEW_URL: ${{ github.event.pull_request.html_url }}
+          PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          model: ${{ inputs.fallback-model }}
+          review-only: true
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+
+      - name: Review with the Complex model
+        id: complex
+        if: steps.route.outputs.start == 'complex' || steps.fallback.outcome == 'failure'
+        continue-on-error: true
+        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_REVIEW_URL: ${{ github.event.pull_request.html_url }}
+          PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          model: ${{ inputs.complex-model }}
+          review-only: true
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+
+      - name: Report the result
+        if: always() && steps.route.outcome == 'success' && steps.route.outputs.start != 'skip'
+        env:
+          DEFAULT: ${{ steps.default.outcome }}
+          FALLBACK: ${{ steps.fallback.outcome }}
+          COMPLEX: ${{ steps.complex.outcome }}
+          DEFAULT_MODEL: ${{ inputs.default-model }}
+          FALLBACK_MODEL: ${{ inputs.fallback-model }}
+          COMPLEX_MODEL: ${{ inputs.complex-model }}
+        run: |
+          {
+            echo "### OpenCode review tiers"
+            echo
+            echo "| Tier | Model | Outcome |"
+            echo "|---|---|---|"
+            echo "| Default | \`$DEFAULT_MODEL\` | ${DEFAULT:-not run} |"
+            echo "| Fallback | \`$FALLBACK_MODEL\` | ${FALLBACK:-not run} |"
+            echo "| Complex | \`$COMPLEX_MODEL\` | ${COMPLEX:-not run} |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$COMPLEX" = failure ]; then
+            echo "::error::Every tier this PR reached failed to post a review."
+            exit 1
+          fi
