@@ -16,7 +16,5 @@ jobs:
       id-token: write
       actions: read
     uses: ./.github/workflows/opencode-review.yml
-    with:
-      default-model: opencode-go/glm-5.3
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
