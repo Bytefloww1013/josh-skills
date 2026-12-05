@@ -1,5 +1,5 @@
 {
-  "description": "Handoff guard: on every model, asks for a byte-handoff 35k tokens before the autocompact, pastes it back in after it, and puts off a compaction that arrives first. Does nothing in a project with its own .claude/hooks/handoff-guard.py.",
+  "description": "Handoff guard and plugin-drift guard: asks for a byte-handoff 35k tokens before autocompact and pastes it back after compaction, warns once per session and version when an installed byte-stack copy lags the current install, and blocks writing versioned byte-stack cache paths into scripts.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,15 @@
           {
             "type": "command",
             "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\"",
             "timeout": 10
           }
         ]
@@ -20,6 +29,11 @@
             "type": "command",
             "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\"",
+            "timeout": 10
           }
         ]
       }
@@ -31,6 +45,26 @@
           {
             "type": "command",
             "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handoff-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-drift-guard.py\"",
             "timeout": 10
           }
         ]
