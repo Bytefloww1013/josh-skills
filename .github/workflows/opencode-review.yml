@@ -191,7 +191,14 @@ jobs:
             -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
             -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
             -d client_id="$CLIENT_ID" \
-            -d subject_token="$oidc") || { echo "::error::OpenCode token exchange failed: $response"; exit 1; }
+            -d subject_token="$oidc") || {
+            echo "::error::OpenCode token exchange failed: $response"
+            # The service account's trust policy must match these claims of the GitHub OIDC token (none is secret).
+            payload=$(cut -d. -f2 <<<"$oidc" | tr '_-' '/+')
+            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+            base64 -d <<<"$payload" | jq '{aud, sub, repository, repository_owner, ref, event_name, workflow_ref, job_workflow_ref, environment}'
+            exit 1
+          }
           token=$(jq -r .access_token <<<"$response")
           if [ -z "$token" ] || [ "$token" = null ]; then
             echo "::error::OpenCode token exchange returned no access_token"
