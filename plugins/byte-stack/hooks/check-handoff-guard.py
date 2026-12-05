@@ -4,6 +4,8 @@ HANDOFF_AT=0 switching it off, the settings rank, and the pending block, a saved
 pruning and the paste-back working.
 
 Also: handoffs from other sessions sharing handoff/ are never recorded, end the pending state or get pruned while live.
+And the coordinator budget (josh-skills #49): role detection, the 60% and 85% notices, the block at the budget, the wrap-up gate
+on delegate tools, the Bash and Read output caps with their ledger, the report-read gate, and a replay of the incident's curve.
 
 Usage: python3 check-handoff-guard.py [HOOK]
   HOOK  the handoff-guard.py to run (default: the one beside this file), e.g. a project's .claude/hooks/handoff-guard.py copy
@@ -13,13 +15,15 @@ settings shaped like the real ones (modelSettings: Sonnet 150000, Opus and Fable
 to get their model's own window),
 so no live session's state or settings are read or changed. Prints one PASS/FAIL line per check; exits 0 only if all pass.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
 if sys.argv[1:2] in (["-h"], ["--help"]):
     sys.exit(print(__doc__.strip()))
 HOOK = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("handoff-guard.py")).resolve()
+# The report gate names check-report.py from the bmode skill beside the hook; a lone project copy has none and names a placeholder.
+CHECK_REPORT = (HOOK.parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py").is_file()
 RESERVE = 33_000  # Claude Code autocompacts at window - min(maxOutputTokens, 20000) - 13000
 WINDOWS = {"claude-opus-5-5": 335_000, "claude-fable-5-2": 335_000, "claude-sonnet-5-5": 150_000}  # named by the sample user settings
 DEFAULTS = {"claude-haiku-5-5": 1_000_000, "claude-haiku-4-5-20251001": 200_000, "claude-test-9": 200_000}  # left out: their model's own window
@@ -76,7 +80,7 @@ def run_raw(event, sid, env=None, root=None, **fields):
     root = root or project
     data = {"hook_event_name": event, "session_id": sid, "cwd": str(root), **fields}
     drop = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_CODE_DISABLE_1M_CONTEXT",
-            "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS")  # a developer's shell may hold these
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "COORDINATOR_AT")  # a developer's shell may hold these
     base = {k: v for k, v in os.environ.items() if not k.startswith("HANDOFF_") and k not in drop}
     out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(data), capture_output=True, text=True, timeout=30,
                          env={**base, "HOME": str(home), "CLAUDE_PROJECT_DIR": str(root), **(env or {})})
@@ -443,6 +447,267 @@ left = {p.name for p in (shared / "handoff").glob("handoff-*.md")}
 # `own` belonged to `mine`, which compacted above: its state is gone, so the handoff is no longer live and goes by mtime.
 check("prune: live sessions' handoffs kept, the rest cut to the newest 3 by mtime",
       {tagged.name, third.name} <= left and theirs.name not in left and own.name not in left and len(left) == 4, sorted(left))
+
+# The coordinator budget (josh-skills #49). A synthetic session shaped like the Dec 4 2026 incident: a coordinator (2+ delegate
+# calls on the main thread) that climbed from 53521 tokens; its 200000 budget is min(the Opus handoff point 267000, COORDINATOR_AT).
+OPUS = "claude-opus-5-5"
+
+
+def call(name, sidechain=False):
+    """A main-thread (or sidechain) assistant entry that calls one tool."""
+    return {"type": "assistant", "isSidechain": sidechain,
+            "message": {"model": OPUS, "content": [{"type": "tool_use", "id": "toolu_fixture", "name": name, "input": {}}], "usage": usage(50_000)}}
+
+
+def calls_transcript(sid, tokens, names=("Agent", "mcp__host__delegate_task"), sidechain=False, model=OPUS):
+    return write(home / f"{sid}.jsonl", [*(call(n, sidechain) for n in names), reply(model, tokens)])
+
+
+def hso(out):
+    return (out or {}).get("hookSpecificOutput") or {}
+
+
+def denied(out):
+    return hso(out).get("permissionDecision") == "deny"
+
+
+def budget_file(sid):
+    f = states / f"{sid}.budget"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+sid = "check-replay"
+notices = []
+for tokens in (53_521, 100_000, 119_999, 120_000, 150_000, 169_999, 170_000, 185_000, 199_999, 200_000):
+    out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, tokens))
+    if context(out) or err:
+        notices.append((tokens, (context(out) or err).split(":")[0]))
+check("replay: 60% notice at 120000, 85% at 170000, the block at 200000, nothing else",
+      notices == [(120_000, "CONTEXT BUDGET 60%"), (170_000, "CONTEXT BUDGET 85%"), (200_000, "HANDOFF REQUIRED")], notices)
+s = state(sid) or {}
+marker = states / f"{sid}.wrap-up"
+check("replay: pending at the 200000 budget and the wrap-up marker written", s.get("status") == "pending" and s.get("at") == 200_000 and marker.exists(), (s, marker.exists()))
+out, _ = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 120_000))
+check("replay: the 60% notice is sent once", out is None or "CONTEXT BUDGET" not in context(out), context(out))
+save_handoff(sid, 200_000)
+check("replay: the handoff saved ends the pending state", (state(sid) or {}).get("status") == "done", state(sid))
+for tool in ("mcp__host__delegate_task", "Agent", "Task"):
+    out, err = run("PreToolUse", sid, tool_name=tool, tool_input={})
+    check(f"wrap-up: {tool} denied after the coordinator handoff, naming the marker", denied(out) and str(marker) in hso(out).get("permissionDecisionReason", "") and not err, err or out)
+for tool, inp in (("Read", {"file_path": str(project / ".gitignore")}), ("Edit", {"file_path": str(project / "app.py")}),
+                  ("Bash", {"command": "git merge --ff-only feature"}), ("mcp__host__task_status", {})):
+    out, err = run("PreToolUse", sid, tool_name=tool, tool_input=inp)
+    check(f"wrap-up: {tool} still allowed", not denied(out) and not err, err or out)
+run_raw("PreCompact", sid, trigger="auto", transcript_path=calls_transcript(sid, opus_ac))
+run("SessionStart", sid, source="compact", transcript_path=calls_transcript(sid, opus_ac))
+out, err = run("PreToolUse", sid, tool_name="mcp__host__delegate_task", tool_input={})
+check("wrap-up: still denied after the compaction re-armed the guard", state(sid) is None and denied(out) and not err, err or out)
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=write(home / f"{sid}.jsonl", [call("Agent"), call("Agent"), reply(OPUS, 150_000)]))
+check("wrap-up: after the compaction the tier notices aren't sent again", out is None and not err, err or context(out))
+out, err = run("PreToolUse", sid, env={"HANDOFF_AT": "0"}, tool_name="Agent", tool_input={})
+check("wrap-up: HANDOFF_AT=0 lets the delegate through", out is None and not err, err or out)
+marker.unlink()
+out, err = run("PreToolUse", sid, tool_name="mcp__host__delegate_task", tool_input={})
+check("wrap-up: deleting the marker clears it", out is None and not err, err or out)
+
+# A session that becomes a coordinator after an ordinary handoff: the plain handoff at 267000 with one delegate call, then a
+# second delegate call. The transcript only grows (the delegate scan resumes at a byte offset), as a real one does.
+sid = "check-late-coordinator"
+late = home / f"{sid}.jsonl"
+write(late, [call("Agent"), reply(OPUS, opus_at)])
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+marker = states / f"{sid}.wrap-up"
+check("late coordinator: one delegate call at 267000 gets the plain handoff, no wrap-up",
+      required(out, opus_at, opus_ac) and "coordinator" not in context(out) and not marker.exists() and not err, err or context(out))
+saved = Path(state(sid)["path"])
+saved.parent.mkdir(exist_ok=True)
+saved.write_text("# Handoff\n- Goal: the sample task\n")
+run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
+check("late coordinator: the handoff saved ends the pending state", (state(sid) or {}).get("status") == "done", state(sid))
+with late.open("a") as f:
+    f.write(json.dumps(call("mcp__host__delegate_task")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+out, err = run("PostToolUse", sid, tool_name="mcp__host__delegate_task", transcript_path=str(late))
+s = state(sid) or {}
+check("late coordinator: the second delegate call past the budget sends the wrap-up and writes the marker, the handoff kept",
+      context(out).startswith("CONTEXT BUDGET 100%") and str(marker) in context(out) and marker.exists()
+      and s.get("status") == "done" and s.get("handoff") == str(saved) and not err, err or (context(out), s))
+out, err = run("PreToolUse", sid, tool_name="mcp__host__delegate_task", tool_input={})
+check("late coordinator: the next delegate is denied", denied(out) and not err, err or out)
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+check("late coordinator: the wrap-up notice is sent once", out is None and not err, err or context(out))
+marker.unlink(missing_ok=True)
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+out2, err2 = run("PreToolUse", sid, tool_name="Agent", tool_input={})
+check("late coordinator: deleting the marker clears it for good", out is None and out2 is None and not marker.exists() and not (err or err2), err or err2 or (out, out2))
+# A failed marker write leaves the enrollment unrecorded, so the next hook retries it.
+sid = "check-late-coordinator-retry"
+late = home / f"{sid}.jsonl"
+write(late, [call("Agent"), reply(OPUS, opus_at)])
+run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+saved = Path(state(sid)["path"])
+saved.write_text("# Handoff\n")
+run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
+with late.open("a") as f:
+    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+marker = states / f"{sid}.wrap-up"
+marker.mkdir()  # the marker write fails
+run("PostToolUse", sid, tool_name="Agent", transcript_path=str(late))
+marker.rmdir()
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
+out2, err2 = run("PreToolUse", sid, tool_name="Agent", tool_input={})
+check("late coordinator: after a failed marker write the next hook writes it, sends the wrap-up and denies the delegate",
+      context(out).startswith("CONTEXT BUDGET 100%") and marker.is_file() and denied(out2) and not (err or err2), err or err2 or (context(out), out2))
+sid = "check-late-coordinator-off"
+late = home / f"{sid}.jsonl"
+write(late, [call("Agent"), reply(OPUS, opus_at)])
+run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=str(late))
+saved = Path(state(sid)["path"])
+saved.write_text("# Handoff\n")
+run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
+with late.open("a") as f:
+    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Agent", transcript_path=str(late))
+check("late coordinator: COORDINATOR_AT=0 sends no wrap-up and writes no marker",
+      (state(sid) or {}).get("status") == "done" and out is None and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+
+# Who is a coordinator: 2 main-thread delegate calls. One call, sidechain calls, TaskStop or task_cancel don't count.
+for label, names, side in (("no delegate call", (), False), ("one delegate call", ("Agent",), False),
+                           ("two subagent (sidechain) calls", ("Agent", "Task"), True),
+                           ("TaskStop and mcp task_cancel", ("TaskStop", "mcp__host__task_cancel"), False)):
+    sid = "check-role-" + re.sub(r"\W+", "-", label)
+    out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 200_000, names, side))
+    check(f"non-coordinator ({label}) at 200000: no budget notice, no state, no marker",
+          out is None and state(sid) is None and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+sid = "check-role-jump"
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 180_000))
+check("coordinator jumping past both tiers: one 85% notice", context(out).startswith("CONTEXT BUDGET 85%") and budget_file(sid).get("tiers") == [60, 85] and not err, err or context(out))
+sid = "check-role-small"
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 49_200, model="claude-sonnet-5-5"))
+check("coordinator on a 150000 window: budget min(82000, 200000), 60% notice at 49200",
+      context(out).startswith("CONTEXT BUDGET 60%") and "82000-token budget" in context(out) and not err, err or context(out))
+sid = "check-coord-off"
+out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=calls_transcript(sid, 200_000))
+check("COORDINATOR_AT=0: a coordinator at 200000 gets no notice", out is None and state(sid) is None and not err, err or context(out))
+out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=calls_transcript(sid, opus_at))
+check("COORDINATOR_AT=0: the plain handoff at 267000, no wrap-up", required(out, opus_at, opus_ac) and "coordinator" not in context(out) and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+sid = "check-coord-150"
+out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "150000"}, tool_name="Read", transcript_path=calls_transcript(sid, 150_000))
+check("COORDINATOR_AT=150000: the block at 150000", required(out, 150_000, opus_ac) and "150000-token budget" in context(out) and (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-coord-handoff-off", env={"HANDOFF_AT": "0"}, transcript_path=calls_transcript("check-coord-handoff-off", 200_000))
+check("HANDOFF_AT=0: a coordinator at 200000 gets nothing", out is None and state("check-coord-handoff-off") is None and not err, err or context(out))
+
+# The Bash output cap: a 5 KB result becomes 4 KB (first 3/4, last 1/4, marker), the other result keys come back as they were,
+# and the ledger counts the 4 KB kept.
+five = "".join(f"line {n:04d} " + "x" * 40 + "\n" for n in range(100))[:5120]
+resp = {"stdout": five, "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False}
+sid = "check-cap"
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript(sid, OPUS, 50_000))
+new = hso(out).get("updatedToolOutput") or {}
+size = len(new.get("stdout", "").encode())
+check("cap: a 5 KB Bash result becomes 4 KB with the truncated marker, head and tail kept",
+      4000 < size <= 4096 and "[truncated by the handoff guard" in new.get("stdout", "") and new["stdout"].startswith("line 0000") and new["stdout"].endswith(five[-50:]) and not err, err or (size, out))
+check("cap: interrupted, isImage and noOutputExpected sent back unchanged", {k: new.get(k) for k in ("interrupted", "isImage", "noOutputExpected", "stderr")} == {"interrupted": False, "isImage": False, "noOutputExpected": False, "stderr": ""}, new)
+side = budget_file(sid)
+check("cap: the ledger counts the 4 KB kept and the 1 KB cut", side.get("kept") == size and 1024 <= side.get("cut", 0) < 1300, side)
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response={**resp, "stdout": "ok\n"}, transcript_path=transcript(sid, OPUS, 50_000))
+check("cap: a small result is left alone (no rewrite) and still counted", out is None and budget_file(sid).get("kept") == size + 3 and not err, err or out)
+both = {**resp, "stdout": "o" * 6000, "stderr": "e" * 3000}
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "make"}, tool_response=both, transcript_path=transcript(sid, OPUS, 50_000))
+new = hso(out).get("updatedToolOutput") or {}
+check("cap: stdout and stderr share the 4 KB, stderr keeps up to a quarter", len(new.get("stdout", "")) + len(new.get("stderr", "")) <= 4096 and 900 < len(new.get("stderr", "")) <= 1024, (len(new.get("stdout", "")), len(new.get("stderr", ""))))
+for label, env, r in (("HANDOFF_OUTPUT_AT=0", {"HANDOFF_OUTPUT_AT": "0"}, resp), ("an image result", None, {**resp, "isImage": True})):
+    out, err = run("PostToolUse", "check-cap-off", env=env, tool_name="Bash", tool_input={"command": "seq"}, tool_response=r, transcript_path=transcript("check-cap-off", OPUS, 50_000))
+    check(f"cap: {label} is not rewritten", out is None and not err, err or out)
+out, err = run("PostToolUse", "check-cap-agent", agent_id="a1", tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-agent", OPUS, 50_000))
+check("cap: a subagent's Bash result is not rewritten", out is None and not err, err or out)
+sid = "check-cap-tier"
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=calls_transcript(sid, 120_000))
+check("cap and notice in one answer: the rewrite and the 60% notice with the ledger",
+      bool(hso(out).get("updatedToolOutput")) and context(out).startswith("CONTEXT BUDGET 60%") and "tool output this session 4.0 KB" in context(out) and not err, err or out)
+
+# Parallel tool calls run their hooks at once: every capped result reaches the ledger, and each tier notice is sent once.
+sid = "check-cap-parallel"
+path = calls_transcript(sid, 120_000)
+waves = []
+for tokens in (120_000, 170_000):
+    path = calls_transcript(sid, tokens)  # same length: the delegate scan has nothing new to read
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        waves.append(list(pool.map(lambda _: run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=path), range(24))))
+results = [r for wave in waves for r in wave]
+delivered = sum(len(hso(out).get("updatedToolOutput", {}).get("stdout", "").encode()) for out, _ in results)
+told = [context(out).split(":")[0] for out, _ in results if context(out)]
+check("parallel: 48 capped results at once, the ledger counts every byte delivered",
+      budget_file(sid).get("kept") == delivered == 48 * size and not any(err for _, err in results), (budget_file(sid).get("kept"), delivered, 48 * size))
+check("parallel: the 60% and 85% notices are each sent once", sorted(told) == ["CONTEXT BUDGET 60%", "CONTEXT BUDGET 85%"], told)
+
+# The Read cap: a Read of a text file over 200 lines gets limit 200, every other input key resent.
+big = project / "big.txt"
+big.write_text("".join(f"{n}\n" for n in range(300)))
+small = project / "small.txt"
+small.write_text("one\ntwo\n")
+out, err = run("PreToolUse", "check-read", tool_name="Read", tool_input={"file_path": str(big), "offset": 1})
+check("read cap: a 300-line Read gets limit 200, file_path and offset kept",
+      hso(out).get("updatedInput") == {"file_path": str(big), "offset": 1, "limit": 200} and "permissionDecision" not in hso(out) and not err, err or out)
+for label, inp, env in (("a 2-line file", {"file_path": str(small)}, None), ("limit 50", {"file_path": str(big), "limit": 50}, None),
+                        ("offset 150 (150 lines left)", {"file_path": str(big), "offset": 151}, None),
+                        ("a PDF", {"file_path": str(project / "doc.pdf")}, None), ("HANDOFF_OUTPUT_AT=0", {"file_path": str(big)}, {"HANDOFF_OUTPUT_AT": "0"})):
+    out, err = run("PreToolUse", "check-read", env=env, tool_name="Read", tool_input=inp)
+    check(f"read cap: {label} is left alone", out is None and not err, err or out)
+
+# The report gate: a report under runs/ with a ## Summary block is read through its summary.
+runs = project / "runs" / "task"
+runs.mkdir(parents=True)
+report = runs / "report.md"
+body = ["# Review report: task", "", "**Verdict:** PASS", "", "## Summary", "", "- **Verdict:** PASS", "- **Next:** merge", "",
+        "## 1. Fit with the repo", *[f"detail {n}" for n in range(120)]]
+report.write_text("\n".join(body) + "\n")
+(runs / "plain.md").write_text("# Notes\n" + "x\n" * 100)
+for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (resolved from cwd)", "cat runs/task/report.md"),
+                   ("an 80-line sed range", "sed -n '1,80p' runs/task/report.md"), ("a sed with no numeric bound", "sed -n '/Summary/,$p' runs/task/report.md"),
+                   ("a sed without -n", "sed 's/a/b/' runs/task/report.md"), ("a cat after `cd DIR &&`", "cd runs && cat task/report.md"),
+                   ("a cat after a quoted `cd`", "cd 'runs/task' && cat report.md"), ("a cat with only stderr redirected", "cat runs/task/report.md 2>/dev/null"),
+                   ("a cat with stderr sent to stdout", "cat runs/task/report.md 2>&1"), ("an 80-line sed sent to stderr", "sed -n '1,80p' runs/task/report.md >&2"),
+                   ("a cat piped into head -n 100", "cat runs/task/report.md | head -n 100"), ("a cat piped into tail -n +5", "cat runs/task/report.md | tail -n +5"),
+                   ("a cat piped into rg without -c", "cat runs/task/report.md | rg detail"), ("a cat piped into sort", "cat runs/task/report.md | sort")):
+    out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
+    check(f"report gate: {label} is denied and names --summary", denied(out) and "--summary" in hso(out).get("permissionDecisionReason", "") and not err, err or out)
+reason = hso(run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {report}"})[0]).get("permissionDecisionReason", "")
+cmd = re.search(r"(python3 \S+ --summary \S+)", reason) if CHECK_REPORT else None
+for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), ("two short sed ranges", "sed -n '1,30p;40,60p' runs/task/report.md"),
+                 ("the summary command the deny names", cmd.group(1) if cmd else f"python3 x.py --summary {report}"), ("a report without ## Summary", "cat runs/task/plain.md"),
+                 ("a cat written to a file", "cat runs/task/report.md > /dev/null"), ("a file outside runs/", f"cat {project / '.gitignore'}"),
+                 ("a cat appended to a file", "cat runs/task/report.md >> /tmp/x"), ("a cat with stdout (1>) to a file", "cat runs/task/report.md 1>/tmp/x"),
+                 ("a cat with both streams to a file", "cat runs/task/report.md &>/tmp/x"), ("a 40-line sed after `cd DIR &&`", "cd runs && sed -n '1,40p' task/report.md"),
+                 ("a cat piped into wc -l", "cat runs/task/report.md | wc -l"), ("a cat piped into head -n 20", "cat runs/task/report.md | head -n 20"),
+                 ("a cat piped into head -5", "cat runs/task/report.md | head -5"), ("a cat piped into tail -n 60", "cat runs/task/report.md 2>/dev/null | tail -n 60"),
+                 ("a cat piped into sort with stdout to a file", "cd runs && cat task/report.md | sort > /tmp/sorted.txt"),
+                 ("a cat piped into grep -c","cat runs/task/report.md | grep -c detail"), ("a cat piped into rg -c", "cat runs/task/report.md | rg -c detail"),
+                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30"),
+                 ("a cat piped into a consumer on the next line (not classified)", "cat runs/task/report.md |\n  wc -l")):
+    out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
+    check(f"report gate: {label} is allowed", out is None and not err, err or out)
+out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report)})
+check("report gate: the deny names check-report.py --summary" + (" (the installed one)" if CHECK_REPORT else " (a lone hook copy: a placeholder path)"),
+      "check-report.py" in reason and "--summary" in reason and (bool(cmd) or not CHECK_REPORT), reason)
+check("report gate: a whole-file Read is narrowed to the ## Summary block (lines 5-8)", hso(out).get("updatedInput") == {"file_path": str(report), "offset": 5, "limit": 4} and not err, err or out)
+out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report), "offset": 10, "limit": 40})
+check("report gate: a Read with its own range is left alone", out is None and not err, err or out)
+brief = runs / "brief.md"
+brief.write_text("# Role: reviewer\n\n" + "rule\n" * 70 + "````markdown\n# Review report\n\n**Verdict:** PASS\n\n## Summary\n\n- **Verdict:** <v>\n\n## 1. Fit\n````\n")
+out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {brief}"})
+check("report gate: a brief whose ## Summary is inside the template fence is not a report (cat allowed)", out is None and not err, err or out)
+out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(brief)})
+check("report gate: and a whole-file Read of that brief is not narrowed", out is None and not err, err or out)
+long = runs / "long.md"
+long.write_text("# Review report: task\n\n## Summary\n\n" + "- line\n" * 13 + "\n## 1. Fit\n" + "detail\n" * 250)
+out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(long)})
+out2, err2 = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {long}"})
+check("report gate: a 13-line ## Summary is not a valid block: the Read is capped, not narrowed, and cat is allowed",
+      hso(out).get("updatedInput") == {"file_path": str(long), "limit": 200} and out2 is None and not (err or err2), err or err2 or (out, out2))
+out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": f"cat {report}"})
+check("HANDOFF_AT=0: the report gate is off", out is None and not err, err or out)
+out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", OPUS, 50_000))
+check("HANDOFF_AT=0: the Bash cap is off and no ledger is kept", out is None and not budget_file("check-cap-handoff-off") and not err, err or out)
 
 if not failed:
     shutil.rmtree(home)  # kept on a failure, to look at

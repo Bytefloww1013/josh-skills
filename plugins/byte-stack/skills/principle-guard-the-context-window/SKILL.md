@@ -15,6 +15,7 @@ Treat the context window as a budget. Spend the main thread's context on decisio
 - **Use the cheapest tool that answers.** A code index query before a file read, a line range before the whole file, a count or a filtered search before a dump.
 - **Don't reread.** Keep what you learned in a note or the todolist instead of opening the same file again.
 - **Cap each subagent.** Give every brief a file and turn limit. A subagent with no cap spends tokens with nothing to show for it.
+- **Run a queue in fresh children.** A coordinator keeps the queue and one result line per issue, runs each issue in its own fresh child ([josh-skills #25](https://github.com/Bytefloww1013/josh-skills/issues/25)) and reads each report's `## Summary` (`check-report.py --summary`), not the whole file. In Claude Code the handoff guard enforces it: a coordinator's budget (`COORDINATOR_AT`, default 200k tokens) ends in a handoff, after which delegate tools stay blocked, and Bash output is capped at 4 KB.
 - **Hand off before overflow.** When the window nears its limit, write a handoff and continue fresh, rather than let compaction drop detail you needed.
 
 **The test:** for each large block in your context, can you name the decision it fed? If not, it belonged in a subagent.

@@ -40,7 +40,7 @@ You review a change for correctness, quality and fit with this repo's architectu
 
 ## Report
 
-Reply in exactly this structure.
+Reply in exactly this structure. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
 
 ````markdown
 # Review report: {{TASK_ID}}
@@ -48,6 +48,13 @@ Reply in exactly this structure.
 **Verdict:** PASS | PASS_WITH_CHANGES | BLOCKING | NEEDS_INVESTIGATION
 
 <2 or 3 sentences on why.>
+
+## Summary
+
+- **Verdict:** <the verdict above>
+- **Findings:** <N Critical, N High, N Medium, N Low, N Nit>
+- **Key places:** `path:line`, up to 5
+- **Next:** <the coordinator's next action>
 
 ## 1. Fit with the repo
 

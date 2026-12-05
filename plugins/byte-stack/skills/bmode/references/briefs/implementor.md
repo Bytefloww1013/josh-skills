@@ -27,7 +27,7 @@ You make the smallest change that meets the spec, prove it with the repo's check
 
 ## Report
 
-Reply in exactly this structure. Status is `DONE` or `BLOCKED`.
+Reply in exactly this structure. Status is `DONE` or `BLOCKED`. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
 
 ````markdown
 # Implementation report: {{TASK_ID}}
@@ -36,6 +36,14 @@ Reply in exactly this structure. Status is `DONE` or `BLOCKED`.
 
 - **Branch:** `{{BRANCH}}` at `<head SHA>`, base `{{BASE_SHA}}`, started at `{{EXPECTED_HEAD}}`
 - **Commits:** `<SHA> <subject>`, one per line
+
+## Summary
+
+- **Status:** <the status above>
+- **Changed:** <N files in N commits>
+- **Checks:** <pass or fail, with the decisive command>
+- **Key places:** `path:line`, up to 5
+- **Next:** <the coordinator's next action>
 
 ## 1. Files changed
 

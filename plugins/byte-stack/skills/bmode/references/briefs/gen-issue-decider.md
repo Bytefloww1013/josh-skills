@@ -28,12 +28,19 @@ You answer one question the `gen-issue` skill must settle before it files an iss
 
 ## Report
 
-Reply in exactly this structure. Status is `COMPLETE` when one backed answer is recommended, else `GAPS`.
+Reply in exactly this structure. Status is `COMPLETE` when one backed answer is recommended, else `GAPS`. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
 
 ````markdown
 # Decider report: {{TASK_ID}}
 
 **Status:** COMPLETE | GAPS
+
+## Summary
+
+- **Status:** <the status above>
+- **Recommended:** <answer 1, in a few words>
+- **Proof:** `path:line`
+- **Next:** <the question to put to the user>
 
 ## 1. Answers
 

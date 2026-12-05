@@ -1,5 +1,7 @@
 """Run from any directory with python3 tests/test_byte_stack_assets.py."""
 import concurrent.futures
+import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
@@ -218,6 +220,75 @@ class AssetTests(unittest.TestCase):
                 self.assertIn(rule, output)
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
+
+    def test_report_summary_block_is_required_capped_and_printed(self):
+        check = self.bundle / "references/briefs/check-report.py"
+        for role in ("reviewer", "scout", "implementor", "gen-issue-decider"):
+            with self.subTest(role=role):
+                text = (self.bundle / f"references/briefs/{role}.md").read_text(encoding="utf-8")
+                self.assertIn("\n## Summary\n", text.split("````markdown", 1)[1])
+        head = "# Review report: fixture\n\n**Verdict:** PASS\n\nReady.\n\n"
+        rest = "".join(f"## {h}\n\nNo findings.\n\n" for h in ("1. Fit with the repo", "2. Findings, most urgent first", "3. Checks run", "4. Hand-offs", "5. Gaps"))
+        report = self.temp / "report.md"
+
+        def check_report(*args, summary_lines=None, code=0):
+            if summary_lines is not None or not args or args[0] != "--summary":
+                block = "## Summary\n\n" + "".join(f"- line {n}\n" for n in range(summary_lines)) + "\n" if summary_lines else ""
+                report.write_text(head + block + rest)
+            result = subprocess.run([sys.executable, "-I", check, *args, report], cwd=self.nested, capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return result.stdout
+
+        self.assertIn("PASS", check_report("reviewer", summary_lines=12))
+        self.assertIn("missing heading: ## Summary", check_report("reviewer", summary_lines=0, code=1))
+        self.assertIn("## Summary has 13 lines; the cap is 12", check_report("reviewer", summary_lines=13, code=1))
+        check_report("reviewer", summary_lines=4)
+        self.assertEqual(check_report("--summary").splitlines(), ["## Summary", "", "- line 0", "- line 1", "- line 2", "- line 3"])
+        self.assertIn("no ## Summary block", check_report("--summary", summary_lines=0, code=1))
+        # Reports with no valid block fail validation and --summary alike.
+        for label, block, problem in (
+                ("near heading", "## Summary of findings\n\n- line\n\n", "missing heading: ## Summary"),
+                ("fenced example", "````markdown\n## Summary\n\n- line\n````\n\n", "missing heading: ## Summary"),
+                ("13 lines with blanks", "## Summary\n" + "- bullet\n\n" * 6 + "- last\n\n", "## Summary has 13 lines; the cap is 12"),
+                ("13 bullets", "## Summary\n" + "- bullet\n" * 13 + "\n", "## Summary has 13 lines; the cap is 12")):
+            with self.subTest(label=label):
+                report.write_text(head + block + rest)
+                reason = "no ## Summary block" if problem.startswith("missing") else problem
+                for args, says in ((["reviewer"], problem), (["--summary"], reason)):
+                    result = subprocess.run([sys.executable, "-I", check, *args, report], cwd=self.nested, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(says, result.stdout)
+
+    def test_summary_block_is_the_same_in_checker_and_hook(self):
+        # The hook runs as a lone file in projects that commit it, so it holds a copy of check-report.py's summary_block.
+        def load(name, path):
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        saved = list(sys.path)
+        self.addCleanup(setattr, sys, "path", saved)
+        checker = load("check_report_under_test", self.bundle / "references/briefs/check-report.py")
+        hook = load("handoff_guard_under_test", ROOT / "plugins/byte-stack/hooks/handoff-guard.py")
+        self.assertEqual(inspect.getsource(checker.summary_block), inspect.getsource(hook.summary_block))
+        self.assertEqual((checker.SUMMARY_MAX, checker.NO_SUMMARY), (hook.SUMMARY_MAX, hook.NO_SUMMARY))
+        tail = "\n## 1. Fit\n\nNo findings.\n"
+        fixtures = {
+            "exact": ("# R\n\n## Summary\n\n- a\n- b\n" + tail, (3, 6)),
+            "12 lines with blanks": ("## Summary\n\n" + "- a\n\n" * 5 + "- b\n- c\n" + tail, (1, 14)),
+            "near heading": ("## Summary of findings\n\n- a\n" + tail, "no ## Summary block"),
+            "fenced example": ("````markdown\n## Summary\n\n- a\n````\n" + tail, "no ## Summary block"),
+            "fenced example, then the block": ("```\n## Summary\n```\n\n## Summary\n- a\n" + tail, (5, 6)),
+            "13 lines with blanks": ("## Summary\n" + "- bullet\n\n" * 6 + "- last\n" + tail, "## Summary has 13 lines; the cap is 12"),
+            "13 bullets": ("## Summary\n" + "- bullet\n" * 13 + tail, "## Summary has 13 lines; the cap is 12"),
+            "empty": ("## Summary\n\n" + tail, "## Summary is empty"),
+        }
+        for label, (text, expected) in fixtures.items():
+            with self.subTest(label=label):
+                lines = text.splitlines()
+                self.assertEqual(checker.summary_block(lines), expected)
+                self.assertEqual(hook.summary_block(lines), expected)
 
 
 class DriftAndPinTests(unittest.TestCase):
