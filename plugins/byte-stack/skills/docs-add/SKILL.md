@@ -16,4 +16,4 @@ Search existing docs, instructions and indexes for the topic. Extend an existing
 - For a reference, tie each fact to its owning file, symbol or specification.
 - For a skill, explain installation, invocation, arguments, input and output. Use the supplied `--repo` or `--install` for an external skill when present. Verify the examples against the installed interface.
 
-Write the document with technical-writing, where the target repo keeps that type. Update the index using its existing generator or convention, then run the repo's documentation checks.
+Write the document with technical-writing, then run unslop on it. Put it where the target repo keeps that type. Update the index using its existing generator or convention, then run the repo's documentation checks.

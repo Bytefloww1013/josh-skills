@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: "Cut AI tells from any writing: AI vocabulary, filler, hedging, mannered prose and formatting tells. Use when writing or editing prose a person will read, such as a report, an answer or a comment, or when asked to unslop text. Docs, PR bodies and commit messages go through technical-writing, which applies this skill."
+description: "Cut AI tells from any writing: AI vocabulary, filler, hedging, mannered prose and formatting tells. Use on all prose a user of the product may see (UI text, CLI output, error messages, emails, help text), on reports, answers and comments, as the last pass after technical-writing on any Markdown file, issue or PR body or commit message, or when asked to unslop text."
 disable-model-invocation: false
 ---
 
