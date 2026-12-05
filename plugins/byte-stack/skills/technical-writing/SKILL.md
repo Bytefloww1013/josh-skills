@@ -1,6 +1,6 @@
 ---
 name: technical-writing
-description: "Layered technical-writing standard: Diátaxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use for /technical-writing or when writing or reviewing docs, RFCs, READMEs, ADRs, PR descriptions, or commit messages. Not for product UI strings."
+description: "Layered technical-writing standard: Diátaxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use when writing or reviewing docs, plans, RFCs, READMEs, ADRs, skill docs, issue and PR bodies, or commit messages, or when asked for technical writing. Not for product UI strings."
 disable-model-invocation: false
 ---
 
