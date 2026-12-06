@@ -1,22 +1,42 @@
 # Reusable OpenCode pull request review.
 #
-# A caller runs it on `pull_request`. The route step reads the labels on the issues the PR closes (and on the PR itself)
-# and the diff size, then picks where the review starts:
+# A caller runs it on `pull_request`. The route step reads the labels on the issues the PR closes (and on the PR itself),
+# the PR title's Conventional Commit type and the diff size. First it picks the Anthropic model, if any (the first row
+# that matches wins):
+#
+#   one-way-door label                                           -> Anthropic Critical (Opus)
+#   documentation label, or a docs or chore title                -> none
+#   two-way-door / feature / enhancement / bug / refactor label,
+#   or a feat / fix / refactor / perf title                      -> Anthropic Default (Sonnet)
+#   any other PR with a large diff                               -> Anthropic Default (Sonnet)
+#   any other PR                                                 -> none
+#
+# Then it picks where the OpenCode tiers start. They review a PR that gets no Anthropic model, and they are the fallback
+# when the Anthropic run fails (no credit, rate limit, provider error, timeout) or the caller passes no ANTHROPIC_API_KEY:
 #
 #   one-way-door (wins over every other label)   -> Complex
 #   two-way-door                                 -> Default -> Fallback -> Complex
 #   refactor / feature / enhancement, large diff -> Complex
 #   anything else (normal diff, no label)        -> Default -> Fallback -> Complex
 #
-# A tier runs only when the tier before it failed to post a review (provider error, rate limit, timeout). A review
-# that finds problems is a finished run and does not escalate. The job fails only when the last tier it reached failed.
+# A tier runs only when the tier before it failed to post a review. A review that finds problems is a finished run and
+# does not escalate. The job fails only when the last tier it reached failed.
 #
-# Callers pin this file to a commit SHA and pass OPENCODE_API_KEY; see the README's "OpenCode PR review" section.
+# Callers pin this file to a commit SHA and pass OPENCODE_API_KEY and ANTHROPIC_API_KEY; see the README's "OpenCode PR
+# review" section.
 name: OpenCode review
 
 on:
   workflow_call:
     inputs:
+      anthropic-model:
+        description: Anthropic Default model, provider/model, for feature, bug, refactor, two-way-door and large PRs
+        type: string
+        default: anthropic/claude-sonnet-5-5
+      anthropic-critical-model:
+        description: Anthropic Critical model, provider/model, for one-way-door PRs
+        type: string
+        default: anthropic/claude-opus-5-5
       default-model:
         description: Default tier model, provider/model
         type: string
@@ -30,11 +50,11 @@ on:
         type: string
         default: opencode-go/kimi-k3.1-pro
       large-diff-lines:
-        description: Changed lines (additions + deletions) above which a refactor or feature PR goes to Complex
+        description: Changed lines (additions + deletions) above which a PR counts as large
         type: number
         default: 500
       large-diff-files:
-        description: Changed files above which a refactor or feature PR goes to Complex
+        description: Changed files above which a PR counts as large
         type: number
         default: 20
       timeout-minutes:
@@ -44,7 +64,10 @@ on:
     secrets:
       OPENCODE_API_KEY:
         required: true
-        description: OpenCode API key for the tier models
+        description: OpenCode API key for the OpenCode tier models
+      ANTHROPIC_API_KEY:
+        required: false
+        description: Anthropic API key for the Anthropic models; without it every PR goes to the OpenCode tiers
 
 permissions: {}
 
@@ -69,13 +92,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LARGE_DIFF_LINES: ${{ inputs.large-diff-lines }}
           LARGE_DIFF_FILES: ${{ inputs.large-diff-files }}
+          HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          ANTHROPIC_DEFAULT_MODEL: ${{ inputs.anthropic-model }}
+          ANTHROPIC_CRITICAL_MODEL: ${{ inputs.anthropic-critical-model }}
         run: |
-          """Pick where the review starts from the PR's linked-issue labels and diff size."""
+          """Pick the Anthropic model and the OpenCode start tier from the PR's labels, title type and diff size."""
           import json
           import os
+          import re
           import subprocess
 
           SIZE_LABELS = frozenset({"refactor", "feature", "enhancement"})
+          LIGHT_LABELS = frozenset({"documentation"})
+          LIGHT_TYPES = frozenset({"docs", "chore"})
+          COMPLEX_LABELS = frozenset({"two-way-door", "feature", "enhancement", "bug", "refactor"})
+          COMPLEX_TYPES = frozenset({"feat", "fix", "refactor", "perf"})
           TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
           QUERY = """
           query($owner: String!, $name: String!, $number: Int!) {
@@ -97,7 +128,7 @@ jobs:
               if pr["draft"]:
                   return "draft PR"
               if head_repo is None or head_repo["full_name"] != event["repository"]["full_name"]:
-                  return "PR from a fork: Actions withholds the OpenCode secret"
+                  return "PR from a fork: Actions withholds the review secrets"
               if pr["user"]["type"] == "Bot":
                   return "PR opened by a bot"
               if pr["author_association"] not in TRUSTED:
@@ -105,15 +136,35 @@ jobs:
               return None
 
 
-          def choose(labels, changed_lines, changed_files, large_lines, large_files):
-              """Return (start, reason); start is "default" or "complex"."""
+          def title_type(title):
+              """Return the Conventional Commit type of a PR title, such as "feat", or "" when it has none."""
+              match = re.match(r"([a-z]+)(\([^)]*\))?!?:", title.strip())
+              return match.group(1) if match else ""
+
+
+          def choose_anthropic(labels, kind, large, size):
+              """Return (tier, reason); tier is "critical", "default" or "" for OpenCode only."""
+              if "one-way-door" in labels:
+                  return "critical", "one-way-door label"
+              light = sorted(labels & LIGHT_LABELS) + ([f"{kind} title"] if kind in LIGHT_TYPES else [])
+              if light:
+                  return "", f"{', '.join(light)} keeps the review on OpenCode"
+              heavy = sorted(labels & COMPLEX_LABELS) + ([f"{kind} title"] if kind in COMPLEX_TYPES else [])
+              if heavy:
+                  return "default", ", ".join(heavy)
+              if large:
+                  return "default", f"large diff ({size})"
+              return "", f"no complex signal and a small diff ({size})"
+
+
+          def choose(labels, large, size):
+              """Return (start, reason); start is the OpenCode tier, "default" or "complex"."""
               if "one-way-door" in labels:
                   return "complex", "one-way-door label"
               if "two-way-door" in labels:
                   return "default", "two-way-door label"
               sized = ", ".join(sorted(labels & SIZE_LABELS))
-              size = f"{changed_lines} lines, {changed_files} files"
-              if sized and (changed_lines > large_lines or changed_files > large_files):
+              if sized and large:
                   return "complex", f"{sized} label with a large diff ({size})"
               if sized:
                   return "default", f"{sized} label with a normal diff ({size})"
@@ -139,6 +190,7 @@ jobs:
               with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
                   event = json.load(f)
               pr = event["pull_request"]
+              anthropic = ""
               reason = skip_reason(event)
               if reason:
                   start = "skip"
@@ -147,21 +199,26 @@ jobs:
                   issues = linked_issues(event["repository"]["full_name"], pr["number"])
                   pr_labels = [label["name"] for label in pr["labels"]]
                   labels = set(pr_labels).union(*issues.values())
-                  start, reason = choose(
-                      labels,
-                      pr["additions"] + pr["deletions"],
-                      pr["changed_files"],
-                      int(os.environ["LARGE_DIFF_LINES"]),
-                      int(os.environ["LARGE_DIFF_FILES"]),
-                  )
+                  kind = title_type(pr["title"])
+                  changed_lines = pr["additions"] + pr["deletions"]
+                  large = (changed_lines > int(os.environ["LARGE_DIFF_LINES"])
+                           or pr["changed_files"] > int(os.environ["LARGE_DIFF_FILES"]))
+                  size = f"{changed_lines} lines, {pr['changed_files']} files"
+                  anthropic, anthropic_reason = choose_anthropic(labels, kind, large, size)
+                  if anthropic and os.environ.get("HAS_ANTHROPIC_KEY") != "true":
+                      anthropic, anthropic_reason = "", f"{anthropic_reason}, but the caller passed no ANTHROPIC_API_KEY"
+                  start, reason = choose(labels, large, size)
                   lines = [
                       f"Linked issues: {', '.join(f'#{n} {sorted(l)}' for n, l in issues.items()) or 'none'}",
                       f"PR labels: {sorted(pr_labels)}",
-                      f"Start tier: {start} ({reason})",
+                      f"PR title type: {kind or 'none'}",
+                      f"Anthropic tier: {anthropic or 'none'} ({anthropic_reason})",
+                      f"OpenCode start tier: {start} ({reason})",
                   ]
               print("\n".join(lines))
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-                  f.write(f"start={start}\n")
+                  model = os.environ[f"ANTHROPIC_{anthropic.upper()}_MODEL"] if anthropic else ""
+                  f.write(f"start={start}\nanthropic={anthropic}\nanthropic-model={model}\n")
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
                   f.write("### OpenCode review route\n\n" + "".join(f"- {line}\n" for line in lines))
 
@@ -176,9 +233,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Review with the Anthropic model
+        id: anthropic
+        if: steps.route.outputs.anthropic-model != ''
+        continue-on-error: true
+        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_REVIEW_URL: ${{ github.event.pull_request.html_url }}
+          PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          model: ${{ steps.route.outputs.anthropic-model }}
+          review-only: true
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+
       - name: Review with the Default model
         id: default
-        if: steps.route.outputs.start == 'default'
+        if: steps.route.outputs.start == 'default' && steps.anthropic.outcome != 'success'
         continue-on-error: true
         uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
         env:
@@ -208,7 +280,9 @@ jobs:
 
       - name: Review with the Complex model
         id: complex
-        if: steps.route.outputs.start == 'complex' || steps.fallback.outcome == 'failure'
+        if: >-
+          (steps.route.outputs.start == 'complex' && steps.anthropic.outcome != 'success')
+          || steps.fallback.outcome == 'failure'
         continue-on-error: true
         uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e  # v1.1.0
         env:
@@ -224,9 +298,11 @@ jobs:
       - name: Report the result
         if: always() && steps.route.outcome == 'success' && steps.route.outputs.start != 'skip'
         env:
+          ANTHROPIC: ${{ steps.anthropic.outcome }}
           DEFAULT: ${{ steps.default.outcome }}
           FALLBACK: ${{ steps.fallback.outcome }}
           COMPLEX: ${{ steps.complex.outcome }}
+          ANTHROPIC_MODEL: ${{ steps.route.outputs.anthropic-model || 'none' }}
           DEFAULT_MODEL: ${{ inputs.default-model }}
           FALLBACK_MODEL: ${{ inputs.fallback-model }}
           COMPLEX_MODEL: ${{ inputs.complex-model }}
@@ -236,6 +312,7 @@ jobs:
             echo
             echo "| Tier | Model | Outcome |"
             echo "|---|---|---|"
+            echo "| Anthropic | \`$ANTHROPIC_MODEL\` | ${ANTHROPIC:-not run} |"
             echo "| Default | \`$DEFAULT_MODEL\` | ${DEFAULT:-not run} |"
             echo "| Fallback | \`$FALLBACK_MODEL\` | ${FALLBACK:-not run} |"
             echo "| Complex | \`$COMPLEX_MODEL\` | ${COMPLEX:-not run} |"

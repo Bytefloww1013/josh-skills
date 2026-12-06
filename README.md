@@ -50,18 +50,30 @@ Test them with `python3 tests/test_byte_docs_skills.py`.
 
 ### OpenCode PR review
 
-`.github/workflows/opencode-review.yml` is a reusable workflow that reviews a pull request with OpenCode through [`dceoy/opencode-action`](https://github.com/dceoy/opencode-action) in review-only mode. It picks the model from the labels on the issues the PR closes (`Closes #N`) and on the PR itself:
+`.github/workflows/opencode-review.yml` is a reusable workflow that reviews a pull request through [`dceoy/opencode-action`](https://github.com/dceoy/opencode-action) in review-only mode. It reads the labels on the issues the PR closes (`Closes #N`) and on the PR itself, the PR title's Conventional Commit type and the diff size.
 
-| Label | Review starts at |
+First it picks the Anthropic model, if any. The first row that matches wins:
+
+| Signal | Anthropic model |
+| --- | --- |
+| `one-way-door` label | Critical: Opus 5.5 |
+| `documentation` label, or a `docs` or `chore` title | none |
+| `two-way-door`, `feature`, `enhancement`, `bug` or `refactor` label, or a `feat`, `fix`, `refactor` or `perf` title | Default: Sonnet 5.5 |
+| any other PR with a large diff | Default: Sonnet 5.5 |
+| any other PR | none |
+
+Then it picks where the OpenCode tiers start. They review a PR that gets no Anthropic model. They also take over when the Anthropic run fails (no credit left, rate limit, provider error, timeout, no review posted) or the caller passes no `ANTHROPIC_API_KEY`:
+
+| Label | OpenCode starts at |
 | --- | --- |
 | `one-way-door` (wins over every other label) | Complex |
 | `two-way-door` | Default |
 | `refactor`, `feature` or `enhancement` with a large diff | Complex |
 | a normal-size `refactor`/`feature`/`enhancement`, or no label | Default |
 
-From Default, a failed run (provider error, rate limit, timeout, no review posted) moves to Fallback, then to Complex. A review that finds problems is a finished run. The `review` job's summary shows the labels it read, the tier it chose, and each tier's outcome.
+From Default, a failed run moves to Fallback, then to Complex. A review that finds problems is a finished run. The `review` job's summary shows the labels and title type it read, the tiers it chose, and each tier's outcome.
 
-Call it from a repo that has the `OPENCODE_API_KEY` Actions secret and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
+Call it from a repo that has the `OPENCODE_API_KEY` and `ANTHROPIC_API_KEY` Actions secrets and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
 
 ```yaml
 name: OpenCode PR review
@@ -80,9 +92,10 @@ jobs:
     uses: Bytefloww1013/josh-skills/.github/workflows/opencode-review.yml@<commit SHA>
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Inputs, all optional: `default-model` (default `opencode-go/glm-5.3`), `fallback-model` (`opencode-go/deepseek-v4.1-flash`), `complex-model` (`opencode-go/kimi-k3.1-pro`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+Inputs, all optional: `anthropic-model` (default `anthropic/claude-sonnet-5-5`), `anthropic-critical-model` (`anthropic/claude-opus-5-5`), `default-model` (`opencode-go/glm-5.3`), `fallback-model` (`opencode-go/deepseek-v4.1-flash`), `complex-model` (`opencode-go/kimi-k3.1-pro`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). `ANTHROPIC_API_KEY` is optional: without it, every PR goes to the OpenCode tiers. Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
 
 ### BPHS
 

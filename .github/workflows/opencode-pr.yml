@@ -18,3 +18,4 @@ jobs:
     uses: ./.github/workflows/opencode-review.yml
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
