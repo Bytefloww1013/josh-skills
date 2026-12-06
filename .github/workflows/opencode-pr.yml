@@ -16,6 +16,8 @@ jobs:
       id-token: write
       actions: read
     uses: ./.github/workflows/opencode-review.yml
+    with:
+      anthropic-model: anthropic/claude-does-not-exist
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
