@@ -62,16 +62,14 @@ First it picks the Anthropic model, if any. The first row that matches wins:
 | any other PR with a large diff | Default: Sonnet 5.5 |
 | any other PR | none |
 
-Then it picks where the OpenCode tiers start. They review a PR that gets no Anthropic model. They also take over when the Anthropic run fails (no credit left, rate limit, provider error, timeout, no review posted) or the caller passes no `ANTHROPIC_API_KEY`:
+The Anthropic tier picks the OpenCode fallback chain. It reviews a PR that gets no Anthropic model, and it takes over when the Anthropic run fails (no credit left, rate limit, provider error, timeout, no review posted) or the caller passes no `ANTHROPIC_API_KEY`:
 
-| Label | OpenCode starts at |
+| Anthropic tier | OpenCode fallback chain |
 | --- | --- |
-| `one-way-door` (wins over every other label) | Complex |
-| `two-way-door` | Default |
-| `refactor`, `feature` or `enhancement` with a large diff | Complex |
-| a normal-size `refactor`/`feature`/`enhancement`, or no label | Default |
+| Critical | CriticalFallback (GLM-5.3), then LastFallback (DeepSeek V4.1 Flash Free) |
+| Default, or none | DefaultFallback (Muse Spark 1.3 Contributor), then LastFallback (DeepSeek V4.1 Flash Free) |
 
-From Default, a failed run moves to Fallback, then to Complex. A review that finds problems is a finished run. The `review` job's summary shows the labels and title type it read, the tiers it chose, and each tier's outcome.
+A `one-way-door` PR keeps the CriticalFallback chain when the caller passes no `ANTHROPIC_API_KEY`. A review that finds problems is a finished run. The `review` job's summary shows the labels and title type it read, the tiers it chose, and each tier's outcome.
 
 Call it from a repo that has the `OPENCODE_API_KEY` and `ANTHROPIC_API_KEY` Actions secrets and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
 
@@ -95,7 +93,7 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Inputs, all optional: `anthropic-model` (default `anthropic/claude-sonnet-5-5`), `anthropic-critical-model` (`anthropic/claude-opus-5-5`), `default-model` (`opencode-go/glm-5.3`), `fallback-model` (`opencode-go/deepseek-v4.1-flash`), `complex-model` (`opencode-go/kimi-k3.1-pro`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). `ANTHROPIC_API_KEY` is optional: without it, every PR goes to the OpenCode tiers. Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+Inputs, all optional: `anthropic-model` (default `anthropic/claude-sonnet-5-5`), `anthropic-critical-model` (`anthropic/claude-opus-5-5`), `default-fallback-model` (`opencode-go/muse-spark-1.3-contributor`), `critical-fallback-model` (`opencode-go/glm-5.3`), `last-fallback-model` (`opencode/deepseek-v4.1-flash-free`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). `ANTHROPIC_API_KEY` is optional: without it, every PR goes to the OpenCode fallback chain. Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
 
 ### BPHS
 

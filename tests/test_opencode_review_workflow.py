@@ -1,7 +1,7 @@
 """Run from any directory with python3 tests/test_opencode_review_workflow.py.
 
 Covers the route step of .github/workflows/opencode-review.yml: which PRs it skips, which Anthropic model and OpenCode
-start tier the labels, title type and diff size pick, and what it writes for the later steps. The test runs the step's own Python, taken from the workflow file, with a
+fallback chain the labels, title type and diff size pick, and what it writes for the later steps. The test runs the step's own Python, taken from the workflow file, with a
 fake `gh` on PATH that answers the linked-issue query.
 """
 import json
@@ -110,37 +110,28 @@ class RouteStepTest(unittest.TestCase):
 
 
 class TierTests(RouteStepTest):
-    def test_one_way_door_on_the_linked_issue_starts_at_complex(self):
-        self.assert_start(pull_request_event(), {3: ["one-way-door", "enhancement"]}, "complex")
+    def test_one_way_door_on_the_linked_issue_falls_back_to_critical(self):
+        self.assert_start(pull_request_event(), {3: ["one-way-door", "enhancement"]}, "critical-fallback")
         self.assertIn("one-way-door label", self.log)
 
     def test_one_way_door_wins_over_two_way_door(self):
-        self.assert_start(pull_request_event(), {3: ["two-way-door"], 4: ["one-way-door"]}, "complex")
+        self.assert_start(pull_request_event(), {3: ["two-way-door"], 4: ["one-way-door"]}, "critical-fallback")
 
     def test_one_way_door_on_the_pr_itself_counts(self):
-        self.assert_start(pull_request_event(labels=["one-way-door"]), {}, "complex")
+        self.assert_start(pull_request_event(labels=["one-way-door"]), {}, "critical-fallback")
 
-    def test_two_way_door_starts_at_default(self):
-        self.assert_start(pull_request_event(), {3: ["two-way-door"]}, "default")
+    def test_default_tier_falls_back_to_default(self):
+        self.assert_start(pull_request_event(), {3: ["two-way-door"]}, "default-fallback")
 
-    def test_no_linked_issue_starts_at_default(self):
-        self.assert_start(pull_request_event(), {}, "default")
-        self.assertIn("no routing label", self.log)
+    def test_no_anthropic_model_starts_at_default_fallback(self):
+        self.assert_start(pull_request_event(), {}, "default-fallback")
+        self.assert_start(pull_request_event(title="docs: fix a typo"), {3: ["documentation"]}, "default-fallback")
 
-    def test_large_refactor_or_feature_starts_at_complex(self):
+    def test_large_feature_falls_back_to_default(self):
         for label in ("refactor", "feature", "enhancement"):
             with self.subTest(label=label):
-                self.assert_start(pull_request_event(additions=400, deletions=101), {3: [label]}, "complex")
-                self.assert_start(pull_request_event(changed_files=21), {3: [label]}, "complex")
-
-    def test_two_way_door_wins_over_a_large_feature(self):
-        self.assert_start(pull_request_event(additions=900), {3: ["two-way-door", "enhancement"]}, "default")
-
-    def test_refactor_at_the_threshold_starts_at_default(self):
-        self.assert_start(pull_request_event(additions=500, deletions=0, changed_files=20), {3: ["refactor"]}, "default")
-
-    def test_large_diff_without_a_size_label_starts_at_default(self):
-        self.assert_start(pull_request_event(additions=5000, changed_files=90), {3: ["two-way-door"]}, "default")
+                self.assert_start(pull_request_event(additions=400, deletions=101), {3: [label]}, "default-fallback")
+                self.assert_start(pull_request_event(changed_files=21), {3: [label]}, "default-fallback")
 
     def test_query_names_the_pull_request(self):
         self.run_route(pull_request_event(), {})
@@ -153,7 +144,7 @@ class TierTests(RouteStepTest):
         self.run_route(pull_request_event(labels=["docs"]), {3: ["two-way-door"]})
         self.assertIn("#3 ['two-way-door']", self.summary)
         self.assertIn("PR labels: ['docs']", self.summary)
-        self.assertIn("OpenCode start tier: default (two-way-door label)", self.summary)
+        self.assertIn("OpenCode fallback chain: default-fallback, then last-fallback", self.summary)
         self.assertIn("Anthropic tier: default (two-way-door)", self.summary)
 
 
@@ -162,9 +153,9 @@ class AnthropicTests(RouteStepTest):
         self.assert_anthropic(pull_request_event(title="docs: x"), {3: ["one-way-door", "documentation"]}, "critical")
         self.assert_anthropic(pull_request_event(labels=["one-way-door"]), {}, "critical")
 
-    def test_one_way_door_falls_back_to_opencode_complex(self):
+    def test_one_way_door_falls_back_to_critical_fallback(self):
         outputs = self.run_route(pull_request_event(), {3: ["one-way-door"]})
-        self.assertEqual(outputs, {"start": "complex", "anthropic": "critical",
+        self.assertEqual(outputs, {"start": "critical-fallback", "anthropic": "critical",
                                    "anthropic-model": "anthropic/opus-under-test"})
 
     def test_docs_and_chore_stay_on_opencode(self):
@@ -193,9 +184,9 @@ class AnthropicTests(RouteStepTest):
             with self.subTest(title=title):
                 self.assert_anthropic(pull_request_event(title=title, additions=500, deletions=0), {}, "")
 
-    def test_no_key_stays_on_opencode_with_the_same_start(self):
+    def test_no_key_keeps_the_critical_fallback_chain(self):
         outputs = self.run_route(pull_request_event(), {3: ["one-way-door"]}, has_key=False)
-        self.assertEqual(outputs, {"start": "complex", "anthropic": "", "anthropic-model": ""})
+        self.assertEqual(outputs, {"start": "critical-fallback", "anthropic": "", "anthropic-model": ""})
         self.assertIn("no ANTHROPIC_API_KEY", self.log)
 
     def test_skipped_pr_gets_no_anthropic_model(self):
@@ -231,7 +222,7 @@ class SkipTests(RouteStepTest):
     def test_trusted_authors_are_reviewed(self):
         for association in ("OWNER", "MEMBER", "COLLABORATOR"):
             with self.subTest(association=association):
-                self.assert_start(pull_request_event(association=association), {}, "default")
+                self.assert_start(pull_request_event(association=association), {}, "default-fallback")
 
 
 class FailureTests(RouteStepTest):
