@@ -20,11 +20,11 @@ on:
       default-model:
         description: Default tier model, provider/model
         type: string
-        default: opencode-go/deepseek-v4.1-flash
+        default: opencode-go/glm-5.3
       fallback-model:
         description: Fallback tier model, provider/model; a different provider from default-model
         type: string
-        default: opencode-go/glm-5.3
+        default: opencode-go/deepseek-v4.1-flash
       complex-model:
         description: Complex tier model, provider/model
         type: string
