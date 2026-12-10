@@ -1,5 +1,8 @@
-# Reviews this repo's pull requests with the shared OpenCode review workflow.
-name: OpenCode PR review
+# Reviews this repo's pull requests with ByteMark (Bytefloww1013/ByteMark). It routes each PR to bundled skills and
+# agents from the labels on the PR and its closing issues (including one-way-door and two-way-door), scores Merge Risk
+# from 1 to 5 with Blast Radius checks, posts inline diff comments and a bytemark/review commit status, and scales
+# follow-up re-reviews from prior severity. home-repo docs/agents/review-models.md lists the models.
+name: ByteMark PR review
 
 on:
   pull_request:
@@ -9,13 +12,26 @@ permissions: {}
 
 jobs:
   review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: bytemark-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       contents: read
+      issues: read
       pull-requests: write
-      issues: write
-      id-token: write
-      actions: read
-    uses: ./.github/workflows/opencode-review.yml
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: Bytefloww1013/ByteMark@856eada622d75a8dc9ca168912ef4b4cd91b7c66 # v1
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        with:
+          fail-on-risk: "4"
+          status-context: "bytemark/review"

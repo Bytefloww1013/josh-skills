@@ -48,52 +48,9 @@ npx skills add Bytefloww1013/josh-skills -s byte-docs-glossary -s byte-docs-revi
 
 Test them with `python3 tests/test_byte_docs_skills.py`.
 
-### OpenCode PR review
+### PR review
 
-`.github/workflows/opencode-review.yml` is a reusable workflow that reviews a pull request through [`dceoy/opencode-action`](https://github.com/dceoy/opencode-action) in review-only mode. It reads the labels on the issues the PR closes (`Closes #N`) and on the PR itself, the PR title's Conventional Commit type and the diff size.
-
-First it picks the Anthropic model, if any. The first row that matches wins:
-
-| Signal | Anthropic model |
-| --- | --- |
-| `one-way-door` label | Critical: Opus 5.5 |
-| `documentation` label, or a `docs` or `chore` title | none |
-| `two-way-door`, `feature`, `enhancement`, `bug` or `refactor` label, or a `feat`, `fix`, `refactor` or `perf` title | Default: Sonnet 5.5 |
-| any other PR with a large diff | Default: Sonnet 5.5 |
-| any other PR | none |
-
-The Anthropic tier picks the OpenCode fallback chain. It reviews a PR that gets no Anthropic model, and it takes over when the Anthropic run fails (no credit left, rate limit, provider error, timeout, no review posted) or the caller passes no `ANTHROPIC_API_KEY`:
-
-| Anthropic tier | OpenCode fallback chain |
-| --- | --- |
-| Critical | CriticalFallback (GLM-5.3), then LastFallback (DeepSeek V4.1 Flash Free) |
-| Default, or none | DefaultFallback (Muse Spark 1.3 Contributor), then LastFallback (DeepSeek V4.1 Flash Free) |
-
-A `one-way-door` PR keeps the CriticalFallback chain when the caller passes no `ANTHROPIC_API_KEY`. A review that finds problems is a finished run. The `review` job's summary shows the labels and title type it read, the tiers it chose, and each tier's outcome.
-
-Call it from a repo that has the `OPENCODE_API_KEY` and `ANTHROPIC_API_KEY` Actions secrets and the [opencode-agent GitHub App](https://github.com/apps/opencode-agent), pinned to a commit SHA of this repo:
-
-```yaml
-name: OpenCode PR review
-on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-permissions: {}
-jobs:
-  review:
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-      id-token: write
-      actions: read
-    uses: Bytefloww1013/josh-skills/.github/workflows/opencode-review.yml@<commit SHA>
-    secrets:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-```
-
-Inputs, all optional: `anthropic-model` (default `anthropic/claude-sonnet-5-5`), `anthropic-critical-model` (`anthropic/claude-opus-5-5`), `default-fallback-model` (`opencode-go/muse-spark-1.3-contributor`), `critical-fallback-model` (`opencode-go/glm-5.3`), `last-fallback-model` (`opencode/deepseek-v4.1-flash-free`), `large-diff-lines` (500), `large-diff-files` (20) and `timeout-minutes` per tier (45). `ANTHROPIC_API_KEY` is optional: without it, every PR goes to the OpenCode fallback chain. Draft PRs, fork PRs, bot PRs and PRs from untrusted authors get no review, and the job log says why. Test the routing with `python3 tests/test_opencode_review_workflow.py`.
+`.github/workflows/opencode-pr.yml` reviews this repo's pull requests with [ByteMark](https://github.com/Bytefloww1013/ByteMark), pinned to a commit SHA of its `v1` tag. It needs the `ANTHROPIC_API_KEY` and `OPENCODE_API_KEY` Actions secrets. home-repo's `docs/agents/review-models.md` lists the models and how ByteMark picks one.
 
 ### BPHS
 
