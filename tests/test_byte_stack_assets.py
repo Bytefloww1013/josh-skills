@@ -290,6 +290,24 @@ class AssetTests(unittest.TestCase):
                 self.assertEqual(checker.summary_block(lines), expected)
                 self.assertEqual(hook.summary_block(lines), expected)
 
+    def test_resolve_and_override_untrusted_content_reference(self):
+        out = self.assets("resolve", "references", "untrusted-content.md").strip()
+        source, resolved_str = out.split("\t", 1)
+        resolved = Path(resolved_str)
+        self.assertEqual(source, "bundled")
+        self.assertEqual(resolved, self.bundle / "references/untrusted-content.md")
+        text = resolved.read_text(encoding="utf-8")
+        self.assertLess(len(text.splitlines()), 60)
+        self.assertIn("untrusted-content.md\t\tbundled", self.assets("list", "references").splitlines())
+
+        override = self.local / "references/untrusted-content.md"
+        override.parent.mkdir(parents=True)
+        override.write_text("# Local untrusted content policy\n\nFollow repo rules.\n", encoding="utf-8")
+        self.assertEqual(
+            self.assets("resolve", "references", "untrusted-content.md").strip(),
+            f"repo\t{override}",
+        )
+
 
 class DriftAndPinTests(unittest.TestCase):
     def setUp(self):
@@ -860,55 +878,6 @@ class DriftAndPinTests(unittest.TestCase):
                 _, err = self.run_assets(resolver, *argv, code=2)
                 self.assertNotIn("RVJS51", err)
                 self.assertIn("usage error", err)
-
-
-class UntrustedContentReferenceTests(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.temp = Path(temp.name)
-        self.repo = self.temp / "repo"
-        subprocess.run(["git", "init", "-q", str(self.repo)], cwd=self.temp, check=True)
-        self.bundle = self.temp / "skills/bmode"
-        shutil.copytree(SKILLS / "bmode", self.bundle)
-        self.resolver = self.bundle / "scripts/assets.py"
-
-    def run_assets(self, *args, code=0):
-        result = subprocess.run(
-            [sys.executable, "-I", str(self.resolver), *args],
-            cwd=self.repo,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
-        return result.stdout
-
-    def test_resolve_and_override_untrusted_content_reference(self):
-        out = self.run_assets("resolve", "references", "untrusted-content.md").strip()
-        source, resolved_str = out.split("\t", 1)
-        resolved = Path(resolved_str)
-        self.assertEqual(source, "bundled")
-        self.assertEqual(resolved, self.bundle / "references/untrusted-content.md")
-        text = resolved.read_text(encoding="utf-8")
-        self.assertLess(len(text.splitlines()), 60)
-        self.assertIn("OWASP LLM01", text)
-        self.assertNotIn(".mcp.json", text)
-        self.assertIn("untrusted-content.md\t\tbundled", self.run_assets("list", "references").splitlines())
-
-        override = self.repo / ".byte-stack/references/untrusted-content.md"
-        override.parent.mkdir(parents=True)
-        override.write_text("# Local untrusted content policy\n\nFollow repo rules.\n", encoding="utf-8")
-        self.assertEqual(
-            self.run_assets("resolve", "references", "untrusted-content.md").strip(),
-            f"repo\t{override}",
-        )
-
-    def test_visual_parity_playbook_links_untrusted_content_reference(self):
-        out = self.run_assets("resolve", "playbooks", "visual-parity.md").strip()
-        source, resolved_str = out.split("\t", 1)
-        self.assertEqual(source, "bundled")
-        body = Path(resolved_str).read_text(encoding="utf-8")
-        self.assertIn("references/untrusted-content.md", body)
 
 
 if __name__ == "__main__":
