@@ -86,15 +86,17 @@ def _git_head_sha(repo: Path = REPO_ROOT) -> str:
     return sha
 
 
-# The scan's own back-to-back runs keep one CPU busy, so the 1-minute load average reads above 1.0
-# right after a run even on an idle host. The average decays with a 1-minute time constant, so an
-# idle host drops under the limit within about a minute; a host that stays busy still fails.
+# The scan's own back-to-back runs keep one CPU busy, so the 1-minute load average can read above
+# 1.0 right after a run even on an idle host. That average decays with a 60 s time constant. A 180 s
+# limit is three time constants (a factor of about 20), so an idle host settles even after a heavy
+# burst, while a host that stays busy still fails.
 LOAD_SETTLE_S = 180.0
 LOAD_POLL_S = 5.0
 
 
 def _check_load_average(max_load_avg: float) -> float:
     deadline = time.monotonic() + LOAD_SETTLE_S
+    announced = False
     while True:
         try:
             load1 = float(os.getloadavg()[0])
@@ -107,6 +109,12 @@ def _check_load_average(max_load_avg: float) -> float:
                 f"unfit host: 1-minute load average {load1:.2f} exceeds limit {max_load_avg:.2f}"
                 f" after waiting {LOAD_SETTLE_S:.0f} s"
             )
+        if not announced:
+            print(
+                f"perf scan: waiting up to {LOAD_SETTLE_S:.0f} s for the 1-minute load average to drop to the limit",
+                file=sys.stderr,
+            )
+            announced = True
         time.sleep(LOAD_POLL_S)
 
 
@@ -320,10 +328,10 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if calib["config_sha256"] != cfg_sha:
         raise EnvironmentErrorExit2("config hash mismatch against calibration.json")
 
-    _check_load_average(float(cfg["max_load_avg"]))
     commit = args.commit.lower() if args.commit else _git_head_sha()
     if not base_mod.COMMIT_RE.fullmatch(commit):
         raise EnvironmentErrorExit2("invalid --commit SHA (expected 40 lowercase hex characters)")
+    _check_load_average(float(cfg["max_load_avg"]))
 
     runs_root = base_mod.runs_dir(args.state_dir)
     run_dir = samp_mod.make_run_dir(runs_root, label="init")
@@ -430,10 +438,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if current_baseline["calibration_sha256"] != calib_sha:
         raise EnvironmentErrorExit2("calibration hash mismatch")
 
-    _check_load_average(float(cfg["max_load_avg"]))
     commit = args.commit.lower() if args.commit else _git_head_sha()
     if not base_mod.COMMIT_RE.fullmatch(commit):
         raise EnvironmentErrorExit2("invalid --commit SHA (expected 40 lowercase hex characters)")
+    _check_load_average(float(cfg["max_load_avg"]))
 
     runs_root = base_mod.runs_dir(args.state_dir)
     run_dir = samp_mod.make_run_dir(runs_root, label="run")

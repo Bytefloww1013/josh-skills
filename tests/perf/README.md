@@ -30,8 +30,6 @@ Local state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/`
 python3 tests/perf/scan.py calibrate --runs 8
 ```
 
-Before each scan and each calibration run, `scan.py` waits up to 180 seconds for the 1-minute load average to drop to the limit, because its own previous run raises it. A host that stays busy past that wait exits with code 2.
-
 Calibration computes frozen anchors with per-metric floors (`g = max(0.5 * p50, floor)` where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`; `k = max(4 * p95, 8 * g)`), per-category noise fences (`eps_c = max(2.0, 1.5 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
 
 2. Initialize the local baseline (`init` refuses to overwrite an existing `baseline.json` unless `--force` is passed):
@@ -90,7 +88,9 @@ Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scor
 | `1` | Regression or error gate tripped | Never |
 | `2` | Harness, fixture, selector, schema, hash, or host-fitness error | Never |
 
-Host-fitness errors include a 1-minute load average above 1.0, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, and `hyperfine` version, with no hostname or username.
+Host-fitness errors include a 1-minute load average that stays above 1.0 for 180 seconds, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, and `hyperfine` version, with no hostname or username.
+
+Before each scan and each calibration run, `scan.py` waits up to 180 seconds for the 1-minute load average to drop to the limit. A previous run can raise that average on an idle host. When the wait starts, `scan.py` writes one line to `stderr`. If the load average stays above the limit after 180 seconds, `scan.py` exits with code 2.
 
 ## Regenerate expected digests
 
