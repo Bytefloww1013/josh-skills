@@ -20,6 +20,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Mapping, Sequence
 
 PERF_DIR = Path(__file__).resolve().parent
@@ -85,16 +86,28 @@ def _git_head_sha(repo: Path = REPO_ROOT) -> str:
     return sha
 
 
+# The scan's own back-to-back runs keep one CPU busy, so the 1-minute load average reads above 1.0
+# right after a run even on an idle host. The average decays with a 1-minute time constant, so an
+# idle host drops under the limit within about a minute; a host that stays busy still fails.
+LOAD_SETTLE_S = 180.0
+LOAD_POLL_S = 5.0
+
+
 def _check_load_average(max_load_avg: float) -> float:
-    try:
-        load1 = float(os.getloadavg()[0])
-    except (AttributeError, OSError) as exc:
-        raise EnvironmentErrorExit2("cannot read host load average") from exc
-    if load1 > max_load_avg:
-        raise EnvironmentErrorExit2(
-            f"unfit host: 1-minute load average {load1:.2f} exceeds limit {max_load_avg:.2f}"
-        )
-    return load1
+    deadline = time.monotonic() + LOAD_SETTLE_S
+    while True:
+        try:
+            load1 = float(os.getloadavg()[0])
+        except (AttributeError, OSError) as exc:
+            raise EnvironmentErrorExit2("cannot read host load average") from exc
+        if load1 <= max_load_avg:
+            return load1
+        if time.monotonic() >= deadline:
+            raise EnvironmentErrorExit2(
+                f"unfit host: 1-minute load average {load1:.2f} exceeds limit {max_load_avg:.2f}"
+                f" after waiting {LOAD_SETTLE_S:.0f} s"
+            )
+        time.sleep(LOAD_POLL_S)
 
 
 def _check_canary_drift(current_median: float, calibrated_median: float, max_drift: float) -> float:
