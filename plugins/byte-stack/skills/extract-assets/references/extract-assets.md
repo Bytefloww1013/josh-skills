@@ -20,7 +20,7 @@ Build a JSON document matching `references/extract-candidates.schema.json` (`ext
 - `playbooks` and `workflows` carry `payload` (the `capture_playbook.py` fields minus `schema_version`, `kind`, and `key`: `title`, `steps`, `verification`, optional `prerequisites`/`guardrails`, and required `use_when` for `playbooks`). Keys must be lowercase kebab-case ending in `.md`.
 - `references` carry LF Markdown `content` (max 64 KiB) with a lowercase kebab-case `.md` key.
 - `scripts` carry LF `content` (max 64 KiB) with a lowercase key (optional extension) and optional `executable: true`.
-- Keep secrets, tokens, private keys, and machine-local home paths (`C:\Users\<user>`, or an absolute path with a `home/<user>` or `Users/<user>` segment at any depth, such as `/home/<user>`, `/var/home/<user>` or `/mnt/c/Users/<user>`; non-ASCII user names and paths without a trailing slash count) out of every field (`payload`, `content`, `key`, `rationale`, `provenance`). An absolute route such as `/home/about` reads as a home path and is rejected: write it another way. A CI runner home such as `/home/runner/work` counts too. The rule also applies inside a web URL, for all four kinds: `https://example.test/home/docs/` is rejected on write, although `inventory` prints such a URL. Cite that line by `path` and `line`, and leave the URL out of the asset. All strings must be valid UTF-8 (no lone surrogates).
+- Keep secrets, tokens, private keys, and machine-local home paths (`C:\Users\<user>`, or a non-web-URL path with a `home/<user>` or `Users/<user>` segment at any depth, such as `/home/<user>`, `/var/home/<user>`, or `/mnt/c/Users/<user>`; non-ASCII user names and paths without a trailing slash count) out of every field (`payload`, `content`, `key`, `rationale`, `provenance`). An absolute route such as `/home/about` reads as a home path and is rejected, so write it another way. A CI runner home such as `/home/runner/work` counts too. Valid `http://` and `https://` URLs with a non-empty host and unreserved path characters (such as `https://example.test/home/docs/`) are allowed across all four asset kinds in `inventory`, printed output, and `write`. Shell separators after a URL (`|`, `;`, `&&`, `||`, `$(...)`, backticks, `>`, `:`), empty or malformed hosts (`https:///home/<user>/x/`, `https://?next=/home/<user>/x/`), `file://` URLs, query or fragment or encoded home paths, and secrets inside any URL are rejected everywhere. All strings must be valid UTF-8 (no lone surrogates).
 
 ## Provenance requirements
 
@@ -50,7 +50,9 @@ Soft `similar_to` warnings (capped at 3) compare playbooks/workflows against pla
 
 A file record with `"signals_withheld": N` had N signals left out because they hold a secret, a home path or the repository root; cite such a line with `path` plus `line`, without its text.
 
-A repo catalog entry in the inventory with `"truncated": true` was listed from the first 4 KiB of its file only. Run `assets.py resolve <kind> <key>` before you rely on it; the resolver reads the whole file.
+A repo catalog entry in the inventory with `"truncated": true` was listed from the first 4 KiB of its file only. `write` confirms entries larger than 4 KiB through `assets.py resolve` before using them for deduplication, so broken entries (such as invalid UTF-8 past 4 KiB) do not block new candidates. Run `assets.py resolve <kind> <key>` before relying on a truncated entry directly.
+
+If `write` skips a tracked steering file because it is a symlink, is not a regular file, is missing from the worktree, or cannot be read, `write` lists each skipped repository-relative path in `skipped_steering_files` (JSON) and in a warning line (text) through the output sanitizer, without failing the write.
 
 ## Preview, approval, and write flow
 
@@ -70,5 +72,5 @@ A repo catalog entry in the inventory with `"truncated": true` was listed from t
    { ... }
    EOF
    ```
-   Creates are no-clobber (`os.link`, falling back to exclusive `O_CREAT | O_EXCL` on filesystems without hard links). A forced replacement compares the target with the previewed bytes immediately before `os.replace`; a concurrent edit landing inside that last step before the rename can be lost (the same window as `capture_playbook.py`), and `--force <id>` is the user's approval to replace the file. Writes are atomic per file; an unexpected I/O error mid-run can leave earlier files written.
+   Creates are no-clobber (`os.link`, falling back to exclusive `O_CREAT | O_EXCL` on filesystems without hard links). Both `extract_assets.py` and `capture_playbook.py` hold an advisory `fcntl.flock` lock on the target's parent directory (leaving no sidecar file) around the final check and `os.replace`, so concurrent `byte-stack` writes serialize and return a conflict instead of overwriting each other. Because `flock` is advisory and unavailable on non-POSIX hosts, an edit from an external non-cooperating writer landing in that last step before `os.replace` can be lost, and `--force <id>` is the user's approval to replace the file. Writes are atomic per file; an unexpected I/O error mid-run can leave earlier files written.
 6. Check exit codes: `0` ok, `1` invalid candidates or colliding targets (nothing written), `2` Git/path/symlink/`bmode` diagnostic (nothing written on preflight failure), `3` conflict on one or more IDs (conflicting IDs skipped; diff shown).

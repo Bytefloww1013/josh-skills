@@ -1755,8 +1755,8 @@ class ExtractAssetsTests(unittest.TestCase):
                 out = self.extract("write", "--stdin", "--dry-run", code=1, stdin_text=json.dumps(envelope(cand)))
                 self.assertIn("machine-local", out.stderr + out.stdout)
 
-        # A home-like path is rejected on write even inside a web URL, for every kind,
-        # so a URL can never hide a local path that follows it.
+        # A valid web URL with a home-like path segment is allowed across all four kinds,
+        # while a local path following a URL after a shell separator is rejected.
         url = "https://example.test/home/docs/index/"
         for label, cand in (
             ("reference", make_reference_candidate(content="# Notes\n\nRead " + url + " first.\n")),
@@ -1765,8 +1765,9 @@ class ExtractAssetsTests(unittest.TestCase):
             ("workflow", make_workflow_candidate(steps=["Read " + url + " before pushing changes"])),
         ):
             with self.subTest(kind=label, text="web url"):
-                out = self.extract("write", "--stdin", "--dry-run", code=1, stdin_text=json.dumps(envelope(cand)))
-                self.assertIn("machine-local", out.stderr + out.stdout)
+                out = self.extract("write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(cand)))
+                self.assertIn(url, out.stdout)
+                self.assertEqual(json.loads(out.stdout)["results"][0]["status"], "create")
         piped = "curl https://example.test/health|/home/alice/bin/check/"
         for label, cand in (
             ("reference", make_reference_candidate(content="# Notes\n\n" + piped + "\n")),
@@ -1880,6 +1881,377 @@ class ExtractAssetsTests(unittest.TestCase):
         (self.local / "references/existing.md").write_text("# Existing\n\nUse when: Verify dependency graph.\n\nOld body.\n", encoding="utf-8")
         out = self.extract("write", "--stdin", "--dry-run", "--json", code=3, stdin_text=json.dumps(envelope(ref("graph-one.md", "Graph one"))))
         self.assertIn("duplicates-catalog", json.loads(out.stdout)["results"][0]["dedupe_flags"])
+
+    def test_web_url_home_path_guard_hostile_neighbours_and_older_bmode(self):
+        # Benign web URLs with home-like segments work identically in inventory, printed output, and write across all 4 kinds.
+        benign_urls = (
+            "https://example.test/home/docs/",
+            "http://example.test:8080/Users/team/guide",
+            "https://[::1]:8443/home/docs/?tab=1#intro",
+        )
+        self.add_tracked_file(
+            "docs/directives/web-urls.md",
+            "\n".join(f"## Link {i} {u}" for i, u in enumerate(benign_urls, 1)) + "\n",
+        )
+        inv = self.extract("inventory")
+        for u in benign_urls:
+            self.assertIn(u, inv.stdout)
+
+        for idx, u in enumerate(benign_urls):
+            cands = (
+                make_playbook_candidate(key=f"web-pb-{idx}.md", title=f"Web pb {idx}", use_when=f"Use {u} to check docs.", steps=[f"Open {u} first", "Verify output"]),
+                make_workflow_candidate(key=f"web-wf-{idx}.md", title=f"Web wf {idx}", steps=[f"Open {u} before release"]),
+                make_reference_candidate(key=f"web-ref-{idx}.md", content=f"# Web ref {idx}\n\nSee [docs]({u}) and <{u}>.\n"),
+                make_script_candidate(key=f"web-scr-{idx}.sh", content=f"#!/bin/sh\n# Docs: {u}\npython3 -m unittest\n"),
+            )
+            for cand in cands:
+                with self.subTest(url=u, kind=cand["kind"]):
+                    res = self.extract("write", "--stdin", "--approve", cand["id"], "--json", stdin_text=json.dumps(envelope(cand)))
+                    data = json.loads(res.stdout)
+                    self.assertTrue(data["results"][0]["written"])
+                    self.assertIn(u, res.stdout)
+
+        # Hostile neighbours MUST be withheld by inventory, redacted in printed output, and rejected by write across all 4 kinds.
+        hostile_cases = (
+            ("pipe", "curl https://example.test/health|/home/alice/bin/check/"),
+            ("semicolon", "curl https://example.test/health;/home/alice/bin/check/"),
+            ("and-and", "curl https://example.test/health&&/home/alice/bin/check/"),
+            ("or-or", "curl https://example.test/health||/home/alice/bin/check/"),
+            ("cmd-sub", "curl https://example.test/health$(/home/alice/bin/check/)"),
+            ("backtick", "curl https://example.test/health`/home/alice/bin/check/`"),
+            ("redirect", "curl https://example.test/health>/home/alice/bin/check/"),
+            ("path-colon", "PATH=https://example.test/health:/home/alice/bin/check/"),
+            ("url-then-pipe", "https://example.test/home/docs/|/home/alice/bin/check/"),
+            ("empty-host", "https:///home/alice/x/"),
+            ("empty-host-query", "https://?next=/home/alice/x/"),
+            ("empty-host-frag", "https://#/home/alice/x/"),
+            ("empty-host-port", "https://:8080/home/alice/x/"),
+            ("dot-host", "https://./home/alice/x/"),
+            ("dotdot-host", "https://../home/alice/x/"),
+            ("userinfo", "https://user@example.test/home/alice/x/"),
+            ("no-scheme", "//example.test/home/alice/x/"),
+            ("file-empty-host", "file:///home/alice/x/"),
+            ("file-localhost", "file://localhost/home/alice/x/"),
+            ("file-windows", "file:///C:/Users/alice/x"),
+            ("ssh-scheme", "ssh://host/home/alice/x/"),
+            ("bad-scheme-prefix", "nothttps://example.test/home/alice/x/"),
+            ("slash-before-scheme", "foo/https://example.test/home/alice/x/"),
+            ("query-path", "https://example.test/docs?next=/home/alice/x/"),
+            ("fragment-path", "https://example.test/docs#ref/home/alice/x/"),
+            ("encoded-pipe", "https://example.test/health%7C/home/alice/x/"),
+            ("backslash-escape", "https://example.test/health\\/home/alice/x/"),
+            ("win-drive-in-url", "https://example.test/C:\\Users\\alice\\repo"),
+            ("double-slash-path", "https://example.test//home/alice/x/"),
+        )
+        # 1) Inventory withholding: every hostile neighbour is withheld, none leaks to stdout.
+        self.add_tracked_file(
+            "docs/directives/hostile-urls.md",
+            "\n".join(f"## Case {name} {val}" for name, val in hostile_cases) + "\n",
+        )
+        inv_h = self.extract("inventory")
+        self.assertNotIn("/home/alice", inv_h.stdout)
+        self.assertNotIn("/Users/alice", inv_h.stdout)
+        self.assertNotIn("Users\\alice", inv_h.stdout)
+        hostile_entry = next(f for f in json.loads(inv_h.stdout)["categories"]["directives"] if f["path"] == "docs/directives/hostile-urls.md")
+        self.assertEqual(hostile_entry["signals"], [])
+        self.assertEqual(hostile_entry["signals_withheld"], len(hostile_cases))
+
+        # 2) Printed output redaction: hostile neighbours in a repo catalog trigger are redacted, while valid web URLs stay intact.
+        (self.local / "playbooks").mkdir(parents=True, exist_ok=True)
+        for name, val in hostile_cases:
+            with self.subTest(phase="redact", case=name):
+                trig_pb = self.local / "playbooks/redact-check.md"
+                trig_pb.write_text(f"# Redact check\n\nUse when: Keep https://example.test/home/docs/ drop {val}\n", encoding="utf-8")
+                out = self.extract("inventory").stdout
+                self.assertNotIn("/home/alice", out)
+                self.assertNotIn("/Users/alice", out)
+                self.assertNotIn("Users\\alice", out)
+                trig = next(e["trigger"] for e in json.loads(out)["byte_stack"]["playbooks"] if e["key"] == "redact-check.md")
+                self.assertIn("https://example.test/home/docs/", trig)
+                self.assertIn("<local-path>", trig)
+        (self.local / "playbooks/redact-check.md").unlink()
+
+        # 3) Write validation: every hostile neighbour is rejected across all four asset kinds.
+        for name, val in hostile_cases:
+            for cand in (
+                make_playbook_candidate(key="hostile-pb.md", steps=[f"Run {val}"]),
+                make_workflow_candidate(key="hostile-wf.md", steps=[f"Run {val}"]),
+                make_reference_candidate(key="hostile-ref.md", content=f"# Hostile\n\nSee {val}\n"),
+                make_script_candidate(key="hostile-scr.sh", content=f"#!/bin/sh\n# {val}\n"),
+            ):
+                with self.subTest(phase="write", case=name, kind=cand["kind"]):
+                    out = self.extract("write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(cand)))
+                    self.assertIn("machine-local", out.stdout + out.stderr)
+
+        # 4) Secret scanning covers the whole text, web URLs included (inventory, printed output, write).
+        secret_tok = "ghp_" + ("Z" * 22)
+        secret_url = f"https://example.test/home/docs/{secret_tok}"
+        self.add_tracked_file("docs/directives/secret-url.md", f"## Secret link {secret_url}\n")
+        inv_sec = self.extract("inventory")
+        self.assertNotIn(secret_tok, inv_sec.stdout)
+        sec_entry = next(f for f in json.loads(inv_sec.stdout)["categories"]["directives"] if f["path"] == "docs/directives/secret-url.md")
+        self.assertEqual(sec_entry["signals_withheld"], 1)
+        (self.local / "playbooks/sec-trig.md").write_text(f"# Sec\n\nUse when: Check {secret_url}\n", encoding="utf-8")
+        inv_sec_trig = self.extract("inventory")
+        self.assertNotIn(secret_tok, inv_sec_trig.stdout)
+        self.assertIn("<redacted-secret>", inv_sec_trig.stdout)
+        (self.local / "playbooks/sec-trig.md").unlink()
+        for cand in (
+            make_playbook_candidate(key="sec-pb.md", steps=[f"Fetch {secret_url}"]),
+            make_workflow_candidate(key="sec-wf.md", steps=[f"Fetch {secret_url}"]),
+            make_reference_candidate(key="sec-ref.md", content=f"# Sec\n\nFetch {secret_url}\n"),
+            make_script_candidate(key="sec-scr.sh", content=f"#!/bin/sh\ncurl {secret_url}\n"),
+        ):
+            with self.subTest(phase="secret-url", kind=cand["kind"]):
+                out = self.extract("write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(cand)))
+                self.assertIn("secret", out.stdout + out.stderr)
+                self.assertNotIn(secret_tok, out.stdout + out.stderr)
+
+        # 5) Older installed bmode without new capture_playbook constants/helpers still works cleanly (no AttributeError).
+        old_bmode = self.temp / "old-bmode"
+        shutil.copytree(self.bmode_dir, old_bmode)
+        old_cap_path = old_bmode / "scripts/capture_playbook.py"
+        old_src = old_cap_path.read_text(encoding="utf-8")
+        # Strip any new WEB_URL_PATTERN / has_local_path additions so old_cap behaves like pre-#31 bmode.
+        old_src += (
+            "\nfor _name in ('WEB_URL_PATTERN', 'has_local_path'):\n"
+            "    globals().pop(_name, None)\n"
+            "def _check_safety_patterns(label, text, errors):\n"
+            "    for pat in LOCAL_PATH_PATTERNS:\n"
+            "        if pat.search(text):\n"
+            "            errors.append(f'{label} must not contain a machine-local home path')\n"
+            "            break\n"
+            "    for pat in SECRET_PATTERNS:\n"
+            "        if pat.search(text):\n"
+            "            errors.append(f'{label} appears to contain a secret or credential')\n"
+            "            break\n"
+        )
+        old_cap_path.write_text(old_src, encoding="utf-8")
+        old_inv = self.extract("--bmode", str(old_bmode), "inventory")
+        self.assertNotIn("Traceback", old_inv.stderr)
+        self.assertIn("https://example.test/home/docs/", old_inv.stdout)
+        self.assertNotIn("/home/alice", old_inv.stdout)
+        # Normal playbook and web-URL reference both succeed against older bmode without crashing.
+        ok_pb = make_playbook_candidate(key="old-bmode-pb.md", title="Old bmode test", use_when="Verify compatibility with older bmode.")
+        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_pb)))
+        ok_ref = make_reference_candidate(key="old-bmode-ref.md", content="# Docs\n\nSee https://example.test/home/docs/.\n")
+        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_ref)))
+        # Bare home path is still rejected on playbooks against older bmode, and web-URL playbook fails cleanly (exit 1, no traceback).
+        bare_pb = make_playbook_candidate(key="old-bare.md", steps=["Check /home/fixture locally"])
+        bare_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(bare_pb)))
+        self.assertNotIn("Traceback", bare_out.stderr)
+        self.assertIn("machine-local", bare_out.stdout)
+        url_pb = make_playbook_candidate(key="old-url.md", steps=["Read https://example.test/home/docs/ first"])
+        url_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(url_pb)))
+        self.assertNotIn("Traceback", url_out.stderr)
+        self.assertIn("machine-local", url_out.stdout)
+
+    def test_force_write_serializes_concurrent_writers_without_sidecar(self):
+        try:
+            import fcntl  # noqa: F401
+        except ImportError:
+            self.skipTest("fcntl unavailable on this platform")
+
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        shared = ref_dir / "shared.md"
+        shared.write_text("# Shared\n\nInitial version.\n", encoding="utf-8")
+
+        v1_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter one version.\n")
+        v2_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter two version.\n")
+        p1_at_replace = self.temp / "p1_at_replace"
+        p2_launched = self.temp / "p2_launched"
+
+        # Writer 1 pauses immediately before os.replace (after the byte comparison).
+        # Without a lock around compare+replace, Writer 2 writes v2 during the pause and
+        # Writer 1 then clobbers v2 with v1 while both exit 0. With an advisory directory
+        # lock, Writer 2 blocks until Writer 1 finishes and then exits 3 (conflict).
+        p1_helper = (
+            "import os, runpy, sys, time\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "cli, ready, launched = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+            "m = runpy.run_path(str(cli))\n"
+            "real_replace = os.replace\n"
+            "def slow_replace(src, dst):\n"
+            "    ready.write_text('1', encoding='utf-8')\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not launched.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "    time.sleep(0.25)\n"
+            "    return real_replace(src, dst)\n"
+            "with patch('os.replace', side_effect=slow_replace):\n"
+            "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
+            "    sys.exit(m['cmd_write'](args))\n"
+        )
+        p1 = subprocess.Popen(
+            [
+                sys.executable, "-I", "-c", p1_helper,
+                str(self.extract_script), str(p1_at_replace), str(p2_launched),
+                "write", "--stdin", "--json", "--cwd", str(self.repo),
+                "--approve", v1_cand["id"], "--force", v1_cand["id"],
+            ],
+            cwd=self.nested,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p1.stdin.write(json.dumps(envelope(v1_cand)))
+        p1.stdin.close()
+
+        import time
+        deadline = time.monotonic() + 5.0
+        while not p1_at_replace.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
+
+        p2 = subprocess.Popen(
+            [
+                sys.executable, "-I", str(self.extract_script),
+                "write", "--stdin", "--json", "--cwd", str(self.repo),
+                "--approve", v2_cand["id"], "--force", v2_cand["id"],
+            ],
+            cwd=self.nested,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p2.stdin.write(json.dumps(envelope(v2_cand)))
+        p2.stdin.close()
+        p2_launched.write_text("1", encoding="utf-8")
+
+        p1_out, p1_err = p1.communicate(timeout=10)
+        p2_out, p2_err = p2.communicate(timeout=10)
+
+        self.assertEqual(p1.returncode, 0, p1_err + p1_out)
+        self.assertEqual(p2.returncode, 3, p2_err + p2_out)
+        self.assertEqual(json.loads(p2_out)["results"][0]["status"], "conflict")
+        self.assertEqual(shared.read_text(encoding="utf-8"), v1_cand["content"])
+        # No lockfile or sidecar remains in .byte-stack/references/.
+        self.assertEqual(sorted(p.name for p in ref_dir.iterdir()), ["shared.md"])
+
+    def test_write_confirms_head_only_catalog_entries_via_resolver(self):
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        filler = ("Filler line for a large reference asset.\n" * 120).encode("utf-8")
+        self.assertGreater(len(filler), 4096)
+
+        # >4 KiB entry with valid head but invalid UTF-8 past 4 KiB:
+        # inventory keeps its bounded 4 KiB scan (truncated: true), resolver rejects it,
+        # and write confirms via resolver so it does NOT deduplicate against the broken entry.
+        bad_path = ref_dir / "big-corrupt.md"
+        bad_path.write_bytes(
+            b"# Corrupt long guide\n\nUse when: Verify corrupt long guide.\n\n" + filler + b"\xff\xfe\n"
+        )
+        # >4 KiB valid UTF-8 entry: inventory marks truncated: true, resolver accepts it,
+        # and write DOES deduplicate against it.
+        good_path = ref_dir / "big-valid.md"
+        good_path.write_bytes(
+            b"# Valid long guide\n\nUse when: Verify valid long guide.\n\n" + filler
+        )
+
+        inv = json.loads(self.extract("inventory").stdout)
+        refs = {e["key"]: e for e in inv["byte_stack"]["references"] if e["origin"] == "repo"}
+        self.assertTrue(refs["big-corrupt.md"].get("truncated"))
+        self.assertTrue(refs["big-valid.md"].get("truncated"))
+
+        # Confirm resolver disagrees with head-only scan on big-corrupt.md and accepts big-valid.md.
+        self.assets("resolve", "references", "big-corrupt.md", code=2)
+        self.assertIn("repo\t", self.assets("resolve", "references", "big-valid.md").stdout)
+
+        # Candidate matching big-corrupt.md's title/trigger is NOT blocked as duplicates-catalog.
+        fresh_cand = make_reference_candidate(
+            key="fresh-guide.md",
+            content="# Corrupt long guide\n\nUse when: Verify corrupt long guide.\n\nClean replacement body.\n",
+        )
+        fresh_out = json.loads(
+            self.extract("write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(fresh_cand))).stdout
+        )
+        self.assertEqual(fresh_out["results"][0]["verdict"], "new")
+        self.assertEqual(fresh_out["results"][0]["status"], "create")
+
+        # Candidate matching big-valid.md's title/trigger IS blocked as duplicates-catalog.
+        dup_cand = make_reference_candidate(
+            key="dup-valid-guide.md",
+            content="# Valid long guide\n\nUse when: Verify valid long guide.\n\nOther body.\n",
+        )
+        dup_out = json.loads(
+            self.extract("write", "--stdin", "--dry-run", "--json", code=3, stdin_text=json.dumps(envelope(dup_cand))).stdout
+        )
+        self.assertEqual(dup_out["results"][0]["verdict"], "duplicates-catalog")
+        self.assertEqual(dup_out["results"][0]["status"], "conflict")
+
+    def test_write_reports_skipped_steering_files_in_text_and_json(self):
+        cand = make_reference_candidate(key="steering-diag.md", content="# Steering diag\n\nNormal convention.\n")
+        raw_cand = json.dumps(envelope(cand))
+
+        # Clean run: all steering files readable, no skipped warning in JSON or text.
+        clean_json = json.loads(self.extract("write", "--stdin", "--dry-run", "--json", stdin_text=raw_cand).stdout)
+        self.assertNotIn("skipped_steering_files", clean_json)
+        clean_text = self.extract("write", "--stdin", "--dry-run", stdin_text=raw_cand).stdout
+        self.assertNotIn("skipped steering", clean_text)
+
+        # 1) Tracked steering file replaced on disk by a symlink.
+        outside = self.temp / "outside-steering.md"
+        outside.write_text("# Secret outside steering\n", encoding="utf-8")
+        agents_path = self.repo / "AGENTS.md"
+        agents_path.unlink()
+        agents_path.symlink_to(outside)
+
+        # 2) Tracked symlink steering file (mode 120000).
+        claude_sym = self.repo / "docs/CLAUDE.md"
+        claude_sym.parent.mkdir(parents=True, exist_ok=True)
+        claude_sym.symlink_to(outside)
+        self.run_command(["git", "add", "docs/CLAUDE.md"], self.repo)
+
+        # 3) Tracked steering file replaced on disk by a directory (non-regular).
+        gemini_path = self.add_tracked_file("GEMINI.md", "# Gemini\n")
+        gemini_path.unlink()
+        gemini_path.mkdir()
+
+        # 4) Tracked steering file missing in worktree.
+        copilot_path = self.add_tracked_file("COPILOT.md", "# Copilot\n")
+        copilot_path.unlink()
+
+        # 5) Vendored symlink steering file must remain excluded and NOT reported.
+        vendor_agents = self.repo / "node_modules/pkg/AGENTS.md"
+        vendor_agents.parent.mkdir(parents=True, exist_ok=True)
+        vendor_agents.symlink_to(outside)
+        self.run_command(["git", "add", "-f", "node_modules/pkg/AGENTS.md"], self.repo)
+
+        expected = ["AGENTS.md", "COPILOT.md", "GEMINI.md", "docs/CLAUDE.md"]
+
+        # 6) Unreadable steering file (chmod 000) when not running as root.
+        codex_path = self.add_tracked_file("CODEX.md", "# Codex\n")
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            codex_path.chmod(0o000)
+            self.addCleanup(lambda: codex_path.chmod(0o644) if codex_path.exists() else None)
+            expected = sorted(expected + ["CODEX.md"])
+
+        # Dry-run JSON reports skipped_steering_files without failing the write or leaking outside paths.
+        dry_json_res = self.extract("write", "--stdin", "--dry-run", "--json", stdin_text=raw_cand)
+        self.assertNotIn(str(self.repo), dry_json_res.stdout)
+        self.assertNotIn(str(outside), dry_json_res.stdout)
+        dry_data = json.loads(dry_json_res.stdout)
+        self.assertEqual(dry_data["status"], "ok")
+        self.assertEqual(dry_data["skipped_steering_files"], expected)
+
+        # Dry-run text reports every skipped steering file without failing.
+        dry_text_res = self.extract("write", "--stdin", "--dry-run", stdin_text=raw_cand)
+        self.assertNotIn(str(self.repo), dry_text_res.stdout)
+        self.assertIn("skipped steering", dry_text_res.stdout)
+        for path_label in expected:
+            self.assertIn(path_label, dry_text_res.stdout)
+
+        # Real write succeeds (exit 0), writes the approved asset, and still reports skipped_steering_files.
+        wr_res = self.extract("write", "--stdin", "--approve", cand["id"], "--json", stdin_text=raw_cand)
+        wr_data = json.loads(wr_res.stdout)
+        self.assertEqual(wr_data["status"], "ok")
+        self.assertTrue(wr_data["results"][0]["written"])
+        self.assertEqual(wr_data["skipped_steering_files"], expected)
+        self.assertTrue((self.local / "references/steering-diag.md").is_file())
 
 
 if __name__ == "__main__":
