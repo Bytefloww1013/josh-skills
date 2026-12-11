@@ -34,7 +34,7 @@ python3 tests/test_antigravity_plugin_install.py
 
 ### PR review
 
-`.github/workflows/opencode-pr.yml` reviews this repo's pull requests with [ByteMark](https://github.com/Bytefloww1013/ByteMark), pinned to a commit SHA of its `v1` tag. It needs the `ANTHROPIC_API_KEY` and `OPENCODE_API_KEY` Actions secrets. home-repo's `docs/agents/review-models.md` lists the models and how ByteMark picks one.
+`.github/workflows/opencode-pr.yml` reviews this repo's pull requests with [ByteMark](https://github.com/Bytefloww1013/ByteMark), pinned to the commit SHA of its `v2.0.0` release tag. It needs the `ANTHROPIC_API_KEY` and `OPENCODE_API_KEY` Actions secrets. home-repo's `docs/agents/review-models.md` lists the models and how ByteMark picks one.
 
 ### BPHS
 
