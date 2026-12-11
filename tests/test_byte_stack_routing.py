@@ -1329,5 +1329,15 @@ class Tier2RoutingTests(unittest.TestCase):
         ast.parse(this_file.read_text(encoding="utf-8"), filename=str(this_file), feature_version=(3, 9))
 
 
+class UntrustedContentRoutingTests(unittest.TestCase):
+    def test_untrusted_content_lives_as_reference_and_visual_parity_links_it(self):
+        ref_path = BYTE_STACK_SKILLS / "bmode/references/untrusted-content.md"
+        self.assertTrue(ref_path.is_file(), f"missing reference: {ref_path}")
+        self.assertFalse((BYTE_STACK_SKILLS / "untrusted-content").exists())
+
+        visual_parity = (BYTE_STACK_SKILLS / "bmode/playbooks/visual-parity.md").read_text(encoding="utf-8")
+        self.assertIn("references/untrusted-content.md", visual_parity)
+
+
 if __name__ == "__main__":
     unittest.main()

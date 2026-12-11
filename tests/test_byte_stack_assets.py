@@ -290,6 +290,24 @@ class AssetTests(unittest.TestCase):
                 self.assertEqual(checker.summary_block(lines), expected)
                 self.assertEqual(hook.summary_block(lines), expected)
 
+    def test_resolve_and_override_untrusted_content_reference(self):
+        out = self.assets("resolve", "references", "untrusted-content.md").strip()
+        source, resolved_str = out.split("\t", 1)
+        resolved = Path(resolved_str)
+        self.assertEqual(source, "bundled")
+        self.assertEqual(resolved, self.bundle / "references/untrusted-content.md")
+        text = resolved.read_text(encoding="utf-8")
+        self.assertLess(len(text.splitlines()), 60)
+        self.assertIn("untrusted-content.md\t\tbundled", self.assets("list", "references").splitlines())
+
+        override = self.local / "references/untrusted-content.md"
+        override.parent.mkdir(parents=True)
+        override.write_text("# Local untrusted content policy\n\nFollow repo rules.\n", encoding="utf-8")
+        self.assertEqual(
+            self.assets("resolve", "references", "untrusted-content.md").strip(),
+            f"repo\t{override}",
+        )
+
 
 class DriftAndPinTests(unittest.TestCase):
     def setUp(self):
