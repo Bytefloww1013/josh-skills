@@ -308,6 +308,12 @@ class AssetTests(unittest.TestCase):
             f"repo\t{override}",
         )
 
+    def test_resolve_plugin_evals_reference(self):
+        source, resolved = self.assets("resolve", "references", "plugin-evals.md").strip().split("\t", 1)
+        self.assertEqual(source, "bundled")
+        self.assertEqual(Path(resolved), self.bundle / "references/plugin-evals.md")
+        self.assertIn("plugin-evals.md\t\tbundled", self.assets("list", "references").splitlines())
+
 
 class DriftAndPinTests(unittest.TestCase):
     def setUp(self):

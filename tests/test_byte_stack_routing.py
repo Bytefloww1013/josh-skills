@@ -1402,5 +1402,92 @@ class CustomSkillRoutingTests(unittest.TestCase):
             )
 
 
+ALLOWED_SKILL_FRONTMATTER_KEYS = frozenset({
+    "name",
+    "description",
+    "allowed-tools",
+    "disable-model-invocation",
+    "argument-hint",
+    "paths",
+})
+
+
+def find_disallowed_skill_frontmatter_keys(skills_dir: Path) -> list[str]:
+    """Return errors for top-level SKILL.md frontmatter keys outside the six-key allowlist."""
+    if not skills_dir.is_dir():
+        return [f"skills directory does not exist: {skills_dir}"]
+    skill_files = sorted(skills_dir.glob("*/SKILL.md"))
+    if not skill_files:
+        return [f"no SKILL.md files found under {skills_dir}"]
+
+    errors: list[str] = []
+    for skill_md in skill_files:
+        skill_name = skill_md.parent.name
+        try:
+            meta, _ = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
+        except ValueError as exc:
+            errors.append(f"{skill_name}: {exc}")
+            continue
+        disallowed = sorted(set(meta) - ALLOWED_SKILL_FRONTMATTER_KEYS)
+        if disallowed:
+            errors.append(
+                f"{skill_name}: disallowed top-level SKILL.md frontmatter keys: {', '.join(disallowed)}"
+            )
+    return errors
+
+
+class SkillFrontmatterAllowlistTests(unittest.TestCase):
+    def test_byte_stack_and_custom_skills_use_allowed_frontmatter_keys_only(self):
+        playbook = (BYTE_STACK_SKILLS / "bmode/playbooks/authoring-a-skill.md").read_text(encoding="utf-8")
+        for key in sorted(ALLOWED_SKILL_FRONTMATTER_KEYS):
+            self.assertIn(f"`{key}:`", playbook)
+        for label, skills_dir in (("byte-stack", BYTE_STACK_SKILLS), ("custom", CUSTOM_SKILLS)):
+            with self.subTest(scope=label):
+                errors = find_disallowed_skill_frontmatter_keys(skills_dir)
+                self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_synthetic_vendor_runtime_pins_and_hostile_neighbours_fail(self):
+        cases = (
+            ("disallowed top-level SKILL.md frontmatter keys: model", "model: claude-sonnet-4-5"),
+            ("disallowed top-level SKILL.md frontmatter keys: temperature", "temperature: 0.2"),
+            ("disallowed top-level SKILL.md frontmatter keys: max_turns", "max_turns: 10"),
+            ("disallowed top-level SKILL.md frontmatter keys: context", "context: fork"),
+            ("disallowed top-level SKILL.md frontmatter keys: tools", 'tools: ["Read"]'),
+            ("disallowed top-level SKILL.md frontmatter keys: tools", "tools:\n  - Read"),
+            ("disallowed top-level SKILL.md frontmatter keys: metadata", 'metadata: "extra"'),
+            ("disallowed top-level SKILL.md frontmatter keys: allowed_tools", 'allowed_tools: "Read"'),
+            ("disallowed top-level SKILL.md frontmatter keys: path", 'path: "**/*.py"'),
+            ("unexpected indented YAML line", "metadata:\n  author: x"),
+        )
+        for expected, line in cases:
+            with self.subTest(expected=expected, line=line):
+                with tempfile.TemporaryDirectory() as tmp:
+                    skills_dir = Path(tmp) / "skills"
+                    skill_dir = skills_dir / "bad-skill"
+                    skill_dir.mkdir(parents=True)
+                    (skill_dir / "SKILL.md").write_text(
+                        "---\n"
+                        "name: bad-skill\n"
+                        'description: "Skill with disallowed top-level key."\n'
+                        f"{line}\n"
+                        "---\n\n"
+                        "# Bad skill\n",
+                        encoding="utf-8",
+                    )
+                    errors = find_disallowed_skill_frontmatter_keys(skills_dir)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(expected, errors[0])
+
+
+class PluginEvalsReferenceTests(unittest.TestCase):
+    def test_plugin_evals_lives_as_reference_linked_from_eval(self):
+        ref_path = BYTE_STACK_SKILLS / "bmode/references/plugin-evals.md"
+        self.assertTrue(ref_path.is_file(), f"missing reference: {ref_path}")
+        self.assertFalse((BYTE_STACK_SKILLS / "plugin-evals").exists())
+
+        eval_playbook = (BYTE_STACK_SKILLS / "bmode/playbooks/eval.md").read_text(encoding="utf-8")
+        self.assertIn("references/plugin-evals.md", eval_playbook)
+
+
 if __name__ == "__main__":
     unittest.main()

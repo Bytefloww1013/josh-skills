@@ -21,6 +21,6 @@ When a new internal API replaces an old one, move every caller to the new API an
 - The project can absorb coordinated breaking changes
 - The new API is part of a simplification or refactor initiative
 
-**When it doesn't:** external users depend on the old shape: a published package, a public HTTP API, a stored data format, or a webhook another system calls. Follow the project's versioning and deprecation rules for those.
+**When it doesn't:** external users depend on the old shape: a published package, a public HTTP API, a stored data format, or a webhook another system calls. Under Hyrum's Law, assume external users rely on every observable behavior of those interfaces, and follow the project's versioning and deprecation rules.
 
 Related: [Outcome-Oriented Execution](../principle-outcome-oriented-execution/SKILL.md) says to leave no compatibility shim behind in a phased migration.
