@@ -1,13 +1,11 @@
 ---
 name: accessibility-audit
-description: "Run live WCAG 2.2 AA accessibility audits against rendered web pages with axe-core and pa11y using a fail-closed script, and track manual keyboard, zoom, contrast, and screen-reader checks separately. Use when auditing a running URL or rendered DOM for WCAG 2.2 AA defects. Not for static UI code review (use skills/Third-Party/web-design-guidelines/SKILL.md), multi-dimension technical design audits (use skills/Third-Party/impeccable/reference/audit.md), or PR diff UX review (use skills/Third-Party/review-team/reviewers/product-ux-accessibility-reviewer.md)."
+description: "Run live WCAG 2.2 AA accessibility audits against rendered web pages with axe-core and pa11y using a fail-closed script, and track manual keyboard, zoom, contrast, and screen-reader checks separately. Use when auditing a running URL or rendered DOM for WCAG 2.2 AA defects. Not for static UI code review (use `web-design-guidelines`), multi-dimension design audits (use `impeccable`), or PR diff UX review (use `review-team`)."
 ---
 
 # Accessibility audit
 
 Audit a running web page against WCAG 2.2 AA with automated browser scans and explicit manual checks.
-
-This skill is not for static UI guideline reviews (`skills/Third-Party/web-design-guidelines/SKILL.md`), multi-dimension technical quality audits (`skills/Third-Party/impeccable/reference/audit.md`), or PR diff UX reviews (`skills/Third-Party/review-team/reviewers/product-ux-accessibility-reviewer.md`).
 
 ## Check prerequisites
 
@@ -40,11 +38,12 @@ The script runs both engines:
 
 The script exits non-zero if `node`, `axe`, or `pa11y` is missing, or if either engine fails. It also exits non-zero if either report is missing, empty, or invalid JSON. Never ignore a non-zero exit code or report a partial scan as passing.
 
-When both engines succeed, the script exits with code `0` and prints a JSON summary to stdout with these top-level fields:
+Exit code `0` means both engines ran and wrote valid JSON, not that the page passed. Read `summary.totalFindings` and `engines.axe.incompleteRules` to see what failed or needs manual review. On exit `0`, the script prints a JSON summary to stdout with these top-level fields:
 
-- `engines.axe` and `engines.pa11y` status and counts
+- `engines.axe` tags, tested URLs, counts, and `incompleteRules`
+- `engines.pa11y` standard and counts
 - `findings.axe` and `findings.pa11y` issue lists
-- `summary.automatedChecksOnly` (`true`) and `summary.manualChecksPending`
+- `summary.automatedChecksOnly`, which is always `true`, and `summary.manualChecksPending`
 
 ## Complete manual WCAG 2.2 AA checks
 

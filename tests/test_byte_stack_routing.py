@@ -655,15 +655,18 @@ def load_byte_stack_routing_corpus(
     """Load byte-stack skill descriptions, bmode playbook triggers, and custom skills."""
     docs: dict[str, str] = {}
     user_only_ids: set[str] = set()
-    for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
-        meta, _ = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
-        desc = meta.get("description")
-        if not isinstance(desc, str) or not desc.strip():
-            raise ValueError(f"missing description in {skill_md}")
-        doc_id = f"skill:{skill_md.parent.name}"
-        docs[doc_id] = desc.strip()
-        if meta.get("disable-model-invocation") is True:
-            user_only_ids.add(doc_id)
+    for prefix, directory in (("skill", skills_dir), ("custom", custom_dir)):
+        if directory is None or not directory.is_dir():
+            continue
+        for skill_md in sorted(directory.glob("*/SKILL.md")):
+            meta, _ = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
+            desc = meta.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                raise ValueError(f"missing description in {skill_md}")
+            doc_id = f"{prefix}:{skill_md.parent.name}"
+            docs[doc_id] = desc.strip()
+            if meta.get("disable-model-invocation") is True:
+                user_only_ids.add(doc_id)
 
     assets_mod = _load_assets_module()
     playbooks_dir = skills_dir / "bmode/playbooks"
@@ -672,17 +675,6 @@ def load_byte_stack_routing_corpus(
         if not use_when:
             raise ValueError(f"missing trigger description in {playbook}")
         docs[f"playbook:{playbook.name}"] = use_when
-
-    if custom_dir is not None and custom_dir.is_dir():
-        for skill_md in sorted(custom_dir.glob("*/SKILL.md")):
-            meta, _ = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
-            desc = meta.get("description")
-            if not isinstance(desc, str) or not desc.strip():
-                raise ValueError(f"missing description in {skill_md}")
-            doc_id = f"custom:{skill_md.parent.name}"
-            docs[doc_id] = desc.strip()
-            if meta.get("disable-model-invocation") is True:
-                user_only_ids.add(doc_id)
     return docs, user_only_ids
 
 

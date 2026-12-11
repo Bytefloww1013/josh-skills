@@ -5,10 +5,10 @@ usage() {
 	cat <<'EOF'
 Usage: audit-a11y.sh [--out-dir <dir>] <url>
 
-Run axe-core and pa11y against a live HTTP or HTTPS URL and print a structured
-JSON summary to stdout. The script exits non-zero if a required binary is
-missing, if either engine fails, or if either engine writes missing, empty, or
-invalid JSON.
+Run axe-core and pa11y against a live HTTP or HTTPS URL and print a JSON
+summary to stdout. The script exits non-zero if a required binary is missing,
+if either engine fails, or if either engine fails to write a report or writes
+empty or invalid JSON.
 
 Options:
   -o, --out-dir <dir>  Write axe.json, pa11y.json, and summary.json to <dir>.
@@ -111,10 +111,13 @@ if [ "$missing_tools" -ne 0 ]; then
 	exit 127
 fi
 
-scratch_dir="$(mktemp -d)"
+scratch_dir="$(mktemp -d 2>/dev/null)" || {
+	printf '%s\n' "error: could not create a scratch directory" >&2
+	exit 1
+}
 cleanup() {
 	if [ -n "$scratch_dir" ] && [ -d "$scratch_dir" ]; then
-		rm -rf -- "$scratch_dir"
+		rm -rf -- "$scratch_dir" 2>/dev/null || true
 	fi
 }
 trap cleanup EXIT
@@ -127,29 +130,25 @@ if [ -n "$out_dir" ]; then
 		printf '%s\n' "error: could not create --out-dir" >&2
 		exit 1
 	fi
-	report_dir="$out_dir"
-	summary_json="$report_dir/summary.json"
-else
-	report_dir="$scratch_dir"
-	summary_json=""
+	if ! rm -f -- "$out_dir/axe.json" "$out_dir/pa11y.json" "$out_dir/summary.json" 2>/dev/null; then
+		printf '%s\n' "error: could not clear existing reports in --out-dir" >&2
+		exit 1
+	fi
 fi
 
-axe_json="$report_dir/axe.json"
-pa11y_json="$report_dir/pa11y.json"
+axe_tags="wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
+pa11y_standard="WCAG2AA"
+axe_json="$scratch_dir/axe.json"
+pa11y_json="$scratch_dir/pa11y.json"
 axe_log="$scratch_dir/axe.log"
 axe_err="$scratch_dir/axe.err"
 pa11y_err="$scratch_dir/pa11y.err"
 
-rm -f -- "$axe_json" "$pa11y_json"
-if [ -n "$summary_json" ]; then
-	rm -f -- "$summary_json"
-fi
-
 axe_status=0
-axe "$url" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa --save "$axe_json" >"$axe_log" 2>"$axe_err" || axe_status=$?
+{ axe "$url" --tags "$axe_tags" --dir "$scratch_dir" --save axe.json >"$axe_log"; } 2>"$axe_err" || axe_status=$?
 
 pa11y_status=0
-pa11y --standard WCAG2AA --reporter json "$url" >"$pa11y_json" 2>"$pa11y_err" || pa11y_status=$?
+{ pa11y --standard "$pa11y_standard" --reporter json "$url" >"$pa11y_json"; } 2>"$pa11y_err" || pa11y_status=$?
 
 engine_failed=0
 if [ "$axe_status" -ne 0 ]; then
@@ -166,13 +165,28 @@ fi
 
 node -e '
 const fs = require("node:fs");
+const path = require("node:path");
 
-const [axePath, pa11yPath, pa11yStatusRaw, targetUrl, summaryPath] = process.argv.slice(1);
+const [axePath, pa11yPath, pa11yStatusRaw, targetUrl, outDir, axeTagsRaw, pa11yStandard] = process.argv.slice(1);
 const pa11yStatus = Number.parseInt(pa11yStatusRaw, 10);
 
 function fail(message) {
 	process.stderr.write("error: " + message + "\n");
 	process.exit(1);
+}
+
+function stripCredentials(rawUrl) {
+	try {
+		const parsed = new URL(rawUrl);
+		if (!parsed.username && !parsed.password) {
+			return rawUrl;
+		}
+		parsed.username = "";
+		parsed.password = "";
+		return parsed.toString();
+	} catch {
+		return rawUrl;
+	}
 }
 
 function readJsonReport(filePath, engineName) {
@@ -213,6 +227,8 @@ if (Array.isArray(axeRaw)) {
 }
 
 const axeFindings = [];
+const axeTestedUrls = [];
+const axeIncompleteRules = [];
 let axePassCount = 0;
 let axeIncompleteCount = 0;
 
@@ -220,11 +236,22 @@ for (const run of axeRuns) {
 	if (!isPlainObject(run) || !Array.isArray(run.violations)) {
 		fail("axe report entry is missing a violations array");
 	}
+	if (typeof run.url === "string" && run.url.trim()) {
+		const testedUrl = stripCredentials(run.url.trim());
+		if (!axeTestedUrls.includes(testedUrl)) {
+			axeTestedUrls.push(testedUrl);
+		}
+	}
 	if (Array.isArray(run.passes)) {
 		axePassCount += run.passes.length;
 	}
 	if (Array.isArray(run.incomplete)) {
 		axeIncompleteCount += run.incomplete.length;
+		for (const item of run.incomplete) {
+			if (isPlainObject(item) && typeof item.id === "string" && item.id && !axeIncompleteRules.includes(item.id)) {
+				axeIncompleteRules.push(item.id);
+			}
+		}
 	}
 	for (const violation of run.violations) {
 		if (!isPlainObject(violation)) {
@@ -286,18 +313,21 @@ for (const item of pa11yRaw) {
 }
 
 const report = {
-	url: targetUrl,
-	standard: "WCAG 2.2 AA",
+	url: stripCredentials(targetUrl),
 	status: "complete",
 	engines: {
 		axe: {
 			status: "ok",
+			tags: axeTagsRaw.split(","),
+			testedUrls: axeTestedUrls,
 			violationCount: axeFindings.length,
 			incompleteCount: axeIncompleteCount,
+			incompleteRules: axeIncompleteRules,
 			passCount: axePassCount,
 		},
 		pa11y: {
 			status: "ok",
+			standard: pa11yStandard,
 			issueCount: pa11yFindings.length,
 			errorCount: pa11yErrors,
 			warningCount: pa11yWarnings,
@@ -318,12 +348,19 @@ const report = {
 };
 
 const output = JSON.stringify(report, null, 2) + "\n";
-if (summaryPath) {
+if (outDir) {
 	try {
-		fs.writeFileSync(summaryPath, output, "utf8");
+		fs.copyFileSync(axePath, path.join(outDir, "axe.json"));
+		fs.copyFileSync(pa11yPath, path.join(outDir, "pa11y.json"));
+		fs.writeFileSync(path.join(outDir, "summary.json"), output, "utf8");
 	} catch {
-		fail("could not write summary report");
+		for (const name of ["axe.json", "pa11y.json", "summary.json"]) {
+			try {
+				fs.rmSync(path.join(outDir, name), { force: true });
+			} catch {}
+		}
+		fail("could not write reports to --out-dir");
 	}
 }
 process.stdout.write(output);
-' -- "$axe_json" "$pa11y_json" "$pa11y_status" "$url" "$summary_json"
+' -- "$axe_json" "$pa11y_json" "$pa11y_status" "$url" "$out_dir" "$axe_tags" "$pa11y_standard"
