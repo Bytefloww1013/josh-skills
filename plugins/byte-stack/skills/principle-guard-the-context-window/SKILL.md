@@ -1,6 +1,6 @@
 ---
 name: principle-guard-the-context-window
-description: "Apply when context is filling up: large outputs, multi-file reads, codebase searches, doc lookups, long research, or fan-out planning. Route bulk to subagents and keep summaries in the main thread, not raw payloads."
+description: "Apply before or while context fills: large outputs, long files, repeated reads, multi-file reads, codebase searches, doc lookups, long research, or fan-out planning. Route bulk to subagents and keep summaries in the main thread, not raw payloads."
 ---
 
 # Guard the Context Window
@@ -15,7 +15,7 @@ Treat the context window as a budget. Spend the main thread's context on decisio
 - **Use the cheapest tool that answers.** A code index query before a file read, a line range before the whole file, a count or a filtered search before a dump.
 - **Don't reread.** Keep what you learned in a note or the todolist instead of opening the same file again.
 - **Load a skill only for the step that needs it.** A loaded skill body stays in context for the session.
-- **Keep reasoning proportionate.** Skip long reasoning on routine steps because reasoning stays in context.
+- **Keep reasoning proportionate.** Routine steps don't need long reasoning.
 - **Keep mod and plugin development in its own session.** Each reload re-adds the skill list.
 - **Cap each subagent.** Give every brief a file and turn limit. A subagent with no cap spends tokens with nothing to show for it.
 - **Run a queue in fresh children.** A coordinator keeps the queue and one result line per issue, runs each issue in its own fresh child ([josh-skills #25](https://github.com/Bytefloww1013/josh-skills/issues/25)) and reads each report's `## Summary` (`check-report.py --summary`), not the whole file. In Claude Code the handoff guard enforces it: a coordinator's budget (`COORDINATOR_AT`, default 200k tokens) ends in a handoff, after which delegate tools stay blocked, and Bash output is capped at 4 KB.

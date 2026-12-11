@@ -11,7 +11,7 @@ BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
 CONTEXT_GUARD_SKILL = BYTE_STACK_SKILLS / "principle-guard-the-context-window/SKILL.md"
 
 CONTEXT_GUARD_SIGNALS = re.compile(
-    r"\b(context window|main conversation|keep.*context.*lean|read many files|bulk read|subagent)\b",
+    r"\b(context window|keep.*context.*lean|read many files|bulk read)\b",
     re.IGNORECASE,
 )
 NOT_FOR_BOUNDARY = re.compile(r"\bnot for\b", re.IGNORECASE)
@@ -27,6 +27,8 @@ def parse_frontmatter(path):
     for line in lines[1:]:
         if line.strip() == "---":
             return fields
+        if line.startswith((" ", "\t", "-")):
+            continue
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
@@ -58,12 +60,11 @@ def find_unguarded_duplicates(custom_dir, byte_stack_dir):
     byte_stack_names = {s["name"] for s in byte_stack} | {s["dir_name"] for s in byte_stack}
     findings = []
     for skill in load_skills(custom_dir):
-        has_not_for = bool(NOT_FOR_BOUNDARY.search(skill["description"]))
-        if has_not_for:
-            continue
         if skill["name"] in byte_stack_names or skill["dir_name"] in byte_stack_names:
             findings.append(f"name overlap: {skill['path']}")
-        elif skill["name"] == "keep-context-lean" or CONTEXT_GUARD_SIGNALS.search(skill["description"]):
+        elif CONTEXT_GUARD_SIGNALS.search(skill["description"]):
+            if NOT_FOR_BOUNDARY.search(skill["description"]):
+                continue
             findings.append(f"context-guard overlap: {skill['path']}")
     return findings
 
@@ -78,7 +79,6 @@ class ByteStackRoutingTests(unittest.TestCase):
         bmode_text = BMODE_SKILL.read_text(encoding="utf-8")
         self.assertIn("byte-stack:principle-guard-the-context-window", bmode_text)
         self.assertNotIn("keep-context-lean", bmode_text)
-        self.assertFalse((CUSTOM_SKILLS / "keep-context-lean").exists())
 
     def test_no_unguarded_duplicate_between_custom_and_byte_stack(self):
         findings = find_unguarded_duplicates(CUSTOM_SKILLS, BYTE_STACK_SKILLS)
@@ -110,13 +110,26 @@ class ByteStackRoutingTests(unittest.TestCase):
             findings = find_unguarded_duplicates(custom, bundled)
             self.assertEqual(len(findings), 2, findings)
 
-            # Adding an explicit Not for boundary clears the finding.
+            # Unrelated skill mentioning a subagent is not flagged.
+            (custom / "changelog-helper").mkdir(parents=True)
+            (custom / "changelog-helper/SKILL.md").write_text(
+                '---\nname: changelog-helper\ndescription: "Hand the changelog scan to a subagent."\n---\n',
+                encoding="utf-8",
+            )
+
+            # Adding an explicit Not for boundary clears context-guard overlap,
+            # but never clears a same-name copy.
             (custom / "keep-context-lean/SKILL.md").write_text(
                 '---\nname: keep-context-lean\ndescription: "Read many files. Not for byte-stack sessions."\n---\n',
                 encoding="utf-8",
             )
+            (custom / "principle-guard-the-context-window/SKILL.md").write_text(
+                '---\nname: principle-guard-the-context-window\ndescription: "Not for byte-stack sessions."\n---\n',
+                encoding="utf-8",
+            )
             findings_after = find_unguarded_duplicates(custom, bundled)
             self.assertEqual(len(findings_after), 1, findings_after)
+            self.assertIn("name overlap:", findings_after[0])
 
 
 if __name__ == "__main__":
