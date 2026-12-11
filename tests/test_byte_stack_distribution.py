@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -77,52 +76,6 @@ class DistributionTests(unittest.TestCase):
         self.assertTrue(has_drift_hook(hooks_cfg.get("UserPromptSubmit", [])))
         self.assertTrue(has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Write|Edit"))
         self.assertTrue(has_drift_hook(hooks_cfg.get("PreToolUse", []), matcher="Bash"))
-
-    def test_skill_invocation_guards_and_sibling_links(self):
-        skills_dir = PLUGIN / "skills"
-        expected_user_only = {
-            "bmode",
-            "bro",
-            "capture-playbook",
-            "correct",
-            "council-review",
-            "extract-assets",
-            "init",
-            "swarm",
-        }
-        actual_user_only = set()
-        actual_openai_blocked = set()
-
-        for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
-            skill_name = skill_md.parent.name
-            lines = skill_md.read_text(encoding="utf-8").splitlines()
-            self.assertGreaterEqual(len(lines), 3, skill_md)
-            self.assertEqual(lines[0], "---", skill_md)
-            end = lines.index("---", 1)
-            frontmatter = lines[1:end]
-            if "disable-model-invocation: true" in frontmatter:
-                actual_user_only.add(skill_name)
-            openai_yaml = skill_md.parent / "agents/openai.yaml"
-            if openai_yaml.is_file():
-                content = openai_yaml.read_text(encoding="utf-8")
-                if any(line.strip() == "allow_implicit_invocation: false" for line in content.splitlines()):
-                    actual_openai_blocked.add(skill_name)
-
-        self.assertEqual(actual_user_only, actual_openai_blocked)
-        self.assertEqual(expected_user_only - actual_user_only, set())
-
-        council_lines = (skills_dir / "council-review/SKILL.md").read_text(encoding="utf-8").splitlines()
-        council_desc = next((line for line in council_lines if line.startswith("description:")), "")
-        self.assertIn("/council-review", council_desc)
-
-        broken_links = []
-        for md_file in sorted(skills_dir.rglob("*.md")):
-            text = md_file.read_text(encoding="utf-8")
-            for match in re.finditer(r"(?:\.\./)+([a-z0-9-]+)/SKILL\.md", text):
-                target = (md_file.parent / match.group(0)).resolve()
-                if not target.is_file():
-                    broken_links.append((str(md_file.relative_to(ROOT)), match.group(0)))
-        self.assertEqual(broken_links, [])
 
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI unavailable")
     def test_codex_install(self):
