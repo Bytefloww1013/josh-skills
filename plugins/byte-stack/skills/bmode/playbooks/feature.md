@@ -1,3 +1,9 @@
+---
+skills: in-your-own-words, unslop
+principles: principle-foundational-thinking, principle-boundary-discipline, principle-prove-it-works
+optional-companions: architect
+---
+
 # Feature
 
 Use when: Build new behavior or change an existing user flow.

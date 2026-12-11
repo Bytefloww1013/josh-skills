@@ -1,3 +1,8 @@
+---
+skills: unslop
+principles: principle-prove-it-works
+---
+
 # Investigation
 
 Use when: Answer a read-only question about the repository or explain a behavior with file and symbol citations. Not for subsystem architecture walkthroughs or layering questions (use how).

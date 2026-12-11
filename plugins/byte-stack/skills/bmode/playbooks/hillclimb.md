@@ -1,3 +1,7 @@
+---
+principles: principle-explain-the-number, principle-prove-it-works
+---
+
 # Hillclimb
 
 Use when: Improve a metric iteratively against a defined target.

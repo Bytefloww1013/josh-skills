@@ -15,6 +15,8 @@ import tempfile
 KINDS = ("playbooks", "workflows", "references", "scripts")
 SKILL = Path(__file__).resolve().parents[1]
 FRONTMATTER_KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+EXPAND_SECTIONS = ("skills", "principles", "optional-companions")
+SKILL_REF_RE = re.compile(r"^(?:(?P<plugin>[a-z0-9][a-z0-9-]*):)?(?P<slug>[a-z0-9][a-z0-9-]*)$")
 MANIFEST_SCHEMA_VERSION = 1
 MAX_SCAN_BYTES = 1024 * 1024
 SKIP_SCAN_DIRS = frozenset({".git", "__pycache__"})
@@ -179,6 +181,154 @@ def resolve(cwd, kind, key, owner=SKILL):
             continue
         return source, path
     raise KeyError(key)
+
+
+def parse_skill_list(raw_value, field_name, path):
+    """Parse a comma-separated scalar frontmatter value into validated skill references."""
+    text = raw_value.strip()
+    if not text:
+        return []
+    refs = []
+    seen = set()
+    for part in text.split(","):
+        ref = part.strip()
+        if not ref or not SKILL_REF_RE.fullmatch(ref):
+            raise ValueError(f"invalid frontmatter {field_name} entry: {path}")
+        if ref not in seen:
+            seen.add(ref)
+            refs.append(ref)
+    return refs
+
+
+def _plugin_name(plugin_root):
+    """Return the plugin name for plugin_root from cache path, manifest, or directory name."""
+    parts = cache_path_components(plugin_root)
+    if parts is not None:
+        return parts[1]
+    for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
+        manifest = plugin_root / rel
+        if not manifest.is_file() or manifest.is_symlink():
+            continue
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"].strip():
+            return data["name"].strip()
+    return plugin_root.name
+
+
+def _load_claude_plugins_map():
+    """Return the raw plugins mapping from Claude Code's installed_plugins.json, or {}."""
+    reg_path = claude_config_dir() / "plugins" / "installed_plugins.json"
+    if not os.path.lexists(reg_path):
+        return {}
+    try:
+        data = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    return plugins if isinstance(plugins, dict) else {}
+
+
+def _select_claude_plugin_root(plugins_map, plugin_name, project):
+    """Return the installed plugin root for plugin_name from a loaded Claude plugins map, or None."""
+    records = []
+    for plugin_id, entries in plugins_map.items():
+        if not isinstance(plugin_id, str):
+            continue
+        if plugin_id != plugin_name and not plugin_id.startswith(f"{plugin_name}@"):
+            continue
+        entry_list = [entries] if isinstance(entries, dict) else entries
+        if not isinstance(entry_list, list):
+            continue
+        for rec in entry_list:
+            try:
+                records.append(_claude_record(plugin_id, rec, "Claude Code installed_plugins.json"))
+            except RegistryError:
+                continue
+    selected = effective_claude_install(records, project)
+    return selected["plugin_root"] if selected is not None else None
+
+
+def _discover_codex_plugin_skill(plugin_root, plugin_name, slug):
+    """Find SKILL.md for plugin_name/slug in the same Codex cache marketplace, or None."""
+    parts = cache_path_components(plugin_root)
+    if parts is None:
+        return None
+    plugin_dir = codex_home_dir() / "plugins" / "cache" / parts[0] / plugin_name
+    if not os.path.lexists(plugin_dir) or plugin_dir.is_symlink() or not plugin_dir.is_dir():
+        return None
+    for version_dir in sorted(plugin_dir.iterdir(), reverse=True):
+        if version_dir.is_symlink() or not version_dir.is_dir():
+            continue
+        if (version_dir / ".orphaned_at").exists():
+            continue
+        skills_dir = version_dir / "skills"
+        if skills_dir.is_symlink() or not skills_dir.is_dir():
+            continue
+        candidate = checked(skills_dir, [slug, "SKILL.md"])
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_skill_ref(owner, ref, plugin_root, own_plugin, project, claude_cache):
+    """Lazily resolve one skill reference to its SKILL.md path or None."""
+    match = SKILL_REF_RE.fullmatch(ref)
+    plugin = match.group("plugin")
+    slug = match.group("slug")
+    if plugin is None or (own_plugin is not None and plugin == own_plugin):
+        candidate = checked(owner.parent, [slug, "SKILL.md"])
+        return (candidate if candidate.is_file() else None), claude_cache
+    if plugin_root is None:
+        candidate = checked(owner.parent, [slug, "SKILL.md"])
+        return (candidate if candidate.is_file() else None), claude_cache
+    sibling_root = plugin_root.parent / plugin
+    if not sibling_root.is_symlink() and sibling_root.is_dir():
+        sibling_skills = sibling_root / "skills"
+        if not sibling_skills.is_symlink() and sibling_skills.is_dir():
+            candidate = checked(sibling_skills, [slug, "SKILL.md"])
+            if candidate.is_file():
+                return candidate, claude_cache
+    if cache_path_components(plugin_root) is not None:
+        if _is_under(owner, claude_config_dir() / "plugins"):
+            if claude_cache is None:
+                claude_cache = _load_claude_plugins_map()
+            target_root = _select_claude_plugin_root(claude_cache, plugin, project)
+            if target_root is not None and not target_root.is_symlink():
+                skills_dir = target_root / "skills"
+                if not skills_dir.is_symlink() and skills_dir.is_dir():
+                    candidate = checked(skills_dir, [slug, "SKILL.md"])
+                    if candidate.is_file():
+                        return candidate, claude_cache
+        elif _is_under(owner, codex_home_dir() / "plugins"):
+            candidate = _discover_codex_plugin_skill(plugin_root, plugin, slug)
+            if candidate is not None:
+                return candidate, claude_cache
+    return None, claude_cache
+
+
+def expand_playbook(cwd, key, owner=SKILL, project=None):
+    """Resolve a playbook and lazily expand its declared skills, principles, and optional companions."""
+    source, path = resolve(cwd, "playbooks", key, owner)
+    content = path.read_text(encoding="utf-8")
+    meta, _ = parse_frontmatter(content, path)
+    plugin_root = infer_plugin_root(owner)
+    own_plugin = _plugin_name(plugin_root) if plugin_root is not None else None
+    claude_cache = None
+    entries = []
+    for section in EXPAND_SECTIONS:
+        raw_value = meta.get(section, "")
+        for ref in parse_skill_list(raw_value, section, path):
+            resolved, claude_cache = _resolve_skill_ref(
+                owner, ref, plugin_root, own_plugin, project or cwd, claude_cache
+            )
+            if resolved is not None:
+                entries.append((section, ref, "installed", resolved))
+            else:
+                entries.append((section, ref, "missing", None))
+    return source, path, entries
 
 
 def catalog(cwd, kind, owner):
@@ -922,6 +1072,10 @@ def main():
     get = commands.add_parser("resolve")
     get.add_argument("kind", choices=KINDS)
     get.add_argument("key")
+    exp = commands.add_parser("expand", help="resolve a playbook and its declared skills, principles, and companions")
+    exp.add_argument("kind", choices=("playbooks",))
+    exp.add_argument("key")
+    exp.add_argument("--strict", action="store_true", help="exit 1 if any declared skill is missing")
     rec = commands.add_parser("record", help="record loaded bmode asset hashes and watched rule files")
     rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
     rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
@@ -952,6 +1106,22 @@ def main():
                 keys = ", ".join(sorted(catalog(args.cwd, kind, owner))) or "(none)"
                 parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
             print(f"{source}\t{path}")
+        elif args.command == "expand":
+            try:
+                source, path, entries = expand_playbook(args.cwd, args.key, owner, project=project)
+            except KeyError:
+                keys = ", ".join(sorted(catalog(args.cwd, kind, owner))) or "(none)"
+                parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
+            print(f"{source}\t{path}")
+            missing = []
+            for section, ref, status, skill_path in entries:
+                if status == "installed":
+                    print(f"{section}\t{ref}\t{status}\t{skill_path}")
+                else:
+                    print(f"{section}\t{ref}\t{status}")
+                    missing.append(ref)
+            if args.strict and missing:
+                parser.exit(1, f"missing declared skill(s): {', '.join(missing)}\n")
         elif args.command == "record":
             out_path, manifest, superseded = record_manifest(args.cwd, owner, args.out, args.watch, project)
             if out_path is None:

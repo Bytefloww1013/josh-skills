@@ -1,3 +1,8 @@
+---
+skills: unslop
+principles: principle-fix-root-causes, principle-prove-it-works
+---
+
 # Runtime forensics
 
 Use when: Diagnose an observed failure in a running process.

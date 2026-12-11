@@ -1,3 +1,7 @@
+---
+principles: principle-fix-root-causes, principle-prove-it-works
+---
+
 # Babysit
 
 Use when: Monitor a PR through its required checks and review.

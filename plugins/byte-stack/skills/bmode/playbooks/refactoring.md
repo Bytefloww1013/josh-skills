@@ -1,3 +1,9 @@
+---
+skills: how, blast-radius
+principles: principle-subtract-before-you-add, principle-laziness-protocol, principle-minimize-reader-load, principle-migrate-callers-then-delete-legacy-apis, principle-test-behavior-not-implementation
+optional-companions: arch-skills:state-machine-audit
+---
+
 # Refactoring
 
 Use when: Restructure an implementation while preserving its behavior.

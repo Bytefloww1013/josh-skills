@@ -1,3 +1,7 @@
+---
+principles: principle-prove-it-works
+---
+
 # Worktree cleanup
 
 Use when: Clean up completed worktrees.

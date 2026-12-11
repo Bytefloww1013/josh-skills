@@ -1,3 +1,7 @@
+---
+principles: principle-separate-before-serializing-shared-state, principle-guard-the-context-window, principle-prove-it-works
+---
+
 # Orchestrate
 
 Use when: Coordinate independent work across multiple tasks.

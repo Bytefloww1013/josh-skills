@@ -1,3 +1,8 @@
+---
+skills: unslop
+principles: principle-explain-the-number, principle-fix-root-causes, principle-prove-it-works
+---
+
 # Perf issue
 
 Use when: Investigate a measured performance regression.

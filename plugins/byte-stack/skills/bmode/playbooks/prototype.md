@@ -1,3 +1,9 @@
+---
+skills: unslop
+principles: principle-exhaust-the-design-space, principle-experience-first
+optional-companions: architect
+---
+
 # Prototype
 
 Use when: Test an uncertain design using a disposable implementation.

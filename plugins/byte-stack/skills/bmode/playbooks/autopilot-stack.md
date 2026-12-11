@@ -1,3 +1,7 @@
+---
+principles: principle-sequence-verifiable-units, principle-prove-it-works
+---
+
 # Autopilot stack
 
 Use when: Prepare a series of reviewed changes for handoff before merge.

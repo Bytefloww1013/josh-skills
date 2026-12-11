@@ -886,5 +886,222 @@ class DriftAndPinTests(unittest.TestCase):
                 self.assertIn("usage error", err)
 
 
+class ExpandPlaybookTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.repo = self.temp / "repo"
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.local = self.repo / ".byte-stack"
+        self.selective = self.temp / "selective/skills/bmode"
+        shutil.copytree(SKILLS / "bmode", self.selective)
+
+    def run_assets(self, resolver, *args, cwd=None, code=0, env=None):
+        result = subprocess.run(
+            [sys.executable, "-I", str(resolver), *args],
+            cwd=cwd or self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        return result.stdout, result.stderr
+
+    def test_expand_full_install_strict_and_investigation_read_only(self):
+        resolver = SKILLS / "bmode/scripts/assets.py"
+        out, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring", "--strict")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"bundled\t{SKILLS / 'bmode/playbooks/refactoring.md'}")
+        rows = [line.split("\t") for line in lines[1:]]
+        by_ref = {row[1]: row for row in rows}
+        self.assertEqual(by_ref["blast-radius"][0], "skills")
+        self.assertEqual(by_ref["blast-radius"][2], "installed")
+        self.assertEqual(Path(by_ref["blast-radius"][3]), SKILLS / "blast-radius/SKILL.md")
+        self.assertEqual(by_ref["principle-laziness-protocol"][0], "principles")
+        self.assertEqual(by_ref["principle-laziness-protocol"][2], "installed")
+        self.assertEqual(
+            Path(by_ref["principle-laziness-protocol"][3]),
+            SKILLS / "principle-laziness-protocol/SKILL.md",
+        )
+        self.assertEqual(by_ref["arch-skills:state-machine-audit"][0], "optional-companions")
+        self.assertEqual(by_ref["arch-skills:state-machine-audit"][2], "installed")
+        self.assertTrue(Path(by_ref["arch-skills:state-machine-audit"][3]).is_file())
+
+        # Adding .md gives identical output.
+        out_md, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring.md", "--strict")
+        self.assertEqual(out_md, out)
+
+        # Investigation declares zero edit or PR skills.
+        inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
+        inv_rows = [line.split("\t") for line in inv_out.splitlines()[1:]]
+        declared_refs = {row[1] for row in inv_rows}
+        edit_or_pr_skills = {
+            "review-loop", "gen-issue", "capture-playbook", "extract-assets",
+            "blast-radius", "architect", "arch-skills:pr-erosion-check",
+        }
+        self.assertEqual(declared_refs & edit_or_pr_skills, set())
+
+    def test_expand_selective_install_fallback_and_strict_failure(self):
+        resolver = self.selective / "scripts/assets.py"
+        out, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], f"bundled\t{self.selective / 'playbooks/refactoring.md'}")
+        rows = [line.split("\t") for line in lines[1:]]
+        self.assertTrue(rows)
+        self.assertTrue(all(row[2] == "missing" and len(row) == 3 for row in rows), rows)
+
+        inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
+        self.assertEqual(inv_out.splitlines()[0], f"bundled\t{self.selective / 'playbooks/investigation.md'}")
+
+        strict_out, strict_err = self.run_assets(resolver, "expand", "playbooks", "refactoring", "--strict", code=1)
+        self.assertIn("blast-radius\tmissing", strict_out)
+        self.assertIn("missing declared skill(s):", strict_err)
+        self.assertIn("blast-radius", strict_err)
+
+    def test_expand_without_frontmatter_empty_scalars_and_unknown_key(self):
+        resolver = SKILLS / "bmode/scripts/assets.py"
+        playbooks_dir = self.local / "playbooks"
+        playbooks_dir.mkdir(parents=True)
+        plain = playbooks_dir / "plain.md"
+        plain.write_text("# Plain\n\nUse when: Run a plain playbook without frontmatter.\n\nStep one.\n", encoding="utf-8")
+        empty_fm = playbooks_dir / "empty-fm.md"
+        empty_fm.write_text(
+            "---\nskills:\nprinciples:\noptional-companions:\n---\n\n"
+            "# Empty frontmatter\n\nUse when: Run a playbook with blank metadata.\n\nStep one.\n",
+            encoding="utf-8",
+        )
+        listed = self.run_assets(resolver, "list-playbooks")[0]
+        self.assertIn("plain.md\tRun a plain playbook without frontmatter.\trepo", listed)
+        self.assertIn("empty-fm.md\tRun a playbook with blank metadata.\trepo", listed)
+        for key, path in (("plain", plain), ("empty-fm", empty_fm)):
+            with self.subTest(key=key):
+                self.assertEqual(self.run_assets(resolver, "resolve", "playbooks", key)[0].strip(), f"repo\t{path}")
+                self.assertEqual(self.run_assets(resolver, "expand", "playbooks", key, "--strict")[0].strip(), f"repo\t{path}")
+        _, err = self.run_assets(resolver, "expand", "playbooks", "missing-playbook", code=1)
+        self.assertIn("unknown playbooks key: missing-playbook", err)
+
+    def test_expand_rejects_hostile_skill_refs_and_symlinks(self):
+        resolver = SKILLS / "bmode/scripts/assets.py"
+        playbooks_dir = self.local / "playbooks"
+        playbooks_dir.mkdir(parents=True)
+        bad = playbooks_dir / "bad.md"
+        hostile_values = (
+            "../outside",
+            "a/b",
+            "a:b:c",
+            "how, , blast-radius",
+            "how;echo RVJS51",
+            "how|cat",
+            "UPPER",
+            ":slug",
+            "plugin:",
+        )
+        for value in hostile_values:
+            with self.subTest(value=value):
+                bad.write_text(
+                    f'---\nskills: "{value}"\n---\n\n# Bad\n\nUse when: Test hostile refs.\n\nBody.\n',
+                    encoding="utf-8",
+                )
+                _, err = self.run_assets(resolver, "expand", "playbooks", "bad", code=2)
+                self.assertIn("invalid frontmatter skills entry", err)
+                self.assertNotIn("RVJS51", err)
+
+        # Symlinked sibling skill in a selective install is refused.
+        outside_skill = self.temp / "outside-skill"
+        outside_skill.mkdir()
+        (outside_skill / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
+        (self.selective.parent / "unslop").symlink_to(outside_skill, target_is_directory=True)
+        _, err = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=2)
+        self.assertIn("symlink in asset path", err)
+
+    def test_expand_cross_plugin_claude_and_codex_caches(self):
+        claude_dir = self.temp / "claude"
+        codex_dir = self.temp / "codex"
+        env = {
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
+            "HOME": str(self.temp / "home"),
+            "CLAUDE_CONFIG_DIR": str(claude_dir),
+            "CODEX_HOME": str(codex_dir),
+        }
+        (self.temp / "home").mkdir()
+
+        # Claude Code cache layout with separate arch-skills install in installed_plugins.json.
+        c_bmode_plugin = claude_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", c_bmode_plugin / "skills/bmode")
+        shutil.copytree(SKILLS / "how", c_bmode_plugin / "skills/how")
+        shutil.copytree(SKILLS / "blast-radius", c_bmode_plugin / "skills/blast-radius")
+        (c_bmode_plugin / ".claude-plugin").mkdir(parents=True)
+        (c_bmode_plugin / ".claude-plugin/plugin.json").write_text('{"name":"byte-stack"}', encoding="utf-8")
+
+        c_arch_plugin = claude_dir / "plugins/cache/josh-skills/arch-skills/1.0.0"
+        c_arch_skill = c_arch_plugin / "skills/state-machine-audit/SKILL.md"
+        c_arch_skill.parent.mkdir(parents=True)
+        c_arch_skill.write_text("---\nname: state-machine-audit\ndescription: x\n---\n", encoding="utf-8")
+        reg = {
+            "version": 2,
+            "plugins": {
+                "arch-skills@josh-skills": [
+                    {"scope": "user", "installPath": str(c_arch_plugin), "version": "1.0.0"}
+                ]
+            },
+        }
+        (claude_dir / "plugins/installed_plugins.json").write_text(json.dumps(reg), encoding="utf-8")
+
+        out, _ = self.run_assets(
+            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{c_arch_skill}", out)
+
+        # Codex cache layout with sibling arch-skills cache entry.
+        x_bmode_plugin = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", x_bmode_plugin / "skills/bmode")
+        (x_bmode_plugin / ".codex-plugin").mkdir(parents=True)
+        (x_bmode_plugin / ".codex-plugin/plugin.json").write_text('{"name":"byte-stack","version":"1.0.0"}', encoding="utf-8")
+
+        x_arch_plugin = codex_dir / "plugins/cache/josh-skills/arch-skills/1.0.0"
+        x_arch_skill = x_arch_plugin / "skills/state-machine-audit/SKILL.md"
+        x_arch_skill.parent.mkdir(parents=True)
+        x_arch_skill.write_text("---\nname: state-machine-audit\ndescription: x\n---\n", encoding="utf-8")
+
+        out_x, _ = self.run_assets(
+            x_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{x_arch_skill}", out_x)
+
+        # Orphaned Codex companion is skipped and reported as missing.
+        (x_arch_plugin / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
+        out_orph, _ = self.run_assets(
+            x_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_orph)
+
+    def test_list_and_resolve_do_not_read_sibling_skills(self):
+        spec = importlib.util.spec_from_file_location("assets_lazy_test", SKILLS / "bmode/scripts/assets.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        opened = []
+        real_open = Path.open
+
+        def tracking_open(path_self, *args, **kwargs):
+            opened.append(Path(path_self).resolve())
+            return real_open(path_self, *args, **kwargs)
+
+        playbooks_root = (SKILLS / "bmode/playbooks").resolve()
+        Path.open = tracking_open
+        try:
+            mod.catalog(self.repo, "playbooks", mod.SKILL)
+            list_opens = list(opened)
+            opened.clear()
+            mod.resolve(self.repo, "playbooks", "refactoring", mod.SKILL)
+            resolve_opens = list(opened)
+        finally:
+            Path.open = real_open
+
+        self.assertEqual(len(list_opens), len(list(playbooks_root.glob("*.md"))))
+        self.assertTrue(all(p.parent == playbooks_root for p in list_opens), list_opens)
+        self.assertEqual(resolve_opens, [playbooks_root / "refactoring.md"])
+
+
 if __name__ == "__main__":
     unittest.main()

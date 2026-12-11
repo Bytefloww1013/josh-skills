@@ -1,3 +1,9 @@
+---
+skills: in-your-own-words, technical-writing, unslop
+principles: principle-foundational-thinking, principle-outcome-oriented-execution, principle-sequence-verifiable-units
+optional-companions: how, architect, arch-skills:user-flow-mapper, arch-skills:architecture-decision-review, arch-skills:architecture-review-report
+---
+
 # Multi phase plan
 
 Use when: Design a multi-step change before implementation.

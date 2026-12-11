@@ -1,3 +1,8 @@
+---
+skills: unslop
+principles: principle-fix-root-causes, principle-guard-the-context-window
+---
+
 # Trace forensics
 
 Use when: Explain a captured trace, log, or request recording.

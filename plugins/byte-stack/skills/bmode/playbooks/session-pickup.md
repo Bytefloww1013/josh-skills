@@ -1,3 +1,8 @@
+---
+principles: principle-prove-it-works
+optional-companions: byte-handoff
+---
+
 # Session pickup
 
 Use when: Resume unfinished work from a previous session or handoff. Not for ending an active session (use pause-safely).

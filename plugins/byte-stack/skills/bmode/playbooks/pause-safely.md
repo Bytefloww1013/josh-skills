@@ -1,3 +1,8 @@
+---
+skills: byte-handoff
+principles: principle-prove-it-works
+---
+
 # Pause safely
 
 Use when: Pause a session, save a handoff before a break, or respond to a handoff notice. Not for continuing earlier tasks (use session-pickup).
