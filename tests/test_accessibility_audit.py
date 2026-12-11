@@ -1,0 +1,396 @@
+"""Deterministic offline tests for skills/Custom/accessibility-audit/.
+
+Run from any directory with:
+    python3 tests/test_accessibility_audit.py
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+from test_byte_stack_routing import parse_skill_frontmatter
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = ROOT / "skills/Custom/accessibility-audit"
+SKILL_MD = SKILL_DIR / "SKILL.md"
+AUDIT_SCRIPT = SKILL_DIR / "scripts/audit-a11y.sh"
+
+CLEAN_AXE_JSON = json.dumps(
+    [
+        {
+            "url": "https://example.com",
+            "violations": [],
+            "passes": [{"id": "document-title"}, {"id": "html-has-lang"}],
+            "incomplete": [],
+            "inapplicable": [],
+        }
+    ]
+)
+
+FINDINGS_AXE_JSON = json.dumps(
+    [
+        {
+            "url": "https://example.com/form",
+            "violations": [
+                {
+                    "id": "label",
+                    "impact": "critical",
+                    "help": "Form elements must have labels",
+                    "description": "Ensure every form element has a label",
+                    "helpUrl": "https://dequeuniversity.com/rules/axe/4.10/label",
+                    "tags": ["wcag2a", "wcag412"],
+                    "nodes": [{"target": ["#email-input"]}],
+                }
+            ],
+            "passes": [{"id": "document-title"}],
+            "incomplete": [{"id": "color-contrast"}],
+        }
+    ]
+)
+
+FINDINGS_PA11Y_JSON = json.dumps(
+    [
+        {
+            "code": "WCAG2AA.Principle1.Guideline1_4.1_4_3.G18.Fail",
+            "type": "error",
+            "typeCode": 1,
+            "message": "Insufficient contrast ratio on submit button.",
+            "context": "<button class='muted'>Submit</button>",
+            "selector": "button.muted",
+            "runner": "htmlcs",
+        },
+        {
+            "code": "WCAG2AA.Principle1.Guideline1_3.1_3_1.H48",
+            "type": "warning",
+            "typeCode": 2,
+            "message": "Navigation links may belong in a list.",
+            "context": "<nav><a>Home</a></nav>",
+            "selector": "nav",
+            "runner": "htmlcs",
+        },
+    ]
+)
+
+
+def _write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _make_isolated_bin(
+    base_dir: Path,
+    *,
+    include_node: bool = True,
+    axe_body: str | None = None,
+    pa11y_body: str | None = None,
+) -> Path:
+    """Create a deterministic PATH directory with real core utils + stubbed audit binaries."""
+    bin_dir = base_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    required_system_tools = ["bash", "cat", "mkdir", "mktemp", "rm"]
+    if include_node:
+        required_system_tools.append("node")
+
+    for tool in required_system_tools:
+        resolved = shutil.which(tool)
+        if resolved is None:
+            raise RuntimeError(f"required test tool '{tool}' not found on PATH")
+        link = bin_dir / tool
+        if not link.exists():
+            os.symlink(resolved, link)
+
+    if axe_body is not None:
+        _write_executable(bin_dir / "axe", "#!/usr/bin/env bash\nset -euo pipefail\n" + axe_body)
+    if pa11y_body is not None:
+        _write_executable(bin_dir / "pa11y", "#!/usr/bin/env bash\nset -euo pipefail\n" + pa11y_body)
+    return bin_dir
+
+
+def _axe_stub_saving(payload: str, *, exit_code: int = 0, args_log: Path | None = None) -> str:
+    log_line = f'printf "%s\\n" "$@" > {json.dumps(str(args_log))}\n' if args_log else ""
+    return (
+        log_line
+        + 'save_path=""\n'
+        + 'while [ "$#" -gt 0 ]; do\n'
+        + '  if [ "$1" = "--save" ]; then\n'
+        + '    save_path="$2"\n'
+        + "    shift 2\n"
+        + "    continue\n"
+        + "  fi\n"
+        + "  shift\n"
+        + "done\n"
+        + 'if [ -n "$save_path" ]; then\n'
+        + "  cat <<'__AXE_PAYLOAD__' > \"$save_path\"\n"
+        + payload
+        + "\n__AXE_PAYLOAD__\n"
+        + "fi\n"
+        + f"exit {exit_code}\n"
+    )
+
+
+def _pa11y_stub_emitting(payload: str, *, exit_code: int = 0, args_log: Path | None = None) -> str:
+    log_line = f'printf "%s\\n" "$@" > {json.dumps(str(args_log))}\n' if args_log else ""
+    return (
+        log_line
+        + "cat <<'__PA11Y_PAYLOAD__'\n"
+        + payload
+        + "\n__PA11Y_PAYLOAD__\n"
+        + f"exit {exit_code}\n"
+    )
+
+
+class AccessibilityAuditSkillTests(unittest.TestCase):
+    def test_skill_frontmatter_is_portable_and_minimal(self):
+        self.assertTrue(SKILL_MD.is_file())
+        meta, body = parse_skill_frontmatter(SKILL_MD.read_text(encoding="utf-8"), str(SKILL_MD))
+        self.assertEqual(set(meta.keys()), {"name", "description"})
+        self.assertEqual(meta["name"], "accessibility-audit")
+        desc = str(meta["description"])
+        self.assertIn("Not for", desc)
+        self.assertIn("skills/Third-Party/web-design-guidelines/SKILL.md", desc)
+        self.assertIn("skills/Third-Party/impeccable/reference/audit.md", desc)
+        self.assertNotIn("../", body)
+        self.assertNotIn("frontend-ui-engineering", body)
+        self.assertNotIn("accessibility-auditor", body)
+
+    def test_script_is_executable_and_uses_process_argv(self):
+        self.assertTrue(AUDIT_SCRIPT.is_file())
+        self.assertTrue(os.access(AUDIT_SCRIPT, os.X_OK), "audit-a11y.sh must be executable")
+        text = AUDIT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("process.argv", text)
+        self.assertIsNone(
+            re.search(r'node\s+-e\s+"', text),
+            "audit-a11y.sh must not interpolate shell variables into double-quoted node -e strings",
+        )
+
+
+class AuditA11yScriptTests(unittest.TestCase):
+    def _run_script(self, bin_dir: Path, *args: str) -> subprocess.CompletedProcess:
+        env = {"PATH": str(bin_dir), "HOME": str(bin_dir.parent)}
+        return subprocess.run(
+            ["bash", str(AUDIT_SCRIPT), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_clean_run_exits_zero_with_structured_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            axe_args = base / "axe.args"
+            pa11y_args = base / "pa11y.args"
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(CLEAN_AXE_JSON, args_log=axe_args),
+                pa11y_body=_pa11y_stub_emitting("[]", args_log=pa11y_args),
+            )
+            url = "http://127.0.0.1:3000/login?next=/dashboard"
+            result = self._run_script(bin_dir, url)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            report = json.loads(result.stdout)
+            self.assertEqual(report["url"], url)
+            self.assertEqual(report["standard"], "WCAG 2.2 AA")
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["engines"]["axe"]["violationCount"], 0)
+            self.assertEqual(report["engines"]["axe"]["passCount"], 2)
+            self.assertEqual(report["engines"]["pa11y"]["issueCount"], 0)
+            self.assertEqual(report["summary"]["totalFindings"], 0)
+            self.assertTrue(report["summary"]["automatedChecksOnly"])
+            self.assertEqual(
+                report["summary"]["manualChecksPending"],
+                ["keyboard", "zoom", "contrast", "screen-reader"],
+            )
+            self.assertIn(url, axe_args.read_text(encoding="utf-8").splitlines())
+            self.assertIn(url, pa11y_args.read_text(encoding="utf-8").splitlines())
+
+    def test_valid_run_with_findings_and_out_dir_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            out_dir = base / "reports"
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(FINDINGS_AXE_JSON, exit_code=0),
+                pa11y_body=_pa11y_stub_emitting(FINDINGS_PA11Y_JSON, exit_code=2),
+            )
+            result = self._run_script(bin_dir, "--out-dir", str(out_dir), "https://example.com/form")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["summary"]["axeViolations"], 1)
+            self.assertEqual(report["summary"]["pa11yIssues"], 2)
+            self.assertEqual(report["summary"]["totalFindings"], 3)
+            self.assertEqual(report["engines"]["pa11y"]["errorCount"], 1)
+            self.assertEqual(report["engines"]["pa11y"]["warningCount"], 1)
+            self.assertEqual(report["findings"]["axe"][0]["id"], "label")
+            self.assertEqual(report["findings"]["axe"][0]["targets"], ["#email-input"])
+            self.assertEqual(report["findings"]["pa11y"][0]["selector"], "button.muted")
+
+            self.assertTrue((out_dir / "axe.json").is_file())
+            self.assertTrue((out_dir / "pa11y.json").is_file())
+            self.assertTrue((out_dir / "summary.json").is_file())
+            self.assertEqual(json.loads((out_dir / "summary.json").read_text(encoding="utf-8")), report)
+
+    def test_hostile_out_dir_path_with_quotes_and_subshell_does_not_execute(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            marker = base / "should-not-exist"
+            hostile_dir = base / f"out 'q' \"dq\" $(touch {marker})"
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(CLEAN_AXE_JSON),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            result = self._run_script(bin_dir, "--out-dir", str(hostile_dir), "https://example.com")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists(), "shell metacharacters in --out-dir must never execute")
+            self.assertTrue((hostile_dir / "summary.json").is_file())
+
+    def test_missing_axe_output_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body="exit 0\n",
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            result = self._run_script(bin_dir, "https://example.com")
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("axe did not write an output report", result.stderr)
+
+    def test_empty_engine_outputs_exit_nonzero(self):
+        cases = (
+            ("empty axe", 'save_path=""; while [ "$#" -gt 0 ]; do [ "$1" = "--save" ] && save_path="$2" && shift 2 && continue; shift; done; : > "$save_path"; exit 0\n', _pa11y_stub_emitting("[]"), "axe wrote empty output"),
+            ("empty pa11y", _axe_stub_saving(CLEAN_AXE_JSON), "exit 0\n", "pa11y wrote empty output"),
+        )
+        for label, axe_body, pa11y_body, expected_err in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = _make_isolated_bin(Path(tmp), axe_body=axe_body, pa11y_body=pa11y_body)
+                result = self._run_script(bin_dir, "https://example.com")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(expected_err, result.stderr)
+
+    def test_malformed_json_exits_nonzero_without_echoing_payload(self):
+        secret_sentinel = "SENSITIVE_RAW_PAYLOAD_TOKEN"
+        cases = (
+            ("malformed axe", _axe_stub_saving("{not-json " + secret_sentinel), _pa11y_stub_emitting("[]"), "axe wrote malformed JSON"),
+            ("malformed pa11y", _axe_stub_saving(CLEAN_AXE_JSON), _pa11y_stub_emitting("[broken " + secret_sentinel), "pa11y wrote malformed JSON"),
+        )
+        for label, axe_body, pa11y_body, expected_err in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = _make_isolated_bin(Path(tmp), axe_body=axe_body, pa11y_body=pa11y_body)
+                result = self._run_script(bin_dir, "https://example.com")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(expected_err, result.stderr)
+                self.assertNotIn(secret_sentinel, result.stderr)
+
+    def test_invalid_report_schema_exits_nonzero(self):
+        cases = (
+            ("axe empty array", _axe_stub_saving("[]"), _pa11y_stub_emitting("[]"), "axe report array is empty"),
+            ("axe missing violations", _axe_stub_saving("[{}]"), _pa11y_stub_emitting("[]"), "missing a violations array"),
+            ("pa11y non-array", _axe_stub_saving(CLEAN_AXE_JSON), _pa11y_stub_emitting("{}"), "pa11y report must be a JSON array"),
+            ("pa11y invalid entry", _axe_stub_saving(CLEAN_AXE_JSON), _pa11y_stub_emitting("[{}]"), "invalid issue entry"),
+            ("pa11y exit 2 empty", _axe_stub_saving(CLEAN_AXE_JSON), _pa11y_stub_emitting("[]", exit_code=2), "exited with status 2 but reported no issues"),
+        )
+        for label, axe_body, pa11y_body, expected_err in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = _make_isolated_bin(Path(tmp), axe_body=axe_body, pa11y_body=pa11y_body)
+                result = self._run_script(bin_dir, "https://example.com")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(expected_err, result.stderr)
+
+    def test_partial_engine_failure_exits_nonzero(self):
+        cases = (
+            ("axe fails, pa11y succeeds", "exit 1\n", _pa11y_stub_emitting("[]"), "axe failed with exit status 1"),
+            ("axe succeeds, pa11y fails", _axe_stub_saving(CLEAN_AXE_JSON), "exit 1\n", "pa11y failed with exit status 1"),
+            ("pa11y exit 3", _axe_stub_saving(CLEAN_AXE_JSON), _pa11y_stub_emitting("[]", exit_code=3), "pa11y failed with exit status 3"),
+        )
+        for label, axe_body, pa11y_body, expected_err in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = _make_isolated_bin(Path(tmp), axe_body=axe_body, pa11y_body=pa11y_body)
+                result = self._run_script(bin_dir, "https://example.com")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(expected_err, result.stderr)
+
+    def test_stale_reports_are_removed_before_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            out_dir = base / "reports"
+            good_bin = _make_isolated_bin(
+                base / "good",
+                axe_body=_axe_stub_saving(CLEAN_AXE_JSON),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            first = self._run_script(good_bin, "--out-dir", str(out_dir), "https://example.com")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertTrue((out_dir / "summary.json").is_file())
+
+            broken_bin = _make_isolated_bin(
+                base / "broken",
+                axe_body="exit 0\n",
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            second = self._run_script(broken_bin, "--out-dir", str(out_dir), "https://example.com")
+            self.assertNotEqual(second.returncode, 0)
+            self.assertEqual(second.stdout, "")
+            self.assertFalse((out_dir / "summary.json").exists())
+
+    def test_missing_required_binaries_exit_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = _make_isolated_bin(Path(tmp), axe_body=None, pa11y_body=None)
+            result = self._run_script(bin_dir, "https://example.com")
+            self.assertEqual(result.returncode, 127)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("missing required binary: axe", result.stderr)
+            self.assertIn("missing required binary: pa11y", result.stderr)
+
+    def test_invalid_arguments_and_hostile_urls_emit_fixed_text_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = _make_isolated_bin(
+                Path(tmp),
+                axe_body=_axe_stub_saving(CLEAN_AXE_JSON),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            bad_option = "--secret-flag-12345"
+            res_opt = self._run_script(bin_dir, bad_option, "https://example.com")
+            self.assertEqual(res_opt.returncode, 2)
+            self.assertIn("error: unknown option", res_opt.stderr)
+            self.assertNotIn(bad_option, res_opt.stderr)
+
+            hostile_urls = (
+                "file:///etc/passwd",
+                "javascript:alert(1)",
+                "http://",
+                "https:///missing-host",
+                "http://example.com/has space",
+                "http://example.com\ninjected-line",
+                "ftp://example.com/file",
+            )
+            expected_url_err = "error: target URL must be a valid http:// or https:// URL without whitespace\n"
+            for bad_url in hostile_urls:
+                with self.subTest(bad_url=bad_url):
+                    res = self._run_script(bin_dir, bad_url)
+                    self.assertEqual(res.returncode, 2)
+                    self.assertEqual(res.stdout, "")
+                    self.assertEqual(res.stderr, expected_url_err)
+
+
+if __name__ == "__main__":
+    unittest.main()

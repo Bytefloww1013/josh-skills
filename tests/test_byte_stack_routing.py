@@ -648,8 +648,11 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
-def load_byte_stack_routing_corpus(skills_dir: Path) -> tuple[dict[str, str], set[str]]:
-    """Load all byte-stack skill descriptions and bmode playbook triggers, plus user-only doc IDs."""
+def load_byte_stack_routing_corpus(
+    skills_dir: Path,
+    custom_dir: Path | None = CUSTOM_SKILLS,
+) -> tuple[dict[str, str], set[str]]:
+    """Load byte-stack skill descriptions, bmode playbook triggers, and custom skills."""
     docs: dict[str, str] = {}
     user_only_ids: set[str] = set()
     for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
@@ -669,6 +672,17 @@ def load_byte_stack_routing_corpus(skills_dir: Path) -> tuple[dict[str, str], se
         if not use_when:
             raise ValueError(f"missing trigger description in {playbook}")
         docs[f"playbook:{playbook.name}"] = use_when
+
+    if custom_dir is not None and custom_dir.is_dir():
+        for skill_md in sorted(custom_dir.glob("*/SKILL.md")):
+            meta, _ = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
+            desc = meta.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                raise ValueError(f"missing description in {skill_md}")
+            doc_id = f"custom:{skill_md.parent.name}"
+            docs[doc_id] = desc.strip()
+            if meta.get("disable-model-invocation") is True:
+                user_only_ids.add(doc_id)
     return docs, user_only_ids
 
 
@@ -1201,9 +1215,11 @@ class Tier2RoutingTests(unittest.TestCase):
     def test_corpus_loads_all_byte_stack_skills_and_bmode_playbooks(self):
         skill_count = len(list(BYTE_STACK_SKILLS.glob("*/SKILL.md")))
         playbook_count = len(list((BYTE_STACK_SKILLS / "bmode/playbooks").glob("*.md")))
+        custom_count = len(list(CUSTOM_SKILLS.glob("*/SKILL.md"))) if CUSTOM_SKILLS.is_dir() else 0
         self.assertGreater(skill_count, 0)
         self.assertGreater(playbook_count, 0)
-        self.assertEqual(len(self.corpus), skill_count + playbook_count)
+        self.assertGreater(custom_count, 0)
+        self.assertEqual(len(self.corpus), skill_count + playbook_count + custom_count)
         for doc_id, vec in self.index.vectors.items():
             self.assertTrue(vec, f"Empty TF-IDF vector for {doc_id}")
 
@@ -1337,6 +1353,44 @@ class UntrustedContentRoutingTests(unittest.TestCase):
 
         visual_parity = (BYTE_STACK_SKILLS / "bmode/playbooks/visual-parity.md").read_text(encoding="utf-8")
         self.assertIn("references/untrusted-content.md", visual_parity)
+
+
+class CustomSkillRoutingTests(unittest.TestCase):
+    def test_custom_skills_pass_tier1_structural_validation(self):
+        errors = validate_skill_tree(CUSTOM_SKILLS)
+        self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_custom_accessibility_audit_included_and_routable(self):
+        corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, CUSTOM_SKILLS)
+        self.assertIn("custom:accessibility-audit", corpus)
+        index = TfidfRoutingIndex(corpus)
+        ranked = index.rank(
+            "run a live WCAG 2.2 AA accessibility audit with axe-core and pa11y against a running URL"
+        )
+        self.assertEqual(ranked[0][1], "custom:accessibility-audit", ranked[:5])
+
+    def test_synthetic_custom_skill_collision_fails_tfidf_check(self):
+        base_corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, custom_dir=None)
+        target_desc = base_corpus["skill:principle-make-operations-idempotent"]
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_dir = Path(tmp) / "Custom"
+            dup_dir = custom_dir / "duplicate-custom"
+            dup_dir.mkdir(parents=True)
+            (dup_dir / "SKILL.md").write_text(
+                f'---\nname: duplicate-custom\ndescription: {json.dumps(target_desc)}\n---\n\nBody.\n',
+                encoding="utf-8",
+            )
+            corpus, user_only = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, custom_dir=custom_dir)
+            index = TfidfRoutingIndex(corpus)
+            errors, _ = index.pairwise_collisions(user_only_ids=user_only)
+            self.assertTrue(
+                any(
+                    {c.left, c.right} == {"custom:duplicate-custom", "skill:principle-make-operations-idempotent"}
+                    and c.similarity >= COLLISION_ERROR_THRESHOLD
+                    for c in errors
+                ),
+                f"Expected custom-vs-byte-stack collision error (>= {COLLISION_ERROR_THRESHOLD}), got: {errors}",
+            )
 
 
 if __name__ == "__main__":
