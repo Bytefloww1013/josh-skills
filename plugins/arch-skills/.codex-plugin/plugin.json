@@ -7,5 +7,7 @@
   "repository": "https://github.com/Bytefloww1013/josh-skills",
   "version": "0.6.1",
   "skills": "./skills/",
-  "hooks": []
+  "hooks": {
+    "hooks": {}
+  }
 }

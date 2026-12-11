@@ -54,10 +54,10 @@ class ArchSkillsDistributionTests(unittest.TestCase):
 
         self.assertEqual(codex_manifest.get("name"), "arch-skills")
         self.assertEqual(codex_manifest.get("skills"), "./skills/")
-        self.assertEqual(codex_manifest.get("hooks"), [])
+        self.assertEqual(codex_manifest.get("hooks"), {"hooks": {}})
         self.assertTrue(codex_manifest.get("description"))
-        self.assertEqual(codex_manifest.get("repository"), "https://github.com/Bytefloww1013/josh-skills")
-        self.assertEqual(codex_manifest.get("author"), {"name": "Joshua"})
+        self.assertEqual(codex_manifest.get("repository"), antigravity_manifest.get("repository"))
+        self.assertEqual(codex_manifest.get("author"), claude_manifest.get("author"))
 
         self.assertEqual(codex_manifest.get("version"), claude_manifest.get("version"))
         self.assertEqual(codex_manifest.get("version"), antigravity_manifest.get("version"))
@@ -77,10 +77,47 @@ class ArchSkillsDistributionTests(unittest.TestCase):
         cached_manifest = json.loads((cached / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
         source_manifest = json.loads((PLUGIN / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(cached_manifest["version"], source_manifest["version"])
-        self.assertEqual(cached_manifest["hooks"], [])
+        self.assertEqual(cached_manifest["hooks"], {"hooks": {}})
         for skill in EXPECTED_SKILLS:
             self.assertTrue((cached / "skills" / skill / "SKILL.md").is_file(), skill)
         self.assertTrue((cached / "skills/pr-erosion-check/scripts/erosion_scan.py").is_file())
+
+        proc = subprocess.Popen(
+            ["codex", "app-server"],
+            cwd=self.project,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        try:
+            def send(msg):
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+
+            def wait(msg_id):
+                for line in proc.stdout:
+                    msg = json.loads(line)
+                    if msg.get("id") == msg_id:
+                        return msg
+                raise AssertionError(f"codex app-server closed before response {msg_id}")
+
+            send({"id": 1, "method": "initialize",
+                  "params": {"clientInfo": {"name": "test", "title": "test", "version": "0"}}})
+            init_resp = wait(1)
+            self.assertNotIn("error", init_resp, init_resp)
+            send({"method": "initialized"})
+            send({"id": 2, "method": "hooks/list", "params": {"cwds": [str(self.project)]}})
+            hooks_resp = wait(2)
+            self.assertNotIn("error", hooks_resp, hooks_resp)
+            self.assertNotIn("arch-skills", json.dumps(hooks_resp))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI unavailable")
     def test_claude_validate(self):
