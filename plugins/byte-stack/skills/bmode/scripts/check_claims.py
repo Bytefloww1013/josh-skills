@@ -191,7 +191,7 @@ def read_in_repo(root, file):
     except OSError:
         return None
 
-# --- end of the quote rule copies ---
+# --- end of the quote rule ---
 
 
 def own_git(args, cwd):

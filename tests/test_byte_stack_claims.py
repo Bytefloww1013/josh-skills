@@ -570,6 +570,22 @@ class DiagnosticTests(Fixture):
         self.assertNotIn(MARKER, reason)
 
 
+class ReadInRepoTests(Fixture):
+    """Ported from the removed byte-docs suite so check_claims.read_in_repo keeps hostile-path coverage."""
+
+    def test_paths_outside_the_repo_are_never_read(self):
+        outside = self.repo.parent / "outside.txt"
+        outside.write_text("secret outside text\n")
+        os.symlink(outside, self.repo / "link.txt")
+        (self.repo / "dir").mkdir()
+        (self.repo / "code.py").write_text("ok = True\n")
+        for path in ("../outside.txt", str(outside), "link.txt", "dir/../../outside.txt",
+                     "dir", "code.py\0", "", "./../outside.txt"):
+            with self.subTest(path=path):
+                self.assertIsNone(claims.read_in_repo(self.repo, path))
+        self.assertEqual(claims.read_in_repo(self.repo, "dir/../code.py"), "ok = True\n")
+
+
 class RefuterReportTests(Fixture):
     def run_report(self, entries):
         report = self.scratch / "refuter.md"
