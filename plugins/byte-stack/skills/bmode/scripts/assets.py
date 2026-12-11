@@ -263,11 +263,10 @@ def _resolve_skill_ref(owner, ref, plugin_root, own_plugin, project, claude_cach
             if plugin not in claude_cache:
                 try:
                     records = discover_claude_installs(cli_fallback=False, plugin_name=plugin)
-                except RegistryError:
-                    claude_cache[plugin] = None
-                else:
                     selected = effective_claude_install(records, project)
-                    claude_cache[plugin] = selected["plugin_root"] if selected is not None else None
+                except (OSError, ValueError):
+                    selected = None
+                claude_cache[plugin] = selected["plugin_root"] if selected is not None else None
             target_root = claude_cache[plugin]
             if target_root is not None and not target_root.is_symlink():
                 skills_dir = target_root / "skills"
@@ -278,7 +277,7 @@ def _resolve_skill_ref(owner, ref, plugin_root, own_plugin, project, claude_cach
         elif _is_under(owner, codex_home_dir() / "plugins"):
             try:
                 candidate = _discover_codex_plugin_skill(plugin_root, plugin, slug)
-            except RegistryError:
+            except (OSError, ValueError):
                 candidate = None
             if candidate is not None:
                 return candidate
@@ -582,14 +581,12 @@ def discover_codex_installs(plugin_name="byte-stack"):
             if (version_dir / ".orphaned_at").exists():
                 continue
             skills_dir = version_dir / "skills"
-            if skills_dir.is_symlink() or not skills_dir.is_dir():
-                continue
+            skill_root = skills_dir / "bmode"
             if plugin_name == "byte-stack":
-                skill_root = skills_dir / "bmode"
                 if skill_root.is_symlink() or not skill_root.is_dir():
                     continue
-            else:
-                skill_root = skills_dir
+            elif skills_dir.is_symlink() or not skills_dir.is_dir():
+                continue
             version = _manifest_version(version_dir) or version_dir.name
             records.append({
                 "source": "codex",

@@ -1172,6 +1172,65 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_unreadable.splitlines())
         self.assertFalse(marker.exists())
 
+        # A registry with bytes that are not valid UTF-8 must stay missing without invoking claude.
+        reg_path.rmdir()
+        reg_path.write_bytes(b'{"plugins": {"\xff\xfe": []}}')
+        out_bad_utf8, _ = self.run_assets(
+            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_bad_utf8.splitlines())
+        self.assertFalse(marker.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
+    def test_expand_codex_unreadable_companion_dir_in_other_marketplace_is_missing(self):
+        codex_dir = self.temp / "codex-unreadable"
+        home_dir = self.temp / "home-unreadable"
+        home_dir.mkdir()
+        env = {
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
+            "HOME": str(home_dir),
+            "CLAUDE_CONFIG_DIR": str(self.temp / "claude-unreadable"),
+            "CODEX_HOME": str(codex_dir),
+        }
+        bmode_plugin = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", bmode_plugin / "skills/bmode")
+        (bmode_plugin / ".codex-plugin").mkdir(parents=True)
+        (bmode_plugin / ".codex-plugin/plugin.json").write_text('{"name":"byte-stack","version":"1.0.0"}', encoding="utf-8")
+
+        arch_skill = codex_dir / "plugins/cache/josh-skills/arch-skills/1.0.0/skills/state-machine-audit/SKILL.md"
+        arch_skill.parent.mkdir(parents=True)
+        arch_skill.write_text("---\nname: state-machine-audit\ndescription: x\n---\n", encoding="utf-8")
+
+        blocked = codex_dir / "plugins/cache/other-marketplace/arch-skills"
+        blocked.mkdir(parents=True)
+        blocked.chmod(0o000)
+        self.addCleanup(blocked.chmod, 0o755)
+
+        out, _ = self.run_assets(
+            bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out.splitlines())
+
+    def test_discover_codex_installs_keeps_byte_stack_with_symlinked_skills_dir(self):
+        from unittest import mock
+
+        codex_dir = self.temp / "codex-symlink-skills"
+        v1 = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", v1 / "skills/bmode")
+
+        real_skills = self.temp / "real-byte-stack-skills"
+        shutil.copytree(SKILLS / "bmode", real_skills / "bmode")
+        v2 = codex_dir / "plugins/cache/josh-skills/byte-stack/2.0.0"
+        v2.mkdir(parents=True)
+        (v2 / "skills").symlink_to(real_skills, target_is_directory=True)
+
+        spec = importlib.util.spec_from_file_location("assets_codex_symlink_test", SKILLS / "bmode/scripts/assets.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_dir)}):
+            records = mod.discover_codex_installs()
+        self.assertEqual(sorted(rec["plugin_root"].name for rec in records), ["1.0.0", "2.0.0"])
+
     def test_list_and_resolve_do_not_read_sibling_skills(self):
         spec = importlib.util.spec_from_file_location("assets_lazy_test", SKILLS / "bmode/scripts/assets.py")
         mod = importlib.util.module_from_spec(spec)
