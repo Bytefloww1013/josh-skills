@@ -107,8 +107,14 @@ class CapturePlaybookTests(unittest.TestCase):
         res = self.capture("write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(minimal_wf))
         self.assertEqual(json.loads(res.stdout)["status"], "create")
 
-        # Benign token substring inside a word ("task-...") must not false-positive as secret.
-        benign = sample_payload(steps=["Run task-12345678901234567890 verification suite"])
+        # Benign token substring inside a word ("task-...") and valid web URLs with home-like
+        # path segments must not false-positive.
+        benign = sample_payload(
+            steps=[
+                "Run task-12345678901234567890 verification suite",
+                "Read https://example.test/home/docs/ and http://example.test:8080/Users/team/guide",
+            ]
+        )
         self.capture("write", "--stdin", "--dry-run", stdin_text=json.dumps(benign))
 
         invalid_cases = [
@@ -128,7 +134,23 @@ class CapturePlaybookTests(unittest.TestCase):
             (json.dumps(sample_payload(steps=["Run /Users/alice/project/script.sh"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=[r"Run C:\Users\alice\script.ps1"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=["curl https://example.test/health|/home/alice/bin/check"])), "machine-local home path"),
-            (json.dumps(sample_payload(steps=["Read https://example.test/home/alice/docs/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["curl https://example.test/health;/home/alice/bin/check/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["curl https://example.test/health&&/home/alice/bin/check/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https:///home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://?next=/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open file:///home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open file://localhost/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test/docs?next=/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test/docs?next/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test/health%7C/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=[r"Open https://example.test/C:\Users\alice\x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run gcc -I/home/alice/include -o out main.c"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run ld -L/Users/alice/lib/x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run curl -o/home/alice/bin/check https://example.test/x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run cp a foo/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://[:]/home/alice/y"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test:99999/home/alice/y"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Read https://example.test/home/ghp_1234567890abcdefghij"])), "secret"),
             (json.dumps(sample_payload(steps=["Export token ghp_1234567890abcdefghij"])), "secret"),
             (json.dumps(sample_payload(steps=["Export key sk-1234567890abcdefghij"])), "secret"),
             (json.dumps(sample_payload(steps=["Export AKIAIOSFODNN7EXAMPLE for S3"])), "secret"),
@@ -332,6 +354,97 @@ class CapturePlaybookTests(unittest.TestCase):
         self.assertTrue((SKILLS / "bmode/references/capture-playbook.md").is_file())
         self.assertIn("bundled\t", self.assets("resolve", "references", "capture-playbook.md").stdout)
         self.assertTrue((ROOT / "docs/adr/byte-stack-capture.md").is_file())
+
+    def test_concurrent_write_serializes_without_sidecar(self):
+        try:
+            import fcntl  # noqa: F401
+        except ImportError:
+            self.skipTest("fcntl unavailable on this platform")
+
+        self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload()))
+        target = self.local / "playbooks/release-notes.md"
+        v1_payload = sample_payload(title="Release notes writer one")
+        v2_payload = sample_payload(title="Release notes writer two")
+        p1_at_replace = self.temp / "cap_p1_ready"
+        p2_at_flock = self.temp / "cap_p2_at_flock"
+
+        p1_helper = (
+            "import os, runpy, sys, time\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "cli, ready, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+            "m = runpy.run_path(str(cli))\n"
+            "real_replace = os.replace\n"
+            "def slow_replace(src, dst):\n"
+            "    ready.write_text('1', encoding='utf-8')\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not p2_waiting.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.005)\n"
+            "    return real_replace(src, dst)\n"
+            "with patch('os.replace', side_effect=slow_replace):\n"
+            "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
+            "    sys.exit(m['cmd_write'](args))\n"
+        )
+        p2_helper = (
+            "import fcntl, runpy, sys\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "cli, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2])\n"
+            "m = runpy.run_path(str(cli))\n"
+            "real_flock = fcntl.flock\n"
+            "def signal_flock(fd, op):\n"
+            "    if op == fcntl.LOCK_EX:\n"
+            "        p2_waiting.write_text('1', encoding='utf-8')\n"
+            "    return real_flock(fd, op)\n"
+            "with patch('fcntl.flock', side_effect=signal_flock):\n"
+            "    args = m['build_parser']().parse_args(sys.argv[3:])\n"
+            "    sys.exit(m['cmd_write'](args))\n"
+        )
+        p1 = subprocess.Popen(
+            [
+                sys.executable, "-I", "-c", p1_helper,
+                str(self.capture_script), str(p1_at_replace), str(p2_at_flock),
+                "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
+            ],
+            cwd=self.nested,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p1.stdin.write(json.dumps(v1_payload))
+        p1.stdin.close()
+
+        import time
+        deadline = time.monotonic() + 5.0
+        while not p1_at_replace.exists() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
+
+        p2 = subprocess.Popen(
+            [
+                sys.executable, "-I", "-c", p2_helper,
+                str(self.capture_script), str(p2_at_flock),
+                "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
+            ],
+            cwd=self.nested,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p2.stdin.write(json.dumps(v2_payload))
+        p2.stdin.close()
+
+        p1_out, p1_err = p1.communicate(timeout=10)
+        p2_out, p2_err = p2.communicate(timeout=10)
+        self.assertTrue(p2_at_flock.exists(), "Writer 2 did not reach flock")
+
+        self.assertEqual(p1.returncode, 0, p1_err + p1_out)
+        self.assertEqual(p2.returncode, 3, p2_err + p2_out)
+        self.assertEqual(json.loads(p2_out)["status"], "conflict")
+        self.assertIn("# Release notes writer one", target.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["release-notes.md"])
 
 
 if __name__ == "__main__":

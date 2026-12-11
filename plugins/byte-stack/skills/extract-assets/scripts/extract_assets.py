@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Scan a Git repository and deterministically preview/write .byte-stack/ assets."""
 import argparse
+import contextlib
 import difflib
 import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import json
 import os
@@ -38,11 +43,32 @@ _PEM_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 _BULLET_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
 _WS_RE = re.compile(r"[ \t\r\n]*")
 
-_ABS_PATH_RE = re.compile(r"(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)/(?!/)[^\s'\"`<>|;,)\]}]+")
+_LOCAL_PATH_PATTERNS = (
+    re.compile(r"/home/[A-Za-z0-9._-]+/"),
+    re.compile(r"/Users/[A-Za-z0-9._-]+/"),
+    re.compile(r"[A-Za-z]:\\Users\\"),
+)
+_WEB_URL_RE = re.compile(
+    r"(?<![A-Za-z0-9+./\\-])"
+    r"[Hh][Tt][Tt][Pp][Ss]?://"
+    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
+    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
+    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
+    r"(?:/[A-Za-z0-9._~-]+)*/?"
+    r"(?=$|[\s)'\"`\]}>,;|&?#])"
+)
+_NON_REL_HOME_RE = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
+    r"[^\s'\"`<>|;,)\]}]+"
+)
 _HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
-_WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?")
+_WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\(?:[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?)?")
 LINK_FALLBACK_ERRNOS = frozenset(
     code for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV")
+    for code in (getattr(errno, name, None),) if code is not None
+)
+LOCK_UNSUPPORTED_ERRNOS = frozenset(
+    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
     for code in (getattr(errno, name, None),) if code is not None
 )
 
@@ -145,7 +171,7 @@ def load_bmode(bmode_arg):
 
 
 def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=()):
-    """Build (root_pats, secret_pats) for whole-path prefix, secret, and home-path sanitization."""
+    """Build (root_pats, secret_pats, bmode_capture) for whole-path prefix, secret, and home-path sanitization."""
     root_pats, seen = [], set()
     for path_obj, token in ((repo, "<repo>"), (bmode_dir, "<bmode>"), *((p, "<cwd>") for p in extra_paths)):
         if path_obj is None:
@@ -157,28 +183,60 @@ def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=
                 pat = re.compile(r"(?<![\w.-])" + re.escape(clean) + r"(?![\w-]|\.\w)")  # a longer name is another path
                 root_pats.append((len(clean), pat, token))
     root_pats.sort(key=lambda item: item[0], reverse=True)
-    return root_pats, (bmode_capture.SECRET_PATTERNS if bmode_capture is not None else ())
+    return root_pats, (bmode_capture.SECRET_PATTERNS if bmode_capture is not None else ()), bmode_capture
 
 
-def _has_local_path(text):
-    """True for a Windows home path, or an absolute path with a home/<name> or Users/<name> segment at any depth."""
-    return bool(_WIN_HOME_RE.search(text)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _ABS_PATH_RE.finditer(text))
+def _segment_has_local_path(segment, allow_relative=False):
+    if not allow_relative and any(pat.search(segment) for pat in _LOCAL_PATH_PATTERNS):
+        return True
+    return bool(_WIN_HOME_RE.search(segment)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(segment))
+
+
+def _has_local_path(text, bmode_capture=None, *, allow_relative=False):
+    """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
+    if bmode_capture is not None:
+        cap_fn = getattr(bmode_capture, "has_local_path", None)
+        if callable(cap_fn):
+            try:
+                return cap_fn(text, allow_relative=allow_relative)
+            except TypeError:
+                return cap_fn(text)
+    web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
+    return _segment_has_local_path(web_url_re.sub(" ", text), allow_relative=allow_relative)
+
+
+def _redact_local_paths_segment(segment, bmode_capture=None):
+    win_home_re = getattr(bmode_capture, "_WIN_HOME_RE", _WIN_HOME_RE) if bmode_capture is not None else _WIN_HOME_RE
+    non_rel_re = getattr(bmode_capture, "_NON_REL_HOME_RE", _NON_REL_HOME_RE) if bmode_capture is not None else _NON_REL_HOME_RE
+    home_seg_re = getattr(bmode_capture, "_HOME_SEGMENT_RE", _HOME_SEGMENT_RE) if bmode_capture is not None else _HOME_SEGMENT_RE
+    out = win_home_re.sub("<local-path>", segment)
+    return non_rel_re.sub(lambda m: "<local-path>" if home_seg_re.search(m.group()) else m.group(), out)
+
+
+def _redact_local_paths(text, web_url_re=_WEB_URL_RE, bmode_capture=None):
+    parts, last = [], 0
+    for m in web_url_re.finditer(text):
+        parts.append(_redact_local_paths_segment(text[last:m.start()], bmode_capture))
+        parts.append(m.group())
+        last = m.end()
+    parts.append(_redact_local_paths_segment(text[last:], bmode_capture))
+    return "".join(parts)
 
 
 def _contains_sensitive(text, sanitizer):
-    root_pats, secret_pats = sanitizer
-    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in secret_pats) or _has_local_path(text)
+    root_pats, secret_pats, bmode_capture = sanitizer
+    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in secret_pats) or _has_local_path(text, bmode_capture, allow_relative=True)
 
 
 def _sanitize_str(text, sanitizer):
-    root_pats, secret_pats = sanitizer
+    root_pats, secret_pats, bmode_capture = sanitizer
     out = text
     for _, pat, token in root_pats:
         out = pat.sub(token, out)
     for pat in secret_pats:
         out = pat.sub("<redacted-secret>", out)
-    out = _WIN_HOME_RE.sub("<local-path>", out)
-    return _ABS_PATH_RE.sub(lambda m: "<local-path>" if _HOME_SEGMENT_RE.search(m.group()) else m.group(), out)
+    web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
+    return _redact_local_paths(out, web_url_re, bmode_capture)
 
 
 def _redact_diff(diff_text, sanitizer):
@@ -267,9 +325,8 @@ def _check_utf8(label, text, errors):
 
 
 def _check_safety_patterns(bmode_capture, label, text, errors, tracked_path=False):
-    """Apply capture's guards plus the absolute home-path rule; a tracked path is relative, so only the latter."""
-    capture_local = () if (bmode_capture is None or tracked_path) else bmode_capture.LOCAL_PATH_PATTERNS
-    if _has_local_path(text) or any(p.search(text) for p in capture_local):
+    """Apply the single local-path and secret rule shared across inventory, output redaction, and write."""
+    if _has_local_path(text, bmode_capture, allow_relative=tracked_path):
         errors.append(f"{label} must not contain a machine-local home path")
     if bmode_capture is not None and any(p.search(text) for p in bmode_capture.SECRET_PATTERNS):
         errors.append(f"{label} appears to contain a secret or credential")
@@ -324,7 +381,7 @@ def exclusion_reason(rel_path, mode, bmode_capture=None):
     ):
         return "secret_file"
     if any(pat.search(part) for part in parts for pat in MACHINE_LOCAL_PATTERNS) or (
-        bmode_capture is not None and _has_local_path(rel_path)
+        bmode_capture is not None and _has_local_path(rel_path, bmode_capture, allow_relative=True)
     ):
         return "machine_local"
     return None
@@ -731,6 +788,114 @@ def _has_budget(budget):
     return True
 
 
+def _resolve_repo_kind_dir(repo, kind, bmode_assets):
+    """Return .byte-stack/<kind> when present and a directory, or None if absent."""
+    cand_base = bmode_assets.checked(repo, [".byte-stack", kind])
+    if cand_base.exists() and not cand_base.is_dir():
+        raise ValueError(f"expected directory: {cand_base}")
+    return cand_base if cand_base.exists() else None
+
+
+def _read_catalog_markdown(kind, key, path, st, bundled, bmode_assets, budget, add_diag):
+    """Read a bounded Markdown catalog head and return (trigger, head_truncated), or None."""
+    head_truncated = False
+    try:
+        read_cap = min(CATALOG_HEAD_BYTES, budget["bytes_remaining"])
+        raw = _read_unbuffered(path, read_cap)
+        budget["files_read"] += 1
+        budget["bytes_remaining"] -= len(raw)
+        head_truncated = len(raw) < st.st_size
+        if head_truncated and read_cap < CATALOG_HEAD_BYTES:
+            budget["truncated"]["bytes"] = True
+        if b"\x00" in raw:
+            budget["bump"]("binary")
+            return None
+        parse_raw = _drop_unfinished_line(raw, head_truncated)
+        if head_truncated and not parse_raw:
+            budget["truncated"]["bytes"] = True
+            add_diag(kind, f"trigger not established within first {len(raw)} bytes: {path}")
+            return None
+        trigger, _ = _inspect_markdown_head(parse_raw.decode("utf-8"), path, bmode_assets)
+    except (OSError, ValueError) as err:
+        if head_truncated:
+            budget["truncated"]["bytes"] = True
+        msg = str(err)
+        add_diag(kind, msg if str(path) in msg else f"{msg}: {path}")
+        return None
+
+    if kind == "playbooks" and not trigger:
+        trigger = bundled[key]["trigger"] if key in bundled else ""
+    if kind == "playbooks" and not trigger:
+        if head_truncated:
+            budget["truncated"]["bytes"] = True
+        suffix = f" within first {len(raw)} bytes" if head_truncated else ""
+        add_diag(kind, f"missing 'Use when: ' description{suffix}: {path}")
+        return None
+    return trigger, head_truncated
+
+
+def _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budget, add_diag):
+    """Validate and inspect one repo .byte-stack/ file, returning its catalog record or None."""
+    try:
+        bmode_assets.validate_key(kind, key)
+    except ValueError as err:
+        add_diag(kind, err)
+        return None
+    if not _has_budget(budget):
+        return None
+    if kind != "scripts" and path.suffix == ".md":
+        parsed = _read_catalog_markdown(kind, key, path, st, bundled, bmode_assets, budget, add_diag)
+        if parsed is None:
+            return None
+        trigger, head_truncated = parsed
+    else:
+        try:
+            with path.open("rb", buffering=0):
+                pass
+            budget["files_read"] += 1
+        except (OSError, ValueError) as err:
+            msg = str(err)
+            add_diag(kind, msg if str(path) in msg else f"{msg}: {path}")
+            return None
+        trigger, head_truncated = "", False
+    entry = {
+        "key": key, "origin": "repo", "overrides_bundled": key in bundled,
+        "repo_path": f".byte-stack/{kind}/{key}", "trigger": trigger,
+    }
+    if head_truncated:
+        entry["truncated"] = True
+    return entry
+
+
+def _collect_repo_kind_items(repo, kind, bundled, bmode_assets, bmode_capture, budget, note_excl, add_diag):
+    """Walk .byte-stack/<kind>/ and return {key: entry} for valid repo items."""
+    try:
+        r_base = _resolve_repo_kind_dir(repo, kind, bmode_assets)
+    except (OSError, ValueError) as err:
+        add_diag(kind, err)
+        return {}
+    if r_base is None:
+        return {}
+    repo_items = {}
+    for key, path, st in _walk_repo_kind_dir(
+        r_base, kind, bmode_capture=bmode_capture, on_excl=note_excl, on_error=lambda err, k=kind: add_diag(k, err)
+    ):
+        entry = _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budget, add_diag)
+        if entry is not None:
+            repo_items[key] = entry
+    return repo_items
+
+
+def _merge_kind_catalog(bundled, repo_items):
+    """Combine bundled and repo catalog items for one asset kind in sorted key order."""
+    return [
+        repo_items[k] if k in repo_items else {
+            "key": bundled[k]["key"], "origin": "bundled", "overrides_bundled": False, "trigger": bundled[k]["trigger"],
+        }
+        for k in sorted(set(bundled) | set(repo_items))
+    ]
+
+
 def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, budget, excluded_paths):
     """Inspect bundled and repo .byte-stack catalogs with exclusions, shared budget, and strict checks."""
     bundled_all, catalog_out, diagnostics = read_bundled_catalog(bmode_assets, bmode_dir), {}, []
@@ -744,69 +909,11 @@ def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, b
             budget["bump"](reason)
 
     for kind in bmode_assets.KINDS:
-        bundled, repo_items, r_base = bundled_all[kind], {}, None
-        try:
-            cand_base = bmode_assets.checked(repo, [".byte-stack", kind])
-            if cand_base.exists() and not cand_base.is_dir():
-                raise ValueError(f"expected directory: {cand_base}")
-            r_base = cand_base if cand_base.exists() else None
-        except (OSError, ValueError) as err:
-            add_diag(kind, err)
-
-        if r_base is not None:
-            for key, path, st in _walk_repo_kind_dir(
-                r_base, kind, bmode_capture=bmode_capture, on_excl=note_excl, on_error=lambda err, k=kind: add_diag(k, err)
-            ):
-                try:
-                    bmode_assets.validate_key(kind, key)
-                except ValueError as err:
-                    add_diag(kind, err)
-                    continue
-                if not _has_budget(budget):
-                    continue
-                head_truncated = False
-                try:
-                    if kind != "scripts" and path.suffix == ".md":
-                        read_cap = min(CATALOG_HEAD_BYTES, budget["bytes_remaining"])
-                        raw = _read_unbuffered(path, read_cap)
-                        budget["files_read"] += 1
-                        budget["bytes_remaining"] -= len(raw)
-                        head_truncated = len(raw) < st.st_size
-                        if head_truncated and read_cap < CATALOG_HEAD_BYTES:
-                            budget["truncated"]["bytes"] = True
-                        if b"\x00" in raw:
-                            budget["bump"]("binary")
-                            continue
-                        parse_raw = _drop_unfinished_line(raw, head_truncated)
-                        if head_truncated and not parse_raw:
-                            budget["truncated"]["bytes"] = True
-                            add_diag(kind, f"trigger not established within first {len(raw)} bytes: {path}")
-                            continue
-                        trigger, _ = _inspect_markdown_head(parse_raw.decode("utf-8"), path, bmode_assets)
-                        if kind == "playbooks" and not trigger:
-                            trigger = bundled[key]["trigger"] if key in bundled else ""
-                            if not trigger:
-                                if head_truncated:
-                                    budget["truncated"]["bytes"] = True
-                                add_diag(kind, f"missing 'Use when: ' description{' within first ' + str(len(raw)) + ' bytes' if head_truncated else ''}: {path}")
-                                continue
-                    else:
-                        with path.open("rb", buffering=0):
-                            pass
-                        budget["files_read"] += 1
-                        trigger = ""
-                except (OSError, ValueError) as err:
-                    if head_truncated:
-                        budget["truncated"]["bytes"] = True
-                    msg = str(err)
-                    add_diag(kind, msg if str(path) in msg else f"{msg}: {path}")
-                    continue
-                repo_items[key] = {"key": key, "origin": "repo", "overrides_bundled": key in bundled, "repo_path": f".byte-stack/{kind}/{key}", "trigger": trigger, **({"truncated": True} if head_truncated else {})}
-
-        catalog_out[kind] = [
-            repo_items[k] if k in repo_items else {"key": bundled[k]["key"], "origin": "bundled", "overrides_bundled": False, "trigger": bundled[k]["trigger"]}
-            for k in sorted(set(bundled) | set(repo_items))
-        ]
+        bundled = bundled_all[kind]
+        repo_items = _collect_repo_kind_items(
+            repo, kind, bundled, bmode_assets, bmode_capture, budget, note_excl, add_diag
+        )
+        catalog_out[kind] = _merge_kind_catalog(bundled, repo_items)
 
     diagnostics.sort(key=lambda d: (d["scope"], d["kind"], d["message"]))
     return catalog_out, diagnostics
@@ -925,8 +1032,9 @@ def _candidate_lines_for_steering(candidate):
 
 
 def _check_payload_strings(prefix, payload, bmode_capture, errors):
-    """Validate UTF-8 and bare/non-ASCII machine-local paths across payload string fields."""
+    """Validate UTF-8 across payload string fields and enforce local-path checks when bmode is older."""
     utf8_ok = True
+    has_cap_local = callable(getattr(bmode_capture, "has_local_path", None))
     checks = [(f, payload[f]) for f in ("title", "use_when") if isinstance(payload.get(f), str)]
     for f in ("prerequisites", "steps", "verification", "guardrails"):
         if isinstance(payload.get(f), list):
@@ -934,7 +1042,7 @@ def _check_payload_strings(prefix, payload, bmode_capture, errors):
     for label, val in checks:
         if not _check_utf8(f"{prefix}.payload.{label}", val, errors):
             utf8_ok = False
-        elif _has_local_path(val) and not any(p.search(val) for p in bmode_capture.LOCAL_PATH_PATTERNS):
+        elif not has_cap_local and _has_local_path(val) and not any(p.search(val) for p in getattr(bmode_capture, "LOCAL_PATH_PATTERNS", ())):
             errors.append(f"{prefix}.payload: {label} must not contain a machine-local home path")
     return utf8_ok
 
@@ -1154,10 +1262,11 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
     return errors
 
 
-def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets):
+def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_capture=None):
     """Collect bundled entries, repo .byte-stack entries, and steering lines/tokens."""
     bundled_by_kind = read_bundled_catalog(bmode_assets, bmode_dir)
     catalog_entries = [entry for entries in bundled_by_kind.values() for entry in entries.values()]
+    skipped_catalog = []
 
     for kind in bmode_assets.KINDS:
         r_base = bmode_assets.checked(repo, [".byte-stack", kind])
@@ -1166,31 +1275,54 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets):
         if not r_base.is_dir():
             raise DiagnosticError(f"expected directory: {r_base}")
         for key, path, st in _walk_repo_kind_dir(r_base, kind):
+            is_md = kind != "scripts" and path.suffix == ".md"
+            if is_md and st.st_size > CATALOG_HEAD_BYTES:
+                try:
+                    origin, _ = bmode_assets.resolve(repo, kind, key, bmode_dir)
+                except (OSError, ValueError, KeyError):
+                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
+                    continue
+                if origin != "repo":
+                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
+                    continue
             sha, trigger, title = None, "", ""
             if st.st_size <= MAX_CONTENT_BYTES:
                 raw = path.read_bytes()
                 sha, head = hashlib.sha256(raw).hexdigest(), raw[:CATALOG_HEAD_BYTES]
             else:
                 head = _read_unbuffered(path, CATALOG_HEAD_BYTES)
-            if kind != "scripts" and path.suffix == ".md" and b"\x00" not in head:
+            if is_md and b"\x00" not in head:
                 head_txt = head.decode("utf-8", errors="replace")
                 try:
                     trigger, title = _inspect_markdown_head(head_txt, path, bmode_assets)
                 except ValueError:
                     title = _extract_h1(head_txt)
+                if not trigger and st.st_size > CATALOG_HEAD_BYTES:
+                    try:
+                        trigger = bmode_assets.inspect_file(path, kind)
+                    except (OSError, ValueError):
+                        skipped_catalog.append(f".byte-stack/{kind}/{key}")
+                        continue
             catalog_entries.append({"origin": "repo", "kind": kind, "key": key, "trigger": trigger, "title": title, "content_sha256": sha, "tokens": _catalog_tokens(kind, title, trigger)})
 
-    steering_lines, steering_sources = set(), []
+    steering_lines, steering_sources, skipped_steering = set(), [], []
     for rel_path, mode in sorted(tracked_map.items()):
-        if exclusion_reason(rel_path, mode) is not None or classify_path(rel_path, mode) != "steering":
+        if classify_path(rel_path, mode) != "steering":
+            continue
+        if exclusion_reason(rel_path, "100644", bmode_capture) is not None or mode == "160000":
+            continue
+        if mode == "120000":
+            skipped_steering.append(rel_path)
             continue
         try:
             target = bmode_assets.checked(repo, rel_path.split("/"))
             _check_regular(target)
             if not target.exists():
+                skipped_steering.append(rel_path)
                 continue
             text = _read_unbuffered(target, MAX_PROVENANCE_READ_BYTES).decode("utf-8", errors="replace")
         except (OSError, ValueError):
+            skipped_steering.append(rel_path)
             continue
         unbulleted = set()
         for raw_line in text.splitlines():
@@ -1202,7 +1334,12 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets):
                     unbulleted.add(ub)
         steering_sources.append((rel_path, _tokenize(text), unbulleted))
 
-    return {"bundled": bundled_by_kind, "catalog_entries": catalog_entries, "steering_lines": steering_lines, "steering_sources": steering_sources}
+    return {
+        "bundled": bundled_by_kind, "catalog_entries": catalog_entries,
+        "skipped_catalog": sorted(skipped_catalog),
+        "skipped_steering": sorted(skipped_steering),
+        "steering_lines": steering_lines, "steering_sources": steering_sources,
+    }
 
 
 def _token_similarity(tokens_a, tokens_b):
@@ -1288,56 +1425,88 @@ def evaluate_dedupe(candidate, exists, is_identical, rendered_bytes, rendered_te
     return {"dedupe_flags": flags, "reason": "; ".join(reasons), "similar_to": similar[:3], "verdict": verdict}
 
 
+@contextlib.contextmanager
+def _dir_lock(directory):
+    """Hold an advisory flock on a target's parent directory without creating a sidecar file."""
+    if fcntl is None:
+        yield
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(directory), flags)
+    except OSError as err:
+        raise OSError(err.errno, "cannot lock the target directory") from None
+    try:
+        locked = False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        except OSError as err:
+            if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
+                raise OSError(err.errno, "cannot lock the target directory") from None
+        try:
+            yield
+        finally:
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def apply_atomic_write(repo, parts, kind, content, executable, expected_bytes, bmode_assets):
-    """Write a references/ or scripts/ file atomically with pre-replace inspection and no-clobber create."""
+    """Write a references/ or scripts/ file atomically under an advisory parent-directory lock."""
     target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
     _check_regular(target)
     if expected_bytes is None and target.exists():
         raise TargetChangedError(f"target appeared after preflight: {target}")
-    existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
     target.parent.mkdir(parents=True, exist_ok=True)
     target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
-    _check_regular(target)
-    fd, tmp_name = tempfile.mkstemp(prefix=".extract-", suffix=f".tmp{target.suffix}", dir=target.parent)
-    tmp_path, unlink_tmp = Path(tmp_name), True
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-        umask = os.umask(0)
-        os.umask(umask)
-        mode = ((existing_mode | 0o111) & ~umask if (kind == "scripts" and executable is True) else existing_mode) if existing_mode is not None else ((0o777 if (kind == "scripts" and executable is True) else 0o666) & ~umask)
-        os.chmod(tmp_path, mode)
-        bmode_assets.inspect_file(tmp_path, kind)
-        if expected_bytes is None:
-            try:
+    with _dir_lock(target.parent):
+        target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
+        _check_regular(target)
+        if expected_bytes is None and target.exists():
+            raise TargetChangedError(f"target appeared after preflight: {target}")
+        existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
+        fd, tmp_name = tempfile.mkstemp(prefix=".extract-", suffix=f".tmp{target.suffix}", dir=target.parent)
+        tmp_path, unlink_tmp = Path(tmp_name), True
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = ((existing_mode | 0o111) & ~umask if (kind == "scripts" and executable is True) else existing_mode) if existing_mode is not None else ((0o777 if (kind == "scripts" and executable is True) else 0o666) & ~umask)
+            os.chmod(tmp_path, mode)
+            bmode_assets.inspect_file(tmp_path, kind)
+            if expected_bytes is None:
                 try:
-                    os.link(tmp_path, target)
-                except OSError as err:
-                    if isinstance(err, FileExistsError) or err.errno not in LINK_FALLBACK_ERRNOS:
-                        raise
-                    out_fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
-                    created = True
                     try:
-                        with os.fdopen(out_fd, "wb") as out_handle:
-                            out_handle.write(content.encode("utf-8"))
-                        os.chmod(target, mode)
-                        created = False
-                    finally:
-                        if created:
-                            target.unlink(missing_ok=True)
-            except FileExistsError:
-                if target.is_symlink():
-                    raise ValueError(f"symlink in asset path: {target}")
-                raise TargetChangedError(f"target appeared after preflight: {target}")
-        else:
-            _check_regular(target)
-            if (target.read_bytes() if target.exists() else None) != expected_bytes:
-                raise TargetChangedError(f"target modified after preflight: {target}")
-            os.replace(tmp_path, target)
-            unlink_tmp = False
-    finally:
-        if unlink_tmp:
-            tmp_path.unlink(missing_ok=True)
+                        os.link(tmp_path, target)
+                    except OSError as err:
+                        if isinstance(err, FileExistsError) or err.errno not in LINK_FALLBACK_ERRNOS:
+                            raise
+                        out_fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+                        created = True
+                        try:
+                            with os.fdopen(out_fd, "wb") as out_handle:
+                                out_handle.write(content.encode("utf-8"))
+                            os.chmod(target, mode)
+                            created = False
+                        finally:
+                            if created:
+                                target.unlink(missing_ok=True)
+                except FileExistsError:
+                    if target.is_symlink():
+                        raise ValueError(f"symlink in asset path: {target}")
+                    raise TargetChangedError(f"target appeared after preflight: {target}")
+            else:
+                _check_regular(target)
+                if (target.read_bytes() if target.exists() else None) != expected_bytes:
+                    raise TargetChangedError(f"target modified after preflight: {target}")
+                os.replace(tmp_path, target)
+                unlink_tmp = False
+        finally:
+            if unlink_tmp:
+                tmp_path.unlink(missing_ok=True)
     return target
 
 
@@ -1494,7 +1663,7 @@ def cmd_write(args):
         return _emit_invalid(errors, args.json, sanitizer)
 
     try:
-        dedupe_ctx = build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets)
+        dedupe_ctx = build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_capture)
     except (DiagnosticError, OSError, ValueError) as err:
         _emit(str(err), sanitizer, stream=sys.stderr)
         return 2
@@ -1572,8 +1741,18 @@ def cmd_write(args):
         results.append(_public_plan_item(real_plan, written=did_write, validated=validated, resolved_origin=origin))
 
     exit_code = 3 if had_conflict else 0
+    skipped_steering = dedupe_ctx["skipped_steering"]
+    skipped_catalog = dedupe_ctx["skipped_catalog"]
     if args.json:
-        _emit({"dry_run": args.dry_run, "results": results, "schema_version": SCHEMA_VERSION, "status": "conflict" if had_conflict else "ok"}, sanitizer, as_json=True)
+        payload = {
+            "dry_run": args.dry_run, "results": results, "schema_version": SCHEMA_VERSION,
+            "status": "conflict" if had_conflict else "ok",
+        }
+        if skipped_steering:
+            payload["skipped_steering_files"] = skipped_steering
+        if skipped_catalog:
+            payload["skipped_catalog_entries"] = skipped_catalog
+        _emit(payload, sanitizer, as_json=True)
     else:
         clean_results, out_lines, prefix = _sanitize_value(results, sanitizer), [], ("dry-run " if args.dry_run else "")
         for item in clean_results:
@@ -1582,6 +1761,14 @@ def cmd_write(args):
                 out_lines.append("  similar_to: " + ", ".join(f"{s['source']} ({s['score']})" for s in item["similar_to"]))
             if item["diff"]:
                 out_lines.append(item["diff"].rstrip("\n"))
+        if skipped_steering:
+            label = "skipped steering file" if len(skipped_steering) == 1 else "skipped steering files"
+            safe_steering = [p.replace("\r", " ").replace("\n", " ") for p in skipped_steering]
+            out_lines.append(f"warning: {label}: " + ", ".join(safe_steering))
+        if skipped_catalog:
+            label = "skipped catalog entry" if len(skipped_catalog) == 1 else "skipped catalog entries"
+            safe_catalog = [p.replace("\r", " ").replace("\n", " ") for p in skipped_catalog]
+            out_lines.append(f"warning: {label}: " + ", ".join(safe_catalog))
         if out_lines:
             _emit("\n".join(out_lines), sanitizer)
     return exit_code

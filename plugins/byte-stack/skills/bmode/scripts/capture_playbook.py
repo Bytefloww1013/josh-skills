@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Deterministically validate, diff, and scaffold repo-owned .byte-stack/ playbooks and workflows."""
 import argparse
+import contextlib
 import difflib
+import errno
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import hmac
 import json
@@ -57,6 +63,21 @@ LOCAL_PATH_PATTERNS = (
     re.compile(r"/Users/[A-Za-z0-9._-]+/"),
     re.compile(r"[A-Za-z]:\\Users\\"),
 )
+WEB_URL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9+./\\-])"
+    r"[Hh][Tt][Tt][Pp][Ss]?://"
+    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
+    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
+    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
+    r"(?:/[A-Za-z0-9._~-]+)*/?"
+    r"(?=$|[\s)'\"`\]}>,;|&?#])"
+)
+_HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
+_WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\(?:[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?)?")
+_NON_REL_HOME_RE = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
+    r"[^\s'\"`<>|;,)\]}]+"
+)
 SECRET_PATTERNS = (
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
@@ -66,11 +87,17 @@ SECRET_PATTERNS = (
 )
 
 
+def has_local_path(text, *, allow_relative=False):
+    """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
+    masked = WEB_URL_PATTERN.sub(" ", text)
+    if not allow_relative and any(pat.search(masked) for pat in LOCAL_PATH_PATTERNS):
+        return True
+    return bool(_WIN_HOME_RE.search(masked)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(masked))
+
+
 def _check_safety_patterns(label, text, errors):
-    for pat in LOCAL_PATH_PATTERNS:
-        if pat.search(text):
-            errors.append(f"{label} must not contain a machine-local home path")
-            break
+    if has_local_path(text):
+        errors.append(f"{label} must not contain a machine-local home path")
     for pat in SECRET_PATTERNS:
         if pat.search(text):
             errors.append(f"{label} appears to contain a secret or credential")
@@ -424,29 +451,79 @@ def plan_write(existing_text, rendered, *, target_label, update, force):
     }
 
 
-def apply_write(repo, parts, kind, rendered):
-    """Atomically write rendered content after checking every path segment for symlinks."""
+_UNSET = object()
+LOCK_UNSUPPORTED_ERRNOS = frozenset(
+    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
+    for code in (getattr(errno, name, None),) if code is not None
+)
+
+
+class TargetChangedError(Exception):
+    """Raised when the target file changed between preflight and the locked write."""
+
+    def __init__(self, current_text):
+        super().__init__("target modified concurrently after preflight")
+        self.current_text = current_text
+
+
+@contextlib.contextmanager
+def _dir_lock(directory):
+    """Hold an advisory flock on a target's parent directory without creating a sidecar file."""
+    if fcntl is None:
+        yield
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(directory), flags)
+    except OSError as err:
+        raise OSError(err.errno, "cannot lock the target directory") from None
+    try:
+        locked = False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        except OSError as err:
+            if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
+                raise OSError(err.errno, "cannot lock the target directory") from None
+        try:
+            yield
+        finally:
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def apply_write(repo, parts, kind, rendered, *, expected_text=_UNSET):
+    """Atomically write rendered content under an advisory parent-directory lock."""
     target = checked(repo, [".byte-stack", kind, *parts])
-    existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
     target.parent.mkdir(parents=True, exist_ok=True)
     target = checked(repo, [".byte-stack", kind, *parts])
-    fd, tmp_name = tempfile.mkstemp(prefix=".capture-", suffix=".tmp", dir=target.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(rendered)
-        if existing_mode is not None:
-            mode = existing_mode
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = 0o666 & ~umask
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    inspect_file(target, kind)
+    with _dir_lock(target.parent):
+        target = checked(repo, [".byte-stack", kind, *parts])
+        _check_existing_path_is_regular(target)
+        if expected_text is not _UNSET:
+            current_text = target.read_text(encoding="utf-8") if target.exists() else None
+            if current_text != expected_text:
+                raise TargetChangedError(current_text)
+        existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
+        fd, tmp_name = tempfile.mkstemp(prefix=".capture-", suffix=".tmp", dir=target.parent)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(rendered)
+            if existing_mode is not None:
+                mode = existing_mode
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                mode = 0o666 & ~umask
+            os.chmod(tmp_path, mode)
+            os.replace(tmp_path, target)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        inspect_file(target, kind)
     return target
 
 
@@ -522,7 +599,32 @@ def cmd_write(args):
 
     if not args.dry_run and plan["write"]:
         try:
-            apply_write(repo, parts, kind, rendered)
+            apply_write(repo, parts, kind, rendered, expected_text=existing_text)
+        except TargetChangedError as err:
+            if err.current_text == rendered:
+                plan = {
+                    "status": "unchanged",
+                    "exit_code": 0,
+                    "write": False,
+                    "diff": "",
+                    "reason": "already up to date",
+                }
+            else:
+                fresh_diff = "".join(
+                    difflib.unified_diff(
+                        (err.current_text or "").splitlines(keepends=True),
+                        rendered.splitlines(keepends=True),
+                        fromfile="/dev/null" if err.current_text is None else f"a/{target_rel}",
+                        tofile=f"b/{target_rel}",
+                    )
+                )
+                plan = {
+                    "status": "conflict",
+                    "exit_code": 3,
+                    "write": False,
+                    "diff": fresh_diff,
+                    "reason": "target modified concurrently after preflight",
+                }
         except (OSError, ValueError) as err:
             print(str(err), file=sys.stderr)
             return 2
