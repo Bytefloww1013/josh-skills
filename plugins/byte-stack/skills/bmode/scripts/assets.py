@@ -200,55 +200,28 @@ def parse_skill_list(raw_value, field_name, path):
     return refs
 
 
+def _skill_file(skills_dir, slug):
+    """Return <skills_dir>/<slug>/SKILL.md when it is a regular file reached without a symlink, else None."""
+    try:
+        candidate = checked(skills_dir, [slug, "SKILL.md"])
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
 def _plugin_name(plugin_root):
     """Return the plugin name for plugin_root from cache path, manifest, or directory name."""
     parts = cache_path_components(plugin_root)
     if parts is not None:
         return parts[1]
-    for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
-        manifest = plugin_root / rel
-        if not manifest.is_file() or manifest.is_symlink():
-            continue
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("name"), str) and data["name"].strip():
-            return data["name"].strip()
-    return plugin_root.name
+    return _manifest_version(plugin_root, "name") or plugin_root.name
 
 
-def _load_claude_plugins_map():
-    """Return the raw plugins mapping from Claude Code's installed_plugins.json, or {}."""
-    reg_path = claude_config_dir() / "plugins" / "installed_plugins.json"
-    if not os.path.lexists(reg_path):
-        return {}
-    try:
-        data = json.loads(reg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    return plugins if isinstance(plugins, dict) else {}
-
-
-def _select_claude_plugin_root(plugins_map, plugin_name, project):
-    """Return the installed plugin root for plugin_name from a loaded Claude plugins map, or None."""
-    records = []
-    for plugin_id, entries in plugins_map.items():
-        if not isinstance(plugin_id, str):
-            continue
-        if plugin_id != plugin_name and not plugin_id.startswith(f"{plugin_name}@"):
-            continue
-        entry_list = [entries] if isinstance(entries, dict) else entries
-        if not isinstance(entry_list, list):
-            continue
-        for rec in entry_list:
-            try:
-                records.append(_claude_record(plugin_id, rec, "Claude Code installed_plugins.json"))
-            except RegistryError:
-                continue
-    selected = effective_claude_install(records, project)
-    return selected["plugin_root"] if selected is not None else None
+def _codex_version_sort_key(name):
+    """Order dotted numeric versions numerically above non-numeric names, then by name."""
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", name):
+        return (1, tuple(int(part) for part in name.split(".")), name)
+    return (0, (), name)
 
 
 def _discover_codex_plugin_skill(plugin_root, plugin_name, slug):
@@ -256,19 +229,15 @@ def _discover_codex_plugin_skill(plugin_root, plugin_name, slug):
     parts = cache_path_components(plugin_root)
     if parts is None:
         return None
-    plugin_dir = codex_home_dir() / "plugins" / "cache" / parts[0] / plugin_name
-    if not os.path.lexists(plugin_dir) or plugin_dir.is_symlink() or not plugin_dir.is_dir():
-        return None
-    for version_dir in sorted(plugin_dir.iterdir(), reverse=True):
-        if version_dir.is_symlink() or not version_dir.is_dir():
-            continue
-        if (version_dir / ".orphaned_at").exists():
-            continue
-        skills_dir = version_dir / "skills"
+    target_id = f"{plugin_name}@{parts[0]}"
+    records = [rec for rec in discover_codex_installs(plugin_name=plugin_name) if rec["plugin_id"] == target_id]
+    records.sort(key=lambda rec: _codex_version_sort_key(rec["plugin_root"].name), reverse=True)
+    for rec in records:
+        skills_dir = rec["plugin_root"] / "skills"
         if skills_dir.is_symlink() or not skills_dir.is_dir():
             continue
-        candidate = checked(skills_dir, [slug, "SKILL.md"])
-        if candidate.is_file():
+        candidate = _skill_file(skills_dir, slug)
+        if candidate is not None:
             return candidate
     return None
 
@@ -279,34 +248,41 @@ def _resolve_skill_ref(owner, ref, plugin_root, own_plugin, project, claude_cach
     plugin = match.group("plugin")
     slug = match.group("slug")
     if plugin is None or (own_plugin is not None and plugin == own_plugin):
-        candidate = checked(owner.parent, [slug, "SKILL.md"])
-        return (candidate if candidate.is_file() else None), claude_cache
+        return _skill_file(owner.parent, slug)
     if plugin_root is None:
-        candidate = checked(owner.parent, [slug, "SKILL.md"])
-        return (candidate if candidate.is_file() else None), claude_cache
+        return _skill_file(owner.parent, slug)
     sibling_root = plugin_root.parent / plugin
     if not sibling_root.is_symlink() and sibling_root.is_dir():
         sibling_skills = sibling_root / "skills"
         if not sibling_skills.is_symlink() and sibling_skills.is_dir():
-            candidate = checked(sibling_skills, [slug, "SKILL.md"])
-            if candidate.is_file():
-                return candidate, claude_cache
+            candidate = _skill_file(sibling_skills, slug)
+            if candidate is not None:
+                return candidate
     if cache_path_components(plugin_root) is not None:
         if _is_under(owner, claude_config_dir() / "plugins"):
-            if claude_cache is None:
-                claude_cache = _load_claude_plugins_map()
-            target_root = _select_claude_plugin_root(claude_cache, plugin, project)
+            if plugin not in claude_cache:
+                try:
+                    records = discover_claude_installs(cli_fallback=False, plugin_name=plugin)
+                except RegistryError:
+                    claude_cache[plugin] = None
+                else:
+                    selected = effective_claude_install(records, project)
+                    claude_cache[plugin] = selected["plugin_root"] if selected is not None else None
+            target_root = claude_cache[plugin]
             if target_root is not None and not target_root.is_symlink():
                 skills_dir = target_root / "skills"
                 if not skills_dir.is_symlink() and skills_dir.is_dir():
-                    candidate = checked(skills_dir, [slug, "SKILL.md"])
-                    if candidate.is_file():
-                        return candidate, claude_cache
+                    candidate = _skill_file(skills_dir, slug)
+                    if candidate is not None:
+                        return candidate
         elif _is_under(owner, codex_home_dir() / "plugins"):
-            candidate = _discover_codex_plugin_skill(plugin_root, plugin, slug)
+            try:
+                candidate = _discover_codex_plugin_skill(plugin_root, plugin, slug)
+            except RegistryError:
+                candidate = None
             if candidate is not None:
-                return candidate, claude_cache
-    return None, claude_cache
+                return candidate
+    return None
 
 
 def expand_playbook(cwd, key, owner=SKILL, project=None):
@@ -316,12 +292,12 @@ def expand_playbook(cwd, key, owner=SKILL, project=None):
     meta, _ = parse_frontmatter(content, path)
     plugin_root = infer_plugin_root(owner)
     own_plugin = _plugin_name(plugin_root) if plugin_root is not None else None
-    claude_cache = None
+    claude_cache = {}
     entries = []
     for section in EXPAND_SECTIONS:
         raw_value = meta.get(section, "")
         for ref in parse_skill_list(raw_value, section, path):
-            resolved, claude_cache = _resolve_skill_ref(
+            resolved = _resolve_skill_ref(
                 owner, ref, plugin_root, own_plugin, project or cwd, claude_cache
             )
             if resolved is not None:
@@ -450,8 +426,8 @@ def infer_plugin_root(skill_root):
     return None
 
 
-def _manifest_version(plugin_root):
-    """Read version from a plugin manifest under plugin_root when present."""
+def _manifest_version(plugin_root, field="version"):
+    """Read a non-empty string field (default version) from a plugin manifest under plugin_root."""
     if plugin_root is None:
         return None
     for rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
@@ -462,8 +438,8 @@ def _manifest_version(plugin_root):
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
-            return data["version"].strip()
+        if isinstance(data, dict) and isinstance(data.get(field), str) and data[field].strip():
+            return data[field].strip()
     return None
 
 
@@ -509,8 +485,8 @@ def _git_head(path):
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
-def _is_byte_stack_id(plugin_id):
-    return isinstance(plugin_id, str) and (plugin_id == "byte-stack" or plugin_id.startswith("byte-stack@"))
+def _is_plugin_id(plugin_id, plugin_name="byte-stack"):
+    return isinstance(plugin_id, str) and (plugin_id == plugin_name or plugin_id.startswith(f"{plugin_name}@"))
 
 
 def _claude_record(plugin_id, rec, where):
@@ -538,7 +514,7 @@ def _claude_record(plugin_id, rec, where):
     }
 
 
-def _parse_claude_cli_list():
+def _parse_claude_cli_list(plugin_name="byte-stack"):
     claude = shutil.which("claude")
     if not claude:
         raise RegistryError("Claude Code plugin registry is unreadable and claude CLI is unavailable")
@@ -555,11 +531,11 @@ def _parse_claude_cli_list():
     if not isinstance(items, list):
         raise RegistryError("claude plugin list --json returned unexpected structure")
     return [_claude_record(item["id"], item, "claude plugin list output")
-            for item in items if isinstance(item, dict) and _is_byte_stack_id(item.get("id"))]
+            for item in items if isinstance(item, dict) and _is_plugin_id(item.get("id"), plugin_name)]
 
 
-def discover_claude_installs(cli_fallback=True):
-    """Return installed byte-stack records from Claude Code's registry (or CLI fallback if unreadable)."""
+def discover_claude_installs(cli_fallback=True, plugin_name="byte-stack"):
+    """Return installed records for plugin_name from Claude Code's registry (or CLI fallback if unreadable)."""
     reg_path = claude_config_dir() / "plugins" / "installed_plugins.json"
     if not os.path.lexists(reg_path):
         return []
@@ -568,7 +544,7 @@ def discover_claude_installs(cli_fallback=True):
     except OSError:
         if not cli_fallback:
             raise RegistryError("Claude Code installed_plugins.json is unreadable") from None
-        return _parse_claude_cli_list()
+        return _parse_claude_cli_list(plugin_name)
     try:
         data = json.loads(raw)
     except ValueError as exc:
@@ -577,7 +553,7 @@ def discover_claude_installs(cli_fallback=True):
         raise RegistryError("unexpected structure in Claude Code installed_plugins.json")
     records = []
     for plugin_id, entries in data["plugins"].items():
-        if not _is_byte_stack_id(plugin_id):
+        if not _is_plugin_id(plugin_id, plugin_name):
             continue
         entry_list = [entries] if isinstance(entries, dict) else entries
         if not isinstance(entry_list, list):
@@ -586,8 +562,8 @@ def discover_claude_installs(cli_fallback=True):
     return records
 
 
-def discover_codex_installs():
-    """Return installed byte-stack records from Codex's plugin cache."""
+def discover_codex_installs(plugin_name="byte-stack"):
+    """Return installed records for plugin_name from Codex's plugin cache."""
     cache_root = codex_home_dir() / "plugins" / "cache"
     if not os.path.lexists(cache_root):
         return []
@@ -597,7 +573,7 @@ def discover_codex_installs():
     for marketplace_dir in sorted(cache_root.iterdir()):
         if marketplace_dir.is_symlink() or not marketplace_dir.is_dir():
             continue
-        plugin_dir = marketplace_dir / "byte-stack"
+        plugin_dir = marketplace_dir / plugin_name
         if not os.path.lexists(plugin_dir) or plugin_dir.is_symlink() or not plugin_dir.is_dir():
             continue
         for version_dir in sorted(plugin_dir.iterdir()):
@@ -605,13 +581,19 @@ def discover_codex_installs():
                 continue
             if (version_dir / ".orphaned_at").exists():
                 continue
-            skill_root = version_dir / "skills" / "bmode"
-            if skill_root.is_symlink() or not skill_root.is_dir():
+            skills_dir = version_dir / "skills"
+            if skills_dir.is_symlink() or not skills_dir.is_dir():
                 continue
+            if plugin_name == "byte-stack":
+                skill_root = skills_dir / "bmode"
+                if skill_root.is_symlink() or not skill_root.is_dir():
+                    continue
+            else:
+                skill_root = skills_dir
             version = _manifest_version(version_dir) or version_dir.name
             records.append({
                 "source": "codex",
-                "plugin_id": f"byte-stack@{marketplace_dir.name}",
+                "plugin_id": f"{plugin_name}@{marketplace_dir.name}",
                 "plugin_root": version_dir,
                 "skill_root": skill_root,
                 "version": version,
@@ -1061,6 +1043,12 @@ def _fixed_usage_error(name):
     return error
 
 
+def _exit_unknown_key(parser, cwd, kind, key, owner):
+    """Exit 1 with the available keys for kind when key is not found."""
+    keys = ", ".join(sorted(catalog(cwd, kind, owner))) or "(none)"
+    parser.exit(1, f"unknown {kind} key: {key}. Available: {keys}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
@@ -1103,15 +1091,13 @@ def main():
             try:
                 source, path = resolve(args.cwd, kind, args.key, owner)
             except KeyError:
-                keys = ", ".join(sorted(catalog(args.cwd, kind, owner))) or "(none)"
-                parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
+                _exit_unknown_key(parser, args.cwd, kind, args.key, owner)
             print(f"{source}\t{path}")
         elif args.command == "expand":
             try:
                 source, path, entries = expand_playbook(args.cwd, args.key, owner, project=project)
             except KeyError:
-                keys = ", ".join(sorted(catalog(args.cwd, kind, owner))) or "(none)"
-                parser.exit(1, f"unknown {kind} key: {args.key}. Available: {keys}\n")
+                _exit_unknown_key(parser, args.cwd, kind, args.key, owner)
             print(f"{source}\t{path}")
             missing = []
             for section, ref, status, skill_path in entries:

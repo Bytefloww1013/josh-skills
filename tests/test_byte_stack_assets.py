@@ -932,15 +932,11 @@ class ExpandPlaybookTests(unittest.TestCase):
         out_md, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring.md", "--strict")
         self.assertEqual(out_md, out)
 
-        # Investigation declares zero edit or PR skills.
+        # Investigation declares only its read-only skills.
         inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
         inv_rows = [line.split("\t") for line in inv_out.splitlines()[1:]]
         declared_refs = {row[1] for row in inv_rows}
-        edit_or_pr_skills = {
-            "review-loop", "gen-issue", "capture-playbook", "extract-assets",
-            "blast-radius", "architect", "arch-skills:pr-erosion-check",
-        }
-        self.assertEqual(declared_refs & edit_or_pr_skills, set())
+        self.assertEqual(declared_refs, {"unslop", "principle-prove-it-works"})
 
     def test_expand_selective_install_fallback_and_strict_failure(self):
         resolver = self.selective / "scripts/assets.py"
@@ -1007,13 +1003,32 @@ class ExpandPlaybookTests(unittest.TestCase):
                 self.assertIn("invalid frontmatter skills entry", err)
                 self.assertNotIn("RVJS51", err)
 
-        # Symlinked sibling skill in a selective install is refused.
+        # Symlinked sibling skill in a selective install is reported as missing, not exit 2.
         outside_skill = self.temp / "outside-skill"
         outside_skill.mkdir()
         (outside_skill / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
         (self.selective.parent / "unslop").symlink_to(outside_skill, target_is_directory=True)
-        _, err = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=2)
-        self.assertIn("symlink in asset path", err)
+        out, _ = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=0)
+        self.assertIn("skills\tunslop\tmissing", out.splitlines())
+        self.assertNotIn(str(outside_skill), out)
+        strict_out, strict_err = self.run_assets(
+            self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", "--strict", code=1
+        )
+        self.assertIn("skills\tunslop\tmissing", strict_out.splitlines())
+        self.assertIn("missing declared skill(s):", strict_err)
+        self.assertIn("unslop", strict_err)
+
+        # A regular file where a sibling skill directory is expected is also reported as missing.
+        (self.selective.parent / "principle-prove-it-works").write_text("not a dir\n", encoding="utf-8")
+        out_file, _ = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=0)
+        self.assertIn("principles\tprinciple-prove-it-works\tmissing", out_file.splitlines())
+
+        # A symlink in the playbook's own path still exits 2 through resolve.
+        outside_pb = self.temp / "outside-pb.md"
+        outside_pb.write_text("# Outside\n\nUse when: Test symlinked playbook.\n\nBody.\n", encoding="utf-8")
+        (playbooks_dir / "linked.md").symlink_to(outside_pb)
+        _, link_err = self.run_assets(resolver, "expand", "playbooks", "linked", code=2)
+        self.assertIn("symlink in asset path", link_err)
 
     def test_expand_cross_plugin_claude_and_codex_caches(self):
         claude_dir = self.temp / "claude"
@@ -1075,6 +1090,87 @@ class ExpandPlaybookTests(unittest.TestCase):
             x_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_orph)
+
+    def test_expand_codex_cache_picks_highest_numeric_version_over_string_order_and_hashes(self):
+        codex_dir = self.temp / "codex-ver"
+        home_dir = self.temp / "home-ver"
+        home_dir.mkdir()
+        env = {
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
+            "HOME": str(home_dir),
+            "CLAUDE_CONFIG_DIR": str(self.temp / "claude-ver"),
+            "CODEX_HOME": str(codex_dir),
+        }
+        bmode_plugin = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", bmode_plugin / "skills/bmode")
+        (bmode_plugin / ".codex-plugin").mkdir(parents=True)
+        (bmode_plugin / ".codex-plugin/plugin.json").write_text('{"name":"byte-stack","version":"1.0.0"}', encoding="utf-8")
+
+        arch_cache = codex_dir / "plugins/cache/josh-skills/arch-skills"
+        for ver in ("1.9.0", "1.10.0", "ffffffff", "2.0.0"):
+            skill_md = arch_cache / ver / "skills/state-machine-audit/SKILL.md"
+            skill_md.parent.mkdir(parents=True)
+            skill_md.write_text(f"---\nname: state-machine-audit\ndescription: {ver}\n---\n", encoding="utf-8")
+        # Orphaned 2.0.0, symlinked 3.0.0, and symlinked skills under 4.0.0 must all be skipped.
+        (arch_cache / "2.0.0/.orphaned_at").write_text("1733350036974", encoding="utf-8")
+        outside = self.temp / "outside-codex-plugin"
+        (outside / "skills/state-machine-audit").mkdir(parents=True)
+        (outside / "skills/state-machine-audit/SKILL.md").write_text("---\nname: state-machine-audit\n---\n", encoding="utf-8")
+        (arch_cache / "3.0.0").symlink_to(outside, target_is_directory=True)
+        (arch_cache / "4.0.0").mkdir(parents=True)
+        (arch_cache / "4.0.0/skills").symlink_to(outside / "skills", target_is_directory=True)
+
+        expected = arch_cache / "1.10.0/skills/state-machine-audit/SKILL.md"
+        out, _ = self.run_assets(bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env)
+        self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{expected}", out)
+
+        # Once numeric versions are orphaned, the non-numeric commit hash directory is used.
+        (arch_cache / "1.10.0/.orphaned_at").write_text("1733350036974", encoding="utf-8")
+        (arch_cache / "1.9.0/.orphaned_at").write_text("1733350036974", encoding="utf-8")
+        expected_hash = arch_cache / "ffffffff/skills/state-machine-audit/SKILL.md"
+        out_hash, _ = self.run_assets(
+            bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{expected_hash}", out_hash)
+
+    def test_expand_handles_corrupt_or_unreadable_claude_registry_without_cli_fallback(self):
+        claude_dir = self.temp / "claude-bad"
+        home_dir = self.temp / "home-bad"
+        fake_bin = self.temp / "fake-bin"
+        marker = self.temp / "claude-invoked"
+        home_dir.mkdir()
+        fake_bin.mkdir()
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n", encoding="utf-8")
+        fake_claude.chmod(0o755)
+        env = {
+            **{k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"},
+            "HOME": str(home_dir),
+            "CLAUDE_CONFIG_DIR": str(claude_dir),
+            "CODEX_HOME": str(self.temp / "codex-bad"),
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        }
+        c_bmode_plugin = claude_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
+        shutil.copytree(SKILLS / "bmode", c_bmode_plugin / "skills/bmode")
+        (c_bmode_plugin / ".claude-plugin").mkdir(parents=True)
+        (c_bmode_plugin / ".claude-plugin/plugin.json").write_text('{"name":"byte-stack"}', encoding="utf-8")
+
+        reg_path = claude_dir / "plugins/installed_plugins.json"
+        reg_path.write_text("{corrupt json", encoding="utf-8")
+        out_corrupt, _ = self.run_assets(
+            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_corrupt.splitlines())
+        self.assertFalse(marker.exists())
+
+        # An unreadable registry (directory in place of the JSON file) must stay missing without invoking claude.
+        reg_path.unlink()
+        reg_path.mkdir()
+        out_unreadable, _ = self.run_assets(
+            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+        )
+        self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_unreadable.splitlines())
+        self.assertFalse(marker.exists())
 
     def test_list_and_resolve_do_not_read_sibling_skills(self):
         spec = importlib.util.spec_from_file_location("assets_lazy_test", SKILLS / "bmode/scripts/assets.py")
