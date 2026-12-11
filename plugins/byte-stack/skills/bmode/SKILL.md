@@ -29,7 +29,7 @@ Apply the relevant principle skills when their triggers match. Read each availab
 | Core | Subtract Before You Add | `byte-stack:principle-subtract-before-you-add` | Apply when sequencing an addition, refactor, or rewrite. |
 | Core | Minimize Reader Load | `byte-stack:principle-minimize-reader-load` | Apply when reviewing or shaping code that's hard to trace. |
 | Core | Outcome-Oriented Execution | `byte-stack:principle-outcome-oriented-execution` | Apply during planned rewrites and migrations with explicit phase boundaries. |
-| Core | Experience First | `byte-stack:principle-experience-first` | Apply when product, UX, or feature-scope tradeoffs come up. |
+| Core | Experience First | `byte-stack:principle-experience-first` | Apply when product, UX, or feature-scope tradeoffs come up, including the shape of an API another module calls. |
 | Core | Exhaust the Design Space | `byte-stack:principle-exhaust-the-design-space` | Apply when facing a novel UI interaction or architectural decision with no precedent in the codebase. |
 | Core | Build the Lever | `byte-stack:principle-build-the-lever` | Apply to any non-trivial work, not just bulk work: edits, migrations, analyses, checks. |
 | Architecture | Model the Domain | `byte-stack:principle-model-the-domain` | Apply when writing stateful logic, or when code branches a lot or repeats a shape assumption across files. |
@@ -38,13 +38,13 @@ Apply the relevant principle skills when their triggers match. Read each availab
 | Architecture | Make Operations Idempotent | `byte-stack:principle-make-operations-idempotent` | Apply when designing commands, lifecycle steps, or processing loops that run amid crashes, restarts, and retries. |
 | Architecture | Migrate Callers Then Delete Legacy APIs | `byte-stack:principle-migrate-callers-then-delete-legacy-apis` | Apply when introducing a new internal API while old callers still exist. |
 | Architecture | Separate Before Serializing Shared State | `byte-stack:principle-separate-before-serializing-shared-state` | Apply when concurrent actors might write to the same file, branch, key, or state object. |
-| Verification | Prove It Works | `byte-stack:principle-prove-it-works` | Apply after completing a task, before declaring done. |
+| Verification | Prove It Works | `byte-stack:principle-prove-it-works` | Apply after completing a task, before declaring done, and before relying on a subagent's report or a handoff's claim. |
 | Verification | Fix Root Causes | `byte-stack:principle-fix-root-causes` | Apply when debugging. |
 | Verification | Sequence Work into Verifiable Units | `byte-stack:principle-sequence-verifiable-units` | Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs. |
 | Verification | Test Behavior, Not Implementation | `byte-stack:principle-test-behavior-not-implementation` | Apply when you write, change, or keep a test. |
 | Verification | Explain the Number | `byte-stack:principle-explain-the-number` | Apply before you measure, and before you trust, report, or act on a number you measured: a speedup, a regression, a throughput, a latency, or an eval result. |
 | Delegation | Guard the Context Window | `byte-stack:principle-guard-the-context-window` | Apply before or while context fills: large outputs, long files, repeated reads, multi-file reads, codebase searches, doc lookups, long research, or fan-out planning. |
-| Delegation | Never Block on the Human | `byte-stack:principle-never-block-on-the-human` | Apply when tempted to ask 'should I do X?' on reversible work. |
+| Delegation | Never Block on the Human | `byte-stack:principle-never-block-on-the-human` | Apply when tempted to ask 'should I do X?' on reversible work that no approval gate covers. |
 | Meta | Encode Lessons in Structure | `byte-stack:principle-encode-lessons-in-structure` | Apply when you catch yourself writing the same instruction a second time, or notice a recurring correction. |
 
 ## Helpers

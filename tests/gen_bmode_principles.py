@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 1
     bmode.write_text(updated, encoding="utf-8")
-    print(f"updated {bmode}")
+    print("updated bmode/SKILL.md")
     return 0
 
 
