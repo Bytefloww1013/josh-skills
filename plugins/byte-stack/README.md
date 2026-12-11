@@ -78,7 +78,7 @@ python3 "<extract-assets directory>/scripts/extract_assets.py" write --stdin --a
 
 ## Work a queue of issues
 
-Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. Each child fills `references/child-brief.md`, opens one PR and returns one line: `PR <full URL>, head <SHA>, checks <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. The coordinator merges a PR only with the user's approval, after `pr_review_status.py` exits 0 and every required check passes on the returned head SHA. A missing acceptance list, a blocked child or a PR still red after two fix attempts stops the queue. The skill is manual only.
+Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. The coordinator fills `references/child-brief.md` for each child, and the child opens one PR and returns one line: `PR <full URL>, head <SHA>, checks and reviews <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. The coordinator merges a PR only with the user's approval, after `pr_review_status.py` exits 0 and every required check passes on the returned head SHA. Missing acceptance criteria, a blocked child, or a PR still red after two fix attempts stops the queue. The skill is manual only.
 
 ## Plugin drift checks
 

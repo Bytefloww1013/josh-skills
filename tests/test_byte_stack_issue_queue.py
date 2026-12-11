@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/issue-queue"
 
-PR_LINE = "PR <full URL>, head <SHA>, checks <passed|failed|pending>, findings <outcomes>"
+PR_LINE = "PR <full URL>, head <SHA>, checks and reviews <passed|failed|pending>, findings <outcomes>"
 BLOCKED_LINE = "BLOCKED #<N>: <one-line reason>"
 
 
@@ -46,6 +46,16 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertIn("references/child-brief.md", skill)
         self.assertIn("pr_review_status.py", skill)
         self.assertIn("delegate_task", skill)
+        self.assertIn("--project", skill)
+        self.assertIn("new root", skill)
+        self.assertIn("checks still running", skill)
+        self.assertIn("target.projectId", skill)
+
+    def test_child_brief_includes_home_repo_and_detached_fix_checkout(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        self.assertIn("| Home repo |", brief)
+        self.assertIn("gh pr checkout <URL> --detach", brief)
+        self.assertIn("references/briefs/reviewer.md", brief)
 
     def test_skill_bodies_have_no_em_dashes(self):
         for path in (SKILL / "SKILL.md", SKILL / "references/child-brief.md"):
