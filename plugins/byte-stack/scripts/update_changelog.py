@@ -7,9 +7,14 @@ Usage:
 By default, the script reads PR metadata with `gh pr view <pr> --json title,files,state`.
 Pass `--title` and `--files` to run offline without calling `gh`.
 
+Each bullet ends with an HTML comment that records its PR numbers, such as
+`<!-- #110 -->`, or `<!-- #98 #99 -->` for a combined bullet. The script reads
+these comments to skip a PR that is already recorded, so keep every number when
+you combine bullets.
+
 Exit codes:
   0  Changelog updated, unchanged (already recorded), or PR skipped (unmerged or outside plugins/byte-stack/).
-  1  Target version already has 10 bullets. Combine related bullets before adding another PR.
+  1  Target version already has 10 bullets. Combine related bullets, keep every PR number, and rerun.
   2  Invalid arguments, malformed PR metadata, unreadable or malformed changelog, or gh failure.
 """
 import argparse
