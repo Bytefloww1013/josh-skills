@@ -63,7 +63,6 @@ BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
     "council-review": "Standalone user-only multi-model council review (/council-review) invoked directly by the user.",
     "init": "Standalone user-only repository initializer (/init) invoked directly by the user.",
     "issue-queue": "Standalone user-only issue-queue coordinator (/issue-queue) invoked directly by the user.",
-    "swarm": "Standalone user-only parallel worker fan-out (/swarm) invoked directly by the user.",
     "typescript-best-practices": "Path-scoped TypeScript rules (paths glob) loaded automatically by the host on .ts/.tsx work.",
 }
 
