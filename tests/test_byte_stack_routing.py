@@ -279,7 +279,7 @@ GOLDEN_NEGATIVE_FIXTURES = (
         expected_owner="skill:how",
     ),
     NegativeNearMissFixture(
-        query="trace a specific repository behavior in read-only mode and cite the exact file and symbol",
+        query="answer how a specific repository behavior works with cited file paths and symbols",
         forbidden_owner="skill:how",
         expected_owner="playbook:investigation.md",
     ),
@@ -749,10 +749,10 @@ class Tier1StructuralTests(unittest.TestCase):
                     f"{doc_id} trigger must state a 'Not for' exclusion: {text!r}",
                 )
                 for target in targets:
-                    self.assertIn(
-                        target,
+                    self.assertRegex(
                         text,
-                        f"{doc_id} exclusion must reference {target!r}: {text!r}",
+                        rf"\(use (?:/?bmode )?{re.escape(target)}\)",
+                        f"{doc_id} exclusion must redirect to {target!r}: {text!r}",
                     )
 
     def test_bmode_reachability_against_documented_allowlist(self):
