@@ -88,8 +88,8 @@ def _git_head_sha(repo: Path = REPO_ROOT) -> str:
 
 # The scan's own back-to-back runs keep one CPU busy, so the 1-minute load average can read above
 # 1.0 right after a run even on an idle host. That average decays with a 60 s time constant. A 180 s
-# limit is three time constants (a factor of about 20), so an idle host settles even after a heavy
-# burst, while a host that stays busy still fails.
+# wait is three time constants, so the average falls by a factor of about 20 in that time: an idle
+# host settles even after a heavy burst, while a host that stays busy still fails.
 LOAD_SETTLE_S = 180.0
 LOAD_POLL_S = 5.0
 
