@@ -6,7 +6,6 @@ The fixture repo and its text are synthetic. Every CHECK here is local: no test 
 self-check is hooks/check-claims-guard.py; this file also runs it.
 """
 import importlib.util
-import inspect
 import json
 import os
 from pathlib import Path
@@ -22,7 +21,6 @@ BMODE = PLUGIN / "skills/bmode"
 HOOK = PLUGIN / "hooks/claims-guard.py"
 SELF_CHECK = PLUGIN / "hooks/check-claims-guard.py"
 CHECK_REPORT = BMODE / "references/briefs/check-report.py"
-DOCS_COMMON = ROOT / "skills/Custom/byte-docs-review/scripts/docs_common.py"
 
 
 def load(name, path):
@@ -572,13 +570,20 @@ class DiagnosticTests(Fixture):
         self.assertNotIn(MARKER, reason)
 
 
-class QuoteRuleParityTests(unittest.TestCase):
-    def test_quote_rule_is_a_copy_of_docs_common(self):
-        # bmode ships without byte-docs-review, so check_claims.py holds copies of its quote rule; they must not drift.
-        common = load("docs_common_under_test", DOCS_COMMON)
-        for name in ("squash", "quote_found", "read_in_repo"):
-            with self.subTest(name=name):
-                self.assertEqual(inspect.getsource(getattr(claims, name)), inspect.getsource(getattr(common, name)))
+class ReadInRepoTests(Fixture):
+    """Ported from the removed byte-docs suite so check_claims.read_in_repo keeps hostile-path coverage."""
+
+    def test_paths_outside_the_repo_are_never_read(self):
+        outside = self.repo.parent / "outside.txt"
+        outside.write_text("secret outside text\n")
+        os.symlink(outside, self.repo / "link.txt")
+        (self.repo / "dir").mkdir()
+        (self.repo / "code.py").write_text("ok = True\n")
+        for path in ("../outside.txt", str(outside), "link.txt", "dir/../../outside.txt",
+                     "dir", "code.py\0", "", "./../outside.txt"):
+            with self.subTest(path=path):
+                self.assertIsNone(claims.read_in_repo(self.repo, path))
+        self.assertEqual(claims.read_in_repo(self.repo, "dir/../code.py"), "ok = True\n")
 
 
 class RefuterReportTests(Fixture):

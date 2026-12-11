@@ -141,8 +141,7 @@ def shown(kind, token):
     return token if len(token) <= 80 else token[:77] + "..."
 
 
-# --- The quote rule: copies of squash, quote_found and read_in_repo from byte-docs-review's docs_common.py. bmode is
-# installed without that skill, so it can't import them; tests/test_byte_stack_claims.py checks the copies match. ---
+# --- The quote rule: squash, quote_found and read_in_repo. ---
 
 def squash(text):
     """`text` with each run of whitespace as one space, and no space at the ends."""
@@ -192,7 +191,7 @@ def read_in_repo(root, file):
     except OSError:
         return None
 
-# --- end of the quote rule copies ---
+# --- end of the quote rule ---
 
 
 def own_git(args, cwd):
