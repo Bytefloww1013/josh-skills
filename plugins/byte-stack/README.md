@@ -2,6 +2,8 @@
 
 Run **bmode** to route a task to an engineering playbook. The plugin also includes engineering principles, documentation and review helpers, and a session handoff skill. Playbooks that scope work or write prose call the in-your-own-words, technical-writing and unslop skills. Markdown files, issue and PR bodies and commit messages go through technical-writing and then unslop, and text a user of the product sees goes through unslop. Git and Python 3.9+ are required for asset lookup and initialization. Repositories can use the bundled playbooks immediately.
 
+See the [Byte Stack changelog](CHANGELOG.md) for per-version changes.
+
 ## Install
 
 | Host | Install | Invoke |
