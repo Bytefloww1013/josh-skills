@@ -5,7 +5,7 @@
   "keep_run_dirs": 3,
   "calibration_runs": 8,
   "min_epsilon": 2.0,
-  "iqr_multiplier": 1.5,
+  "iqr_multiplier": 6.0,
   "max_load_avg": 1.0,
   "max_canary_drift": 0.10,
   "canary": {
