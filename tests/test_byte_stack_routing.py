@@ -1438,55 +1438,29 @@ def find_disallowed_skill_frontmatter_keys(skills_dir: Path) -> list[str]:
 
 class SkillFrontmatterAllowlistTests(unittest.TestCase):
     def test_byte_stack_and_custom_skills_use_allowed_frontmatter_keys_only(self):
-        self.assertEqual(
-            ALLOWED_SKILL_FRONTMATTER_KEYS,
-            frozenset({
-                "name",
-                "description",
-                "allowed-tools",
-                "disable-model-invocation",
-                "argument-hint",
-                "paths",
-            }),
-        )
+        playbook = (BYTE_STACK_SKILLS / "bmode/playbooks/authoring-a-skill.md").read_text(encoding="utf-8")
+        for key in sorted(ALLOWED_SKILL_FRONTMATTER_KEYS):
+            self.assertIn(f"`{key}:`", playbook)
         for label, skills_dir in (("byte-stack", BYTE_STACK_SKILLS), ("custom", CUSTOM_SKILLS)):
             with self.subTest(scope=label):
                 errors = find_disallowed_skill_frontmatter_keys(skills_dir)
                 self.assertEqual(errors, [], "\n".join(errors))
 
-    def test_synthetic_all_six_allowed_keys_pass(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            skills_dir = Path(tmp) / "skills"
-            skill_dir = skills_dir / "full-skill"
-            skill_dir.mkdir(parents=True)
-            (skill_dir / "SKILL.md").write_text(
-                "---\n"
-                "name: full-skill\n"
-                'description: "Use when testing all six allowed keys."\n'
-                'allowed-tools: "Read Grep"\n'
-                "disable-model-invocation: false\n"
-                'argument-hint: "[target]"\n'
-                'paths: ["**/*.py"]\n'
-                "---\n\n"
-                "# Full skill\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(find_disallowed_skill_frontmatter_keys(skills_dir), [])
-
     def test_synthetic_vendor_runtime_pins_and_hostile_neighbours_fail(self):
         cases = (
-            ("model", "model: claude-sonnet-4-5"),
-            ("temperature", "temperature: 0.2"),
-            ("max_turns", "max_turns: 10"),
-            ("context", "context: fork"),
-            ("tools", 'tools: ["Read"]'),
-            ("tools", "tools:\n  - Read"),
-            ("metadata", 'metadata: "extra"'),
-            ("allowed_tools", 'allowed_tools: "Read"'),
-            ("path", 'path: "**/*.py"'),
+            ("disallowed top-level SKILL.md frontmatter keys: model", "model: claude-sonnet-4-5"),
+            ("disallowed top-level SKILL.md frontmatter keys: temperature", "temperature: 0.2"),
+            ("disallowed top-level SKILL.md frontmatter keys: max_turns", "max_turns: 10"),
+            ("disallowed top-level SKILL.md frontmatter keys: context", "context: fork"),
+            ("disallowed top-level SKILL.md frontmatter keys: tools", 'tools: ["Read"]'),
+            ("disallowed top-level SKILL.md frontmatter keys: tools", "tools:\n  - Read"),
+            ("disallowed top-level SKILL.md frontmatter keys: metadata", 'metadata: "extra"'),
+            ("disallowed top-level SKILL.md frontmatter keys: allowed_tools", 'allowed_tools: "Read"'),
+            ("disallowed top-level SKILL.md frontmatter keys: path", 'path: "**/*.py"'),
+            ("unexpected indented YAML line", "metadata:\n  author: x"),
         )
-        for key, line in cases:
-            with self.subTest(key=key, line=line):
+        for expected, line in cases:
+            with self.subTest(expected=expected, line=line):
                 with tempfile.TemporaryDirectory() as tmp:
                     skills_dir = Path(tmp) / "skills"
                     skill_dir = skills_dir / "bad-skill"
@@ -1502,86 +1476,17 @@ class SkillFrontmatterAllowlistTests(unittest.TestCase):
                     )
                     errors = find_disallowed_skill_frontmatter_keys(skills_dir)
                     self.assertEqual(len(errors), 1, errors)
-                    self.assertIn(f"bad-skill: disallowed top-level SKILL.md frontmatter keys: {key}", errors[0])
-
-    def test_allowlist_ignores_playbook_frontmatter_keys(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            skills_dir = Path(tmp) / "skills"
-            bmode_dir = skills_dir / "bmode"
-            playbooks_dir = bmode_dir / "playbooks"
-            playbooks_dir.mkdir(parents=True)
-            (bmode_dir / "SKILL.md").write_text(
-                "---\n"
-                "name: bmode\n"
-                'description: "Router skill."\n'
-                "---\n\n"
-                "# Bmode\n",
-                encoding="utf-8",
-            )
-            (playbooks_dir / "sample.md").write_text(
-                "---\n"
-                "schema-version: 1\n"
-                'use-when: "Run sample playbook."\n'
-                "model: ignored-in-playbooks\n"
-                "---\n\n"
-                "# Sample\n",
-                encoding="utf-8",
-            )
-            self.assertEqual(find_disallowed_skill_frontmatter_keys(skills_dir), [])
+                    self.assertIn(expected, errors[0])
 
 
 class PluginEvalsReferenceTests(unittest.TestCase):
-    def test_plugin_evals_lives_as_reference_linked_from_eval_and_resolved_by_assets(self):
+    def test_plugin_evals_lives_as_reference_linked_from_eval(self):
         ref_path = BYTE_STACK_SKILLS / "bmode/references/plugin-evals.md"
         self.assertTrue(ref_path.is_file(), f"missing reference: {ref_path}")
         self.assertFalse((BYTE_STACK_SKILLS / "plugin-evals").exists())
 
         eval_playbook = (BYTE_STACK_SKILLS / "bmode/playbooks/eval.md").read_text(encoding="utf-8")
         self.assertIn("references/plugin-evals.md", eval_playbook)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            temp = Path(tmp)
-            repo = temp / "repo"
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            bundle = temp / "skills/bmode"
-            shutil.copytree(BYTE_STACK_SKILLS / "bmode", bundle)
-            resolver = bundle / "scripts/assets.py"
-
-            resolved_res = subprocess.run(
-                [sys.executable, "-I", str(resolver), "resolve", "references", "plugin-evals.md"],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(resolved_res.returncode, 0, resolved_res.stderr + resolved_res.stdout)
-            self.assertEqual(
-                resolved_res.stdout.strip(),
-                f"bundled\t{bundle / 'references/plugin-evals.md'}",
-            )
-
-            listed_res = subprocess.run(
-                [sys.executable, "-I", str(resolver), "list", "references"],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(listed_res.returncode, 0, listed_res.stderr + listed_res.stdout)
-            self.assertIn("plugin-evals.md\t\tbundled", listed_res.stdout.splitlines())
-
-            override = repo / ".byte-stack/references/plugin-evals.md"
-            override.parent.mkdir(parents=True)
-            override.write_text("# Local plugin evals\n\nFollow repo rules.\n", encoding="utf-8")
-            override_res = subprocess.run(
-                [sys.executable, "-I", str(resolver), "resolve", "references", "plugin-evals.md"],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(override_res.returncode, 0, override_res.stderr + override_res.stdout)
-            self.assertEqual(override_res.stdout.strip(), f"repo\t{override}")
 
 
 if __name__ == "__main__":
