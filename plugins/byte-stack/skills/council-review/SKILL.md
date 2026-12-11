@@ -29,8 +29,8 @@ One council reviews one thing. Pick its kind:
 | Code | The base and head SHAs, `git diff --stat`, the yardstick, the checks you ran and their results. Seats read the diff themselves. |
 | UI change | Screenshots before and after at each width and account the profile names, each with its address, plus the code diff. Give the absolute PNG paths. |
 | Plan | The plan's absolute path or full text, the yardstick and what the plan may not change. |
-| Architecture decision | The options, the constraints, the decision being proposed and how hard it is to undo. |
-| Feature idea | The problem, who it is for, the ideas so far and the limits (time, data, access, cost). |
+| Architecture decision | The options, the constraints, the proposed decision, and how hard it is to undo. Omit the author's argument and self-assessment. |
+| Feature idea | The problem, who it is for, the ideas so far, and the limits on time, data, access, and cost. Omit the author's argument and self-assessment. |
 | Other implementation detail | The question, the code it touches (paths or SHAs) and the options. |
 
 For a UI change, provide screenshots only to reviewers whose host supports images. Mark other reviews as code-only.
@@ -52,6 +52,8 @@ Kind: <kind>. Yardstick: <issue / plan / request>. Repo: <absolute path>.
 Rules: read only. Change no file, switch no branch, commit or push nothing, post nothing, and
 start no subagents. Read code at the head SHA you were given (`git show <sha>:<path>`).
 Do not suggest work outside the yardstick unless it is a defect the change introduces.
+Try to disprove the change or proposal. Look for broken invariants, unstated assumptions, and
+contract violations. Do not summarize strengths.
 
 <the reply format for this kind, from below>
 ```
