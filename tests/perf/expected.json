@@ -4,7 +4,7 @@
       "stdout_sha256": "a32158a18346db50477c651e2327d27f78d4af9aa40d2a6063e9d35374f5a9c3"
     },
     "assets_list_playbooks": {
-      "stdout_sha256": "a36055cae80eed1ecae3a9a62cd648f31bf87bb13bdc1716eb3764f70c222265"
+      "stdout_sha256": "e62c7186a5059ad7a493ccf128eff3fe6ec5519f571f2f8b27f9de5e333eda0d"
     },
     "assets_record": {
       "stdout_sha256": "d6ef116c0e9708cf4c032eef38bd86d7616ff6ef1fe7901cffc0ca7a0378af41"
@@ -40,7 +40,7 @@
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "extract_inventory_300": {
-      "stdout_sha256": "fa7e07c09f7f3be6b5ee8f972013931d0595b40840b835518ff920528f70fb11"
+      "stdout_sha256": "824a3ec083deafa377a61664bc3c340c2f7890bde5f6ea4164e7f357adbacb24"
     },
     "extract_schema": {
       "stdout_sha256": "58341775ae0c299c5181f50349b30482b02257c603742a404d46229e1d3b8e9d"
