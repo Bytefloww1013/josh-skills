@@ -14,8 +14,6 @@ PLUGIN = ROOT / "plugins/byte-stack"
 BASE = "6bbe7bd206116eb1dc8a116be085ca99169fe0a8"
 ARCHIVE = ROOT / "archive/bphs-connect/byte-stack" / BASE[:7] / "source.tar"
 
-FORBIDDEN_TERMS = (r"bphs-connect|\b(sol|sonnet|opus|haiku|fable|neon|hydrogen|deepseek|hy4)\b"
-                   r"|\bgpt[- ](sol|[0-9*])|\b(claude-test|gemini)-[0-9]")
 # Narrowly scoped exceptions keyed by package-relative file path, line guard, and exact allowed literals.
 # Each line guard may match at most one line, and each allowed literal is scrubbed once with a space so
 # any other forbidden term on an exempted line still fails the scan.
@@ -43,10 +41,10 @@ ALLOWED_TERM_HITS = {
 }
 
 
-def unexpected_term_hits(plugin):
+def unexpected_term_hits(plugin, pattern):
     """Forbidden-term hits under plugin left after the exempt literals are scrubbed."""
     plugin_root = Path(plugin).resolve()
-    result = subprocess.run(["rg", "--hidden", "-in", FORBIDDEN_TERMS, str(plugin_root)], capture_output=True, text=True)
+    result = subprocess.run(["rg", "--hidden", "-in", pattern, str(plugin_root)], capture_output=True, text=True)
     if result.returncode not in (0, 1):
         raise RuntimeError(result.stderr or result.stdout)
     unexpected = []
@@ -67,7 +65,7 @@ def unexpected_term_hits(plugin):
                             scrubbed = scrubbed.replace(literal, " ", 1)
                     else:
                         duplicate_guard = True
-            if duplicate_guard or re.search(FORBIDDEN_TERMS, scrubbed, re.IGNORECASE):
+            if duplicate_guard or re.search(pattern, scrubbed, re.IGNORECASE):
                 unexpected.append(hit)
     return unexpected
 
@@ -106,11 +104,18 @@ class DistributionTests(unittest.TestCase):
             actual = self.command("git", "rev-parse", f"{tree}:{path}")
             self.assertEqual(actual, expected, path)
 
+    @staticmethod
+    def _forbidden_terms():
+        pattern = (r"bphs-connect|\b(sol|sonnet|opus|haiku|fable|neon|hydrogen|deepseek|hy4)\b"
+                   r"|\bgpt[- ](sol|[0-9*])|\b(claude-test|gemini)-[0-9]")
+        return pattern
+
     def test_active_package_terms_and_paths(self):
-        unexpected = unexpected_term_hits(PLUGIN)
+        pattern = self._forbidden_terms()
+        unexpected = unexpected_term_hits(PLUGIN, pattern)
         self.assertEqual(unexpected, [], "\n".join(unexpected))
         names = self.command("rg", "--files", "--hidden", str(PLUGIN))
-        self.assertNotRegex(names.lower(), FORBIDDEN_TERMS)
+        self.assertNotRegex(names.lower(), pattern)
 
     def test_term_scan_exemption_rejects_hostile_neighbours(self):
         guard_rel = "hooks/handoff-guard.py"
@@ -155,12 +160,13 @@ class DistributionTests(unittest.TestCase):
              edit_line(check_rel, "WINDOWS = {", lambda line: line.split("  #")[0] + '; print("claude-opus-5-5")')),
         )
 
+        pattern = self._forbidden_terms()
         for idx, (name, mutate) in enumerate(cases):
             with self.subTest(case=name):
                 copy_root = self.temp / f"plugin-{idx}"
                 shutil.copytree(PLUGIN, copy_root, symlinks=True)
                 mutate(copy_root)
-                self.assertTrue(unexpected_term_hits(copy_root), name)
+                self.assertTrue(unexpected_term_hits(copy_root, pattern), name)
 
     def test_bundled_tree_has_no_pinned_cache_paths_and_registers_drift_guard(self):
         assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
