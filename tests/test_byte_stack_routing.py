@@ -1361,6 +1361,23 @@ class CustomSkillRoutingTests(unittest.TestCase):
         )
         self.assertEqual(ranked[0][1], "custom:accessibility-audit", ranked[:5])
 
+    def test_custom_security_hardening_included_and_routable(self):
+        corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, CUSTOM_SKILLS)
+        self.assertIn("custom:security-hardening", corpus)
+        index = TfidfRoutingIndex(corpus)
+        ranked = index.rank(
+            "apply implementation-time security hardening for trust-boundary threat modeling, "
+            "derived-path destructive checks, SSRF DNS and redirect controls, and lockfile install-script gating"
+        )
+        self.assertEqual(ranked[0][1], "custom:security-hardening", ranked[:5])
+        for query in (
+            "fetch a user-supplied webhook URL from the server without SSRF",
+            "threat model the trust boundaries before writing this handler",
+        ):
+            self.assertEqual(index.rank(query)[0][1], "custom:security-hardening", query)
+        boundary = index.rank("wire input validation and error handling at the API boundary")
+        self.assertEqual(boundary[0][1], "skill:principle-boundary-discipline", boundary[:5])
+
     def test_synthetic_custom_skill_collision_fails_tfidf_check(self):
         base_corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, custom_dir=None)
         target_desc = base_corpus["skill:principle-make-operations-idempotent"]
