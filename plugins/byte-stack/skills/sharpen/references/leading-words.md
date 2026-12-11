@@ -25,6 +25,7 @@ Use a candidate Leading Word only when it passes all three checks:
 | **Planning & Alignment** | `frontier`, `fog of war` | Resolving immediate known decisions without over-planning uncertain future steps. |
 | **Teaching & Communication** | `zone of proximal development` | Pitching explanations just above current skill level without boring or overwhelming the learner. |
 | **Migrations & Reliability** | `expand-and-contract`, `strangler fig`, `circuit breaker` | Zero-downtime schema changes; incremental legacy replacement; failing fast when dependencies degrade. |
+| **Refactoring & Compatibility** | `Chesterton's Fence`, `characterization tests`, `Hyrum's Law` | Confirming why existing code is there before removing it; pinning current observable behavior before editing; assuming external callers depend on every observable interface behavior. |
 
 Draw freely from any other domain's canonical vocabulary (for example: security, data engineering, UX, finance, DevOps, legal, or operations) whenever a term meets the three selection criteria above.
 
