@@ -21,4 +21,4 @@ If the lesson needs judgment and cannot be encoded, make the instruction more pr
 
 **The test:** could the same mistake land again tomorrow without anything failing? If yes, the lesson is still only text.
 
-Distinct from [Build the Lever](../principle-build-the-lever/SKILL.md), which builds a tool for the work in front of you. This principle makes a recurring rule permanent.
+Distinct from [Build the Lever](../principle-build-the-lever/SKILL.md), which builds a tool for the work in front of you. This principle makes a recurring rule permanent. For a repo-wide audit of recurring agent mistakes, the user can run [/correct](../correct/SKILL.md).
