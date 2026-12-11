@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ByteStackPerfBaseline",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "commit",
+    "created_at",
+    "updated_at",
+    "fingerprint",
+    "config_sha256",
+    "calibration_sha256",
+    "scores"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "updated_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "calibration_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "HOOK_HOT",
+        "HOOK_LIFECYCLE",
+        "ASSETS",
+        "BRIEFS",
+        "CAPTURE",
+        "EXTRACT",
+        "INIT",
+        "SUITE"
+      ],
+      "properties": {
+        "HOOK_HOT": { "$ref": "#/$defs/groupScores" },
+        "HOOK_LIFECYCLE": { "$ref": "#/$defs/groupScores" },
+        "ASSETS": { "$ref": "#/$defs/groupScores" },
+        "BRIEFS": { "$ref": "#/$defs/groupScores" },
+        "CAPTURE": { "$ref": "#/$defs/groupScores" },
+        "EXTRACT": { "$ref": "#/$defs/groupScores" },
+        "INIT": { "$ref": "#/$defs/groupScores" },
+        "SUITE": { "$ref": "#/$defs/groupScores" }
+      }
+    }
+  },
+  "$defs": {
+    "score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "groupScores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "L",
+        "U",
+        "M",
+        "IO"
+      ],
+      "properties": {
+        "L": { "$ref": "#/$defs/score" },
+        "U": { "$ref": "#/$defs/score" },
+        "M": { "$ref": "#/$defs/score" },
+        "IO": { "$ref": "#/$defs/score" }
+      }
+    }
+  }
+}

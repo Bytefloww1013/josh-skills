@@ -1,0 +1,442 @@
+{
+  "schema_version": 1,
+  "required_hyperfine_version": "1.19.0",
+  "rounds": 4,
+  "keep_run_dirs": 3,
+  "calibration_runs": 8,
+  "min_epsilon": 2.0,
+  "iqr_multiplier": 1.5,
+  "max_load_avg": 1.0,
+  "max_canary_drift": 0.10,
+  "canary": {
+    "runs": 20,
+    "warmup": 3
+  },
+  "groups": [
+    "HOOK_HOT",
+    "HOOK_LIFECYCLE",
+    "ASSETS",
+    "BRIEFS",
+    "CAPTURE",
+    "EXTRACT",
+    "INIT",
+    "SUITE"
+  ],
+  "metrics": [
+    "L",
+    "U",
+    "M",
+    "IO"
+  ],
+  "group_weights": {
+    "HOOK_HOT": 0.35,
+    "HOOK_LIFECYCLE": 0.10,
+    "ASSETS": 0.15,
+    "BRIEFS": 0.10,
+    "CAPTURE": 0.08,
+    "EXTRACT": 0.10,
+    "INIT": 0.04,
+    "SUITE": 0.08
+  },
+  "metric_weights": {
+    "L": 0.50,
+    "U": 0.20,
+    "M": 0.15,
+    "IO": 0.15
+  },
+  "benchmarks": [
+    {
+      "id": "hook_noop",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_noop.json",
+      "env": {
+        "HANDOFF_AT": "0"
+      },
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_64kb",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_64kb.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_1mb",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_1mb.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_4mb",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_4mb.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_8mb_boundary",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_8mb_boundary.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "drift_pretool_clean",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/plugin-drift-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/drift_pretool_clean.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "claims_pretool_noop",
+      "group": "HOOK_HOT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/claims-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/claims_pretool_noop.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_prompt_trigger",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_prompt_trigger.json",
+      "prepare_case": "hook_prompt_trigger",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_pretool_pending",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_pretool_pending.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_precompact",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_precompact.json",
+      "prepare_case": "hook_precompact",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "hook_session_start",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/hook_session_start.json",
+      "prepare_case": "hook_session_start",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "drift_session_start",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "hooks/plugin-drift-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/drift_session_start.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "assets_list_playbooks",
+      "group": "ASSETS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/assets.py",
+      "args": [
+        "--cwd",
+        "{project}",
+        "list-playbooks"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "assets_resolve_investigation",
+      "group": "ASSETS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/assets.py",
+      "args": [
+        "--cwd",
+        "{project}",
+        "resolve",
+        "playbooks",
+        "investigation.md"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "assets_record",
+      "group": "ASSETS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/assets.py",
+      "args": [
+        "--cwd",
+        "{project}",
+        "record",
+        "--out",
+        "{work_dir}/manifest.json",
+        "--watch",
+        "{project}/AGENTS.md"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "assets_check",
+      "group": "ASSETS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/assets.py",
+      "args": [
+        "--cwd",
+        "{project}",
+        "check",
+        "--manifest",
+        "{recorded_manifest}",
+        "--scan",
+        "{project}"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "brief_fill_scout",
+      "group": "BRIEFS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/references/briefs/fill-brief.py",
+      "args": [
+        "scout",
+        "--values",
+        "{brief_values}",
+        "--out",
+        "{work_dir}/scout_brief.md"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "brief_check_report",
+      "group": "BRIEFS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/references/briefs/check-report.py",
+      "args": [
+        "scout",
+        "{scout_report}"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "brief_check_summary",
+      "group": "BRIEFS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/references/briefs/check-report.py",
+      "args": [
+        "--summary",
+        "{scout_report}"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "capture_validate",
+      "group": "CAPTURE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/capture_playbook.py",
+      "args": [
+        "validate",
+        "{captured_playbook}"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "capture_write_dry_run",
+      "group": "CAPTURE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/capture_playbook.py",
+      "args": [
+        "write",
+        "--stdin",
+        "--dry-run",
+        "--cwd",
+        "{project}"
+      ],
+      "cwd": "{project}",
+      "stdin": "{capture_preview_payload}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "capture_schema",
+      "group": "CAPTURE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/scripts/capture_playbook.py",
+      "args": [
+        "schema"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "extract_inventory_300",
+      "group": "EXTRACT",
+      "runs": 100,
+      "warmup": 2,
+      "script": "skills/extract-assets/scripts/extract_assets.py",
+      "args": [
+        "inventory",
+        "--cwd",
+        "{repo300}"
+      ],
+      "cwd": "{repo300}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "extract_schema",
+      "group": "EXTRACT",
+      "runs": 100,
+      "warmup": 2,
+      "script": "skills/extract-assets/scripts/extract_assets.py",
+      "args": [
+        "schema"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "init_fresh",
+      "group": "INIT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/init/scripts/init.py",
+      "args": [],
+      "cwd": "{init_repo}",
+      "prepare_case": "init_fresh",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "init_idempotent",
+      "group": "INIT",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/init/scripts/init.py",
+      "args": [],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "suite_check_handoff_guard",
+      "group": "SUITE",
+      "runs": 16,
+      "warmup": 1,
+      "script": "hooks/check-handoff-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "suite_check_plugin_drift_guard",
+      "group": "SUITE",
+      "runs": 16,
+      "warmup": 1,
+      "script": "hooks/check-plugin-drift-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "suite_check_claims_guard",
+      "group": "SUITE",
+      "runs": 16,
+      "warmup": 1,
+      "script": "hooks/check-claims-guard.py",
+      "args": [],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    }
+  ]
+}

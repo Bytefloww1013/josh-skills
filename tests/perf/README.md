@@ -1,0 +1,111 @@
+# Byte Stack performance scan
+
+This folder measures every Byte Stack script and hook from real runs. It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
+
+Nothing in this folder ships inside `plugins/byte-stack/`.
+
+## Prerequisites
+
+Install these tools on Linux before running live scans:
+
+- `gcc` to build `tests/perf/ru.c`
+- `python3` 3.9 or newer
+- `hyperfine` 1.19.0 on `PATH`
+
+Compile the `ru` launcher from the repository root:
+
+```sh
+gcc -O2 -Wall -Wextra -Werror -o tests/perf/ru tests/perf/ru.c
+```
+
+The `ru` binary stays untracked. Running `scan.py` without a compiled `ru` binary exits with code 2.
+
+## Run a calibration, init, and scan
+
+Local state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/`. Nothing host-specific goes into Git.
+
+1. Run 8 back-to-back A/A calibration scans on a quiet machine (1-minute load average at or below 1.0):
+
+```sh
+python3 tests/perf/scan.py calibrate --runs 8
+```
+
+Calibration computes frozen anchors (`g = 0.5 * p50`, `k = 4 * p95`), per-category noise fences (`eps_c = max(2.0, 1.5 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
+
+2. Initialize the local baseline:
+
+```sh
+python3 tests/perf/scan.py init
+```
+
+3. Run a regression scan after code changes:
+
+```sh
+python3 tests/perf/scan.py run
+```
+
+Common flags for `run`:
+
+- `--only GROUP` or `--only GROUP.METRIC,...` measures and judges only the named categories, and prints the remaining categories as `not measured`.
+- `--quick` runs every group except `SUITE`.
+- `--no-update` prints the verdict and skips writing `baseline.json` even when marks improve.
+- `--src DIR` benchmarks an alternate `plugins/byte-stack` directory.
+- `--json` prints the structured report as JSON.
+
+## Categories and scoring
+
+The scan scores 8 groups across 4 metrics (`L` for p95 wall time, `U` for p95 CPU time, `M` for p95 peak RSS, and `IO` for median `rchar + wchar`).
+
+| Group | Weight | Targets |
+| --- | --- | --- |
+| `HOOK_HOT` | 0.35 | `handoff-guard.py` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary), `plugin-drift-guard.py`, `claims-guard.py` |
+| `ASSETS` | 0.15 | `assets.py` (`list-playbooks`, `resolve`, `record`, `check`) |
+| `HOOK_LIFECYCLE` | 0.10 | `handoff-guard.py` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart`), `plugin-drift-guard.py` (`SessionStart`) |
+| `BRIEFS` | 0.10 | `fill-brief.py`, `check-report.py`, `check-report.py --summary` |
+| `EXTRACT` | 0.10 | `extract_assets.py` (`inventory` on a 300-file repo, `schema`) |
+| `CAPTURE` | 0.08 | `capture_playbook.py` (`validate`, `write --dry-run`, `schema`) |
+| `SUITE` | 0.08 | `check-handoff-guard.py`, `check-plugin-drift-guard.py`, `check-claims-guard.py` |
+| `INIT` | 0.04 | `init.py` (fresh and already initialized) |
+
+Metric weights are `L` 0.50, `U` 0.20, `M` 0.15, and `IO` 0.15. The weighted composite is informational only.
+
+Each benchmark sub-score uses `s(v) = 100 * clamp(ln(k / v) / ln(k / g), 0, 1)`. A category score is the worst benchmark score in its group. A wrong exit code or a changed normalized stdout digest compared against `tests/perf/expected.json` sets the category score to 0 and fails the scan.
+
+Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scoring.py` computes a distribution-free 95% confidence interval from exact binomial order statistics (`l=184, u=197` at `n=200`; `l=90, u=100` at `n=100`). Raw samples stay in `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/runs/` (newest 3 folders kept), never in `baseline.json`.
+
+## Regression and baseline rules
+
+- A category regresses when its optimistic score falls below `H_c - eps_c`, or when its error gate trips. Any regression exits with code 1 even if the composite rose.
+- A category mark rises to its point score only when nothing regressed and its pessimistic score exceeds `H_c + eps_c`.
+- Marks never move down.
+- `baseline.py` validates every baseline against `tests/perf/baseline.schema.json` and writes updates with a temporary file, `fsync`, and `os.replace`.
+
+## Exit codes
+
+| Code | Meaning | Baseline write |
+| --- | --- | --- |
+| `0` | Pass (no regressions) | Only when at least one category improved past `H_c + eps_c` and `--no-update` is unset |
+| `1` | Regression or error gate tripped | Never |
+| `2` | Harness, fixture, selector, schema, hash, or host-fitness error | Never |
+
+Host-fitness errors include a 1-minute load average above 1.0, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, and `hyperfine` version, with no hostname or username.
+
+## Verify the scan
+
+Run the synthetic unit suite without `hyperfine`:
+
+```sh
+python3 -m unittest tests/test_byte_stack_perf.py
+```
+
+Run the offline external checks (compiling `ru.c`, V4 schema validation, V3 missing `ru`, and V6 unknown selector):
+
+```sh
+bash tests/perf/verify_scan.sh --offline
+```
+
+On a calibrated host with `hyperfine` 1.19.0 on `PATH`, run the full V1 through V6 external verification:
+
+```sh
+bash tests/perf/verify_scan.sh
+```
