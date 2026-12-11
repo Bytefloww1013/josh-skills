@@ -17,6 +17,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+try:
+    import jsonschema  # type: ignore
+except ImportError:  # pragma: no cover
+    jsonschema = None
+
 ROOT = Path(__file__).resolve().parents[1]
 PERF_DIR = ROOT / "tests" / "perf"
 PLUGIN_SRC = ROOT / "plugins" / "byte-stack"
@@ -102,11 +107,23 @@ class RuLauncherTests(unittest.TestCase):
         self.assertEqual(rows_42[0]["exit"], 42)
 
     def test_ru_records_io_and_rss_growth(self) -> None:
+        rc_base, rows_base = self._run_ru([sys.executable, "-c", "pass"])
+        self.assertEqual(rc_base, 0)
+        self.assertEqual(len(rows_base), 1)
+        base_rss = rows_base[0]["maxrss_kb"]
+
         rc, rows = self._run_ru(
             [
                 sys.executable,
                 "-c",
-                "import os; fd = os.open('/dev/null', os.O_WRONLY); os.write(fd, b'x' * 524288); os.close(fd)",
+                (
+                    "import os; "
+                    "buf = bytearray(32 * 1024 * 1024); "
+                    "buf[::4096] = b'\\x01' * (len(buf) // 4096); "
+                    "fd = os.open('/dev/null', os.O_WRONLY); "
+                    "os.write(fd, b'x' * 524288); "
+                    "os.close(fd)"
+                ),
             ]
         )
         self.assertEqual(rc, 0)
@@ -114,6 +131,20 @@ class RuLauncherTests(unittest.TestCase):
         self.assertGreaterEqual(rows[0]["wchar"], 524288)
         self.assertGreater(rows[0]["rchar"], 0)
         self.assertGreater(rows[0]["syscr"], 0)
+        self.assertGreaterEqual(rows[0]["maxrss_kb"], base_rss + 16384)
+
+    def test_ru_signal_exit_and_exec_failure(self) -> None:
+        rc_sig, rows_sig = self._run_ru(
+            [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+        )
+        self.assertEqual(rc_sig, 143)
+        self.assertEqual(len(rows_sig), 1)
+        self.assertEqual(rows_sig[0]["exit"], 143)
+
+        rc_exec, rows_exec = self._run_ru(["/nonexistent/ru-missing-exec-target"])
+        self.assertEqual(rc_exec, 127)
+        self.assertEqual(len(rows_exec), 1)
+        self.assertEqual(rows_exec[0]["exit"], 127)
 
 
 class FingerprintTests(unittest.TestCase):
@@ -159,6 +190,14 @@ class FingerprintTests(unittest.TestCase):
     def test_missing_hyperfine_raises(self) -> None:
         with self.assertRaises(fp_mod.FingerprintError):
             fp_mod.read_hyperfine_version("/nonexistent/hyperfine-missing-binary")
+
+    def test_hyperfine_version_timeout_raises_fingerprint_error(self) -> None:
+        with mock.patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["hyperfine", "--version"], 10),
+        ):
+            with self.assertRaises(fp_mod.FingerprintError):
+                fp_mod.read_hyperfine_version("hyperfine")
 
 
 class FixturesTests(unittest.TestCase):
@@ -216,6 +255,57 @@ class FixturesTests(unittest.TestCase):
         self.assertIn("(<HH:MM:SS>)", norm)
         self.assertIn("<ISO_TS>", norm)
         self.assertIn("home: <TEMP_HANDOFF_CHECK>", norm)
+
+    def test_build_refuses_non_empty_directory_and_leaves_it_untouched(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-nonempty-") as d:
+            dest = Path(d)
+            sentinel = dest / "sentinel.txt"
+            sentinel.write_text("keep me\n", encoding="utf-8")
+
+            with self.assertRaises(fix_mod.FixtureError) as ctx:
+                fix_mod.build_fixtures(dest, PLUGIN_SRC)
+            self.assertNotIn(str(dest), str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me\n")
+
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = fix_mod.main(["build", str(dest), str(PLUGIN_SRC)])
+            self.assertEqual(rc, 2)
+            self.assertNotIn(str(dest), err.getvalue())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep me\n")
+
+    def test_reset_unknown_case_prints_fixed_text_without_echoing_input(self) -> None:
+        hostile = "SECRET_RESET_CASE_999"
+        with tempfile.TemporaryDirectory(prefix="fix-reset-") as d:
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = fix_mod.main(["reset", hostile, d])
+            self.assertEqual(rc, 2)
+            self.assertIn("unknown reset case", err.getvalue())
+            self.assertNotIn(hostile, err.getvalue())
+            self.assertNotIn(d, err.getvalue())
+
+    def test_expected_command_generates_valid_expected_json(self) -> None:
+        cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
+        expected_disk = json.loads((PERF_DIR / "expected.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="fix-exp-") as d:
+            out_path = Path(d) / "expected.json"
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
+                rc = fix_mod.main(["expected", str(PLUGIN_SRC), "--out", str(out_path)])
+            self.assertEqual(rc, 0, err_buf.getvalue())
+            self.assertNotIn(str(out_path), out_buf.getvalue())
+            generated = json.loads(out_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(set(generated.keys()), {"schema_version", "fixture_digest", "benchmarks"})
+        self.assertEqual(generated["schema_version"], 1)
+        self.assertRegex(generated["fixture_digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(set(generated["benchmarks"].keys()), {b["id"] for b in cfg["benchmarks"]})
+        for bid, entry in generated["benchmarks"].items():
+            self.assertEqual(set(entry.keys()), {"stdout_sha256"}, f"unexpected keys for {bid}")
+            self.assertRegex(entry["stdout_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(generated, expected_disk)
 
 
 class ScoringAndPolicyTests(unittest.TestCase):
@@ -404,8 +494,63 @@ class BaselineSchemaAndStoreTests(unittest.TestCase):
         bad_cases.append(("schema_version 2", c7))
 
         for label, rec in bad_cases:
-            self.assertTrue(base_mod.validate_baseline_record(rec), f"stdlib validator accepted: {label}")
-            self.assertTrue(base_mod.validate_baseline_jsonschema(rec), f"jsonschema accepted: {label}")
+            std_errs = base_mod.validate_baseline_record(rec)
+            js_errs = base_mod.validate_baseline_jsonschema(rec)
+            self.assertTrue(std_errs, f"stdlib validator accepted: {label}")
+            self.assertTrue(js_errs, f"jsonschema accepted: {label}")
+            if jsonschema is not None:
+                self.assertTrue(
+                    any("jsonschema" in e for e in js_errs),
+                    f"jsonschema error hidden behind stdlib validator: {label}",
+                )
+
+    @unittest.skipUnless(jsonschema is not None, "jsonschema not installed")
+    def test_v4_direct_jsonschema_draft202012_validator(self) -> None:
+        schema = json.loads((PERF_DIR / "baseline.schema.json").read_text(encoding="utf-8"))
+        jsonschema.Draft202012Validator.check_schema(schema)
+        validator = jsonschema.Draft202012Validator(schema)
+
+        valid = _make_valid_baseline()
+        self.assertEqual(list(validator.iter_errors(valid)), [])
+
+        bad_cases = []
+        c1 = copy.deepcopy(valid)
+        c1["history"] = []
+        bad_cases.append(("history array", c1))
+        c2 = copy.deepcopy(valid)
+        c2["scores"]["INIT"]["L"] = 100.5
+        bad_cases.append(("score 100.5", c2))
+        c3 = copy.deepcopy(valid)
+        del c3["scores"]["SUITE"]
+        bad_cases.append(("no SUITE", c3))
+        c4 = copy.deepcopy(valid)
+        del c4["scores"]["SUITE"]["IO"]
+        bad_cases.append(("SUITE without IO", c4))
+        c5 = copy.deepcopy(valid)
+        c5["scores"]["EXTRA"] = {"L": 50.0, "U": 50.0, "M": 50.0, "IO": 50.0}
+        bad_cases.append(("extra group", c5))
+        c6 = copy.deepcopy(valid)
+        c6["commit"] = "d087513"
+        bad_cases.append(("short commit", c6))
+        c7 = copy.deepcopy(valid)
+        c7["schema_version"] = 2
+        bad_cases.append(("schema_version 2", c7))
+
+        for label, rec in bad_cases:
+            direct_errors = list(validator.iter_errors(rec))
+            self.assertTrue(direct_errors, f"Draft202012Validator accepted: {label}")
+
+    def test_validator_never_echoes_untrusted_key_names(self) -> None:
+        bad = _make_valid_baseline()
+        bad["SECRET_TOP_KEY"] = 1
+        bad["scores"]["SECRET_GROUP_KEY"] = {"L": 1.0, "U": 1.0, "M": 1.0, "IO": 1.0}
+        bad["scores"]["INIT"]["SECRET_METRIC_KEY"] = 1.0
+
+        std_joined = " ".join(base_mod.validate_baseline_record(bad))
+        js_joined = " ".join(base_mod.validate_baseline_jsonschema(bad))
+        for secret in ("SECRET_TOP_KEY", "SECRET_GROUP_KEY", "SECRET_METRIC_KEY"):
+            self.assertNotIn(secret, std_joined)
+            self.assertNotIn(secret, js_joined)
 
     def test_atomic_write_leaves_no_temp_files_and_preserves_on_error(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -476,6 +621,150 @@ class SamplerHelpersTests(unittest.TestCase):
             samp_mod.parse_ru_lines("10 20 1500\n")
         with self.assertRaises(samp_mod.HarnessError):
             samp_mod.parse_ru_lines("10 20 nope 4096 512 8 0\n")
+
+    def test_bind_fd3_no_double_close_and_restores_prior_fd3(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fd3-test-") as d:
+            log1 = Path(d) / "log1"
+            log2 = Path(d) / "log2"
+
+            # Ensure fd 3 is closed before testing the unbound case.
+            try:
+                os.close(3)
+            except OSError:
+                pass
+            closed_fds: list[int] = []
+            real_close = os.close
+
+            def tracking_close(fd: int) -> None:
+                closed_fds.append(fd)
+                real_close(fd)
+
+            with mock.patch("os.close", side_effect=tracking_close):
+                with samp_mod.bind_fd3(log1):
+                    os.write(3, b"one\n")
+            self.assertEqual(closed_fds.count(3), 1)
+            self.assertEqual(log1.read_text(encoding="utf-8"), "one\n")
+
+            # Nested bind_fd3 must restore the outer fd 3 cleanly.
+            with samp_mod.bind_fd3(log1):
+                os.write(3, b"outer1\n")
+                with samp_mod.bind_fd3(log2):
+                    os.write(3, b"inner\n")
+                os.write(3, b"outer2\n")
+            self.assertEqual(log1.read_text(encoding="utf-8"), "outer1\nouter2\n")
+            self.assertEqual(log2.read_text(encoding="utf-8"), "inner\n")
+
+    def test_sample_benchmarks_real_ru_and_fake_hyperfine_shim(self) -> None:
+        cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
+        expected = json.loads((PERF_DIR / "expected.json").read_text(encoding="utf-8"))
+        bench = dict(next(b for b in cfg["benchmarks"] if b["id"] == "capture_schema"))
+        bench["runs"] = 4
+        bench["warmup"] = 1
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-") as d:
+            tmp = Path(d)
+            ru_bin = tmp / "ru"
+            compile_res = subprocess.run(
+                ["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(ru_bin), str(PERF_DIR / "ru.c")],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(compile_res.returncode, 0, compile_res.stderr)
+
+            # Fake hyperfine shim that genuinely invokes the trailing `ru ...` command with fd 3.
+            fake_hf = tmp / "hyperfine"
+            fake_hf.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, shlex, subprocess, sys, time\n"
+                "if '--version' in sys.argv:\n"
+                "    print('hyperfine 1.19.0')\n"
+                "    sys.exit(0)\n"
+                "runs = int(sys.argv[sys.argv.index('--runs') + 1])\n"
+                "warmup = int(sys.argv[sys.argv.index('--warmup') + 1])\n"
+                "out = sys.argv[sys.argv.index('--export-json') + 1]\n"
+                "cmd = shlex.split(sys.argv[-1])\n"
+                "drop = int(os.environ.get('FAKE_HF_DROP_WARMUPS', '0'))\n"
+                "for _ in range(max(0, warmup - drop)):\n"
+                "    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(3,))\n"
+                "times = []\n"
+                "for _ in range(runs):\n"
+                "    t0 = time.perf_counter()\n"
+                "    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(3,))\n"
+                "    times.append(max(1e-6, time.perf_counter() - t0))\n"
+                "open(out, 'w', encoding='utf-8').write(json.dumps({'results': [{'times': times}]}))\n",
+                encoding="utf-8",
+            )
+            fake_hf.chmod(fake_hf.stat().st_mode | stat.S_IXUSR)
+
+            project = tmp / "project"
+            home = tmp / "home"
+            claude_dir = home / ".claude"
+            project.mkdir(parents=True)
+            claude_dir.mkdir(parents=True)
+            fixture_info = {
+                "root": str(tmp),
+                "home": str(home),
+                "claude_dir": str(claude_dir),
+                "project": str(project),
+            }
+
+            run_dir = tmp / "run_ok"
+            run_dir.mkdir()
+            samples = samp_mod.sample_benchmarks(
+                [bench],
+                fixture_info=fixture_info,
+                plugin_src=PLUGIN_SRC,
+                expected_benchmarks=expected["benchmarks"],
+                ru_bin=ru_bin,
+                run_dir=run_dir,
+                rounds=2,
+                hyperfine_bin=str(fake_hf),
+            )
+            rec = samples["capture_schema"]
+            self.assertTrue(rec["probe_exit_ok"])
+            self.assertTrue(rec["digest_ok"])
+            self.assertTrue(rec["exit_ok"])
+            self.assertEqual(rec["exits"], [0, 0, 0, 0])
+            for m in score_mod.METRICS:
+                self.assertEqual(len(rec["samples"][m]), 4)
+            self.assertTrue(all(v > 0 for v in rec["samples"]["M"]))
+            self.assertTrue(all(v > 0 for v in rec["samples"]["IO"]))
+            # Verify raw ru log contains warmup + runs_per_round = 3 lines per round (sliced to 2).
+            r0_lines = samp_mod.parse_ru_lines((run_dir / "raw" / "r0_capture_schema.ru.log").read_text(encoding="utf-8"))
+            self.assertEqual(len(r0_lines), 3)
+
+            # Verify per-run exit gate trips when expected_exit mismatches.
+            bad_exit_bench = dict(bench, expected_exit=99)
+            run_bad_exit = tmp / "run_bad_exit"
+            run_bad_exit.mkdir()
+            bad_samples = samp_mod.sample_benchmarks(
+                [bad_exit_bench],
+                fixture_info=fixture_info,
+                plugin_src=PLUGIN_SRC,
+                expected_benchmarks=expected["benchmarks"],
+                ru_bin=ru_bin,
+                run_dir=run_bad_exit,
+                rounds=2,
+                hyperfine_bin=str(fake_hf),
+            )
+            self.assertFalse(bad_samples["capture_schema"]["exit_ok"])
+
+            # Verify line-count check raises HarnessError if ru writes fewer lines than warmup + runs.
+            run_bad_lines = tmp / "run_bad_lines"
+            run_bad_lines.mkdir()
+            drop_bench = dict(bench, env={"FAKE_HF_DROP_WARMUPS": "1"})
+            with self.assertRaises(samp_mod.HarnessError):
+                samp_mod.sample_benchmarks(
+                    [drop_bench],
+                    fixture_info=fixture_info,
+                    plugin_src=PLUGIN_SRC,
+                    expected_benchmarks=expected["benchmarks"],
+                    ru_bin=ru_bin,
+                    run_dir=run_bad_lines,
+                    rounds=2,
+                    hyperfine_bin=str(fake_hf),
+                )
 
 
 class ScanCliSyntheticTests(unittest.TestCase):
@@ -803,6 +1092,156 @@ class ScanCliSyntheticTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn(hostile, proc.stderr)
         self.assertNotIn(hostile, proc.stdout)
+
+    def test_internal_error_in_make_run_dir_exits_2_fixed_text_and_no_baseline_write(self) -> None:
+        fresh_state = self.tmp / "h1-state"
+        fresh_state.mkdir()
+        shutil.copy(self.calib_file, fresh_state / "calibration.json")
+        secret_path = "/secret/internal/path/boom"
+
+        err_buf = io.StringIO()
+        with mock.patch("os.getloadavg", return_value=(0.10, 0.10, 0.10)), mock.patch.object(
+            samp_mod, "make_run_dir", side_effect=PermissionError(secret_path)
+        ), mock.patch("sys.stderr", err_buf):
+            rc = scan_mod.main(
+                [
+                    "init",
+                    "--state-dir",
+                    str(fresh_state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(err_buf.getvalue().strip(), "perf scan error: internal harness failure")
+        self.assertNotIn(secret_path, err_buf.getvalue())
+        self.assertNotIn("Traceback", err_buf.getvalue())
+        self.assertFalse((fresh_state / "baseline.json").exists())
+
+    def test_baseline_saved_last_after_summary_and_prune(self) -> None:
+        orig_hash = base_mod.file_sha256(self.base_file)
+        faster_sampler = self._synthetic_sampler({"init_fresh": {"L": 0.018}, "init_idempotent": {"L": 0.018}})
+        err_buf = io.StringIO()
+        with mock.patch("os.getloadavg", return_value=(0.10, 0.10, 0.10)), mock.patch.object(
+            scan_mod, "_prepare_checked_fixtures", return_value={"root": str(self.tmp)}
+        ), mock.patch.object(samp_mod, "sample_benchmarks", side_effect=faster_sampler), mock.patch.object(
+            samp_mod, "prune_run_dirs", side_effect=RuntimeError("/secret/prune/fail")
+        ), mock.patch("sys.stderr", err_buf):
+            rc = scan_mod.main(
+                [
+                    "run",
+                    "--state-dir",
+                    str(self.state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                    "--only",
+                    "INIT",
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(err_buf.getvalue().strip(), "perf scan error: internal harness failure")
+        self.assertNotIn("/secret/prune/fail", err_buf.getvalue())
+        self.assertEqual(base_mod.file_sha256(self.base_file), orig_hash)
+
+    def test_invalid_baseline_prints_fixed_text_without_leaking_keys(self) -> None:
+        bad_base = json.loads(self.base_file.read_text(encoding="utf-8"))
+        bad_base["SECRET_BASELINE_KEY"] = 123
+        self.base_file.write_text(json.dumps(bad_base), encoding="utf-8")
+
+        err_buf = io.StringIO()
+        with mock.patch("sys.stderr", err_buf):
+            rc = scan_mod.main(
+                [
+                    "run",
+                    "--state-dir",
+                    str(self.state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(err_buf.getvalue().strip(), "perf scan error: invalid baseline.json")
+        self.assertNotIn("SECRET_BASELINE_KEY", err_buf.getvalue())
+
+    def test_init_refuses_overwrite_without_force_and_overwrites_with_force(self) -> None:
+        orig_hash = base_mod.file_sha256(self.base_file)
+        err_buf = io.StringIO()
+        with mock.patch("sys.stderr", err_buf):
+            rc_refuse = scan_mod.main(
+                [
+                    "init",
+                    "--state-dir",
+                    str(self.state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                ]
+            )
+        self.assertEqual(rc_refuse, 2)
+        self.assertIn("baseline.json already exists", err_buf.getvalue())
+        self.assertNotIn(str(self.state), err_buf.getvalue())
+        self.assertEqual(base_mod.file_sha256(self.base_file), orig_hash)
+
+        out_buf = io.StringIO()
+        new_commit = "f" * 40
+        with mock.patch("os.getloadavg", return_value=(0.10, 0.10, 0.10)), mock.patch.object(
+            scan_mod, "_prepare_checked_fixtures", return_value={"root": str(self.tmp)}
+        ), mock.patch.object(samp_mod, "sample_benchmarks", side_effect=self._synthetic_sampler()), mock.patch(
+            "sys.stdout", out_buf
+        ):
+            rc_force = scan_mod.main(
+                [
+                    "init",
+                    "--force",
+                    "--commit",
+                    new_commit,
+                    "--state-dir",
+                    str(self.state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                ]
+            )
+        self.assertEqual(rc_force, 0)
+        self.assertNotIn(str(self.state), out_buf.getvalue())
+        updated = base_mod.load_baseline(self.base_file)
+        self.assertEqual(updated["commit"], new_commit)
+
+    def test_calibrate_reads_calibration_runs_from_config_and_omits_raw_paths(self) -> None:
+        fresh_state = self.tmp / "cal-cfg-state"
+        custom_cfg = copy.deepcopy(self.cfg)
+        custom_cfg["calibration_runs"] = 2
+        out_buf = io.StringIO()
+        with mock.patch("os.getloadavg", return_value=(0.10, 0.10, 0.10)), mock.patch.object(
+            scan_mod, "_load_config", return_value=(custom_cfg, self.cfg_sha)
+        ), mock.patch.object(
+            scan_mod, "_prepare_checked_fixtures", return_value={"root": str(self.tmp)}
+        ), mock.patch.object(samp_mod, "sample_benchmarks", side_effect=self._synthetic_sampler()), mock.patch(
+            "sys.stdout", out_buf
+        ):
+            rc = scan_mod.main(
+                [
+                    "calibrate",
+                    "--state-dir",
+                    str(fresh_state),
+                    "--ru",
+                    str(self.fake_ru),
+                    "--hyperfine",
+                    str(self.fake_hf),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertNotIn(str(fresh_state), out_buf.getvalue())
+        calib = base_mod.load_calibration(fresh_state / "calibration.json")
+        self.assertEqual(calib["runs"], 2)
 
 
 if __name__ == "__main__":

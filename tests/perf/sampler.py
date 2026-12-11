@@ -53,7 +53,7 @@ def check_hyperfine_version(hyperfine_bin: str, required_version: str) -> str:
     except fp_mod.FingerprintError as exc:
         raise HarnessError(str(exc)) from exc
     if required_version and version != required_version:
-        raise HarnessError(f"hyperfine version mismatch: expected {required_version}, found {version}")
+        raise HarnessError(f"hyperfine version mismatch (expected {required_version})")
     return version
 
 
@@ -106,10 +106,16 @@ def bind_fd3(log_path: Path) -> Iterator[None]:
     except OSError:
         saved_fd = None
 
-    opened = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
+    opened = -1
+    fd3_bound = False
     try:
-        if opened != 3:
+        opened = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
+        if opened == 3:
+            opened = -1
+            fd3_bound = True
+        else:
             os.dup2(opened, 3)
+            fd3_bound = True
             os.close(opened)
             opened = -1
         os.set_inheritable(3, True)
@@ -120,15 +126,16 @@ def bind_fd3(log_path: Path) -> Iterator[None]:
                 os.close(opened)
             except OSError:
                 pass
-        try:
-            os.close(3)
-        except OSError:
-            pass
         if saved_fd is not None:
             try:
                 os.dup2(saved_fd, 3)
             finally:
                 os.close(saved_fd)
+        elif fd3_bound:
+            try:
+                os.close(3)
+            except OSError:
+                pass
 
 
 def build_hyperfine_command(
@@ -178,7 +185,7 @@ def _benchmark_env(fixture_info: Mapping[str, Any], plugin_src: Path, extra_env:
     return env
 
 
-def _expand_benchmark(
+def expand_benchmark(
     bench: Mapping[str, Any],
     fixture_info: Mapping[str, Any],
     plugin_src: Path,
@@ -220,7 +227,7 @@ def verify_benchmark_output(
     *,
     fixture_root: Path,
     plugin_src: Path,
-    expected_entry: Mapping[str, Any],
+    expected_entry: Mapping[str, Any] | None = None,
 ) -> tuple[bool, bool, int, str]:
     """Run one clean probe to check exit code and normalized stdout digest."""
     if expanded["prepare_case"]:
@@ -240,9 +247,9 @@ def verify_benchmark_output(
 
     out_text = res.stdout.decode("utf-8", "replace")
     digest = fix_mod.stdout_digest(out_text, fixture_root=fixture_root, plugin_src=plugin_src)
-    expected_exit = int(expected_entry["expected_exit"])
-    expected_digest = str(expected_entry["stdout_sha256"])
-    return (res.returncode == expected_exit), (digest == expected_digest), res.returncode, digest
+    expected_exit = int(expanded["expected_exit"])
+    digest_ok = expected_entry is not None and digest == str(expected_entry["stdout_sha256"])
+    return (res.returncode == expected_exit), digest_ok, res.returncode, digest
 
 
 def run_canary(
@@ -329,7 +336,7 @@ def sample_benchmarks(
     if rounds < 1:
         raise HarnessError("rounds must be >= 1")
     fixture_root = Path(str(fixture_info["root"]))
-    expanded_list = [_expand_benchmark(b, fixture_info, plugin_src) for b in benchmarks]
+    expanded_list = [expand_benchmark(b, fixture_info, plugin_src) for b in benchmarks]
 
     accum: dict[str, dict[str, Any]] = {}
     for exp in expanded_list:

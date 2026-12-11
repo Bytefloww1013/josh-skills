@@ -77,6 +77,14 @@ for label, bad in cases:
     js_errs = baseline.validate_baseline_jsonschema(bad)
     assert std_errs, f"stdlib validator failed to reject: {label}"
     assert js_errs, f"jsonschema validator failed to reject: {label}"
+    try:
+        import jsonschema
+    except ImportError:
+        jsonschema = None
+    if jsonschema is not None:
+        schema = json.loads((perf_dir / "baseline.schema.json").read_text(encoding="utf-8"))
+        direct_errs = list(jsonschema.Draft202012Validator(schema).iter_errors(bad))
+        assert direct_errs, f"Draft202012Validator directly failed to reject: {label}"
     print(f"  PASS V4 rejected: {label}")
 PY
 
@@ -151,7 +159,7 @@ fi
 
 HOST_STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/byte-stack-perf"
 if [[ ! -f "${HOST_STATE}/calibration.json" ]]; then
-    echo "Missing ${HOST_STATE}/calibration.json; run 'python3 tests/perf/scan.py calibrate --runs 8' first." >&2
+    echo "Missing calibration.json in state directory; run 'python3 tests/perf/scan.py calibrate --runs 8' first." >&2
     exit 2
 fi
 

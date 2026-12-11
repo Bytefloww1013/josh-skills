@@ -88,9 +88,9 @@ def validate_baseline_record(record: Any) -> list[str]:
     extra = sorted(keys - REQUIRED_TOP_KEYS)
     missing = sorted(REQUIRED_TOP_KEYS - keys)
     if extra:
-        errors.append(f"unexpected top-level field(s): {', '.join(extra)}")
+        errors.append("unexpected top-level field")
     if missing:
-        errors.append(f"missing top-level field(s): {', '.join(missing)}")
+        errors.append("missing required top-level field")
 
     sv = record.get("schema_version")
     if "schema_version" in record:
@@ -124,9 +124,9 @@ def validate_baseline_record(record: Any) -> list[str]:
             extra_groups = sorted(actual_groups - expected_groups)
             missing_groups = sorted(expected_groups - actual_groups)
             if extra_groups:
-                errors.append(f"unexpected score group(s): {', '.join(extra_groups)}")
+                errors.append("unexpected score group")
             if missing_groups:
-                errors.append(f"missing score group(s): {', '.join(missing_groups)}")
+                errors.append("missing required score group")
             expected_metrics = set(METRICS)
             for group in GROUPS:
                 if group not in scores:
@@ -139,17 +139,17 @@ def validate_baseline_record(record: Any) -> list[str]:
                 extra_m = sorted(actual_metrics - expected_metrics)
                 missing_m = sorted(expected_metrics - actual_metrics)
                 if extra_m:
-                    errors.append(f"scores.{group} has unexpected metric(s): {', '.join(extra_m)}")
+                    errors.append(f"scores.{group}: unexpected metric")
                 if missing_m:
-                    errors.append(f"scores.{group} is missing metric(s): {', '.join(missing_m)}")
+                    errors.append(f"scores.{group}: missing required metric")
                 for metric in METRICS:
                     if metric not in gval:
                         continue
                     sval = gval[metric]
                     if not _is_finite_number(sval):
-                        errors.append(f"scores.{group}.{metric} must be a finite number")
+                        errors.append(f"scores.{group}.{metric}: invalid metric value")
                     elif float(sval) < 0.0 or float(sval) > 100.0:
-                        errors.append(f"scores.{group}.{metric} must be between 0 and 100")
+                        errors.append(f"scores.{group}.{metric}: metric value out of range")
 
     return errors
 
@@ -163,8 +163,11 @@ def validate_baseline_jsonschema(record: Any, schema_path: Path = SCHEMA_PATH) -
         return errors
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     validator = jsonschema.Draft202012Validator(schema)
-    js_errors = [err.message for err in sorted(validator.iter_errors(record), key=str)]
-    return errors or js_errors
+    js_errors = [
+        f"jsonschema validation failed ({err.validator})"
+        for err in sorted(validator.iter_errors(record), key=lambda e: ([str(p) for p in e.path], str(e.validator)))
+    ]
+    return errors + js_errors
 
 
 def atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:

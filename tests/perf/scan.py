@@ -2,8 +2,8 @@
 """CLI for byte-stack performance calibration, baseline init, and regression scans.
 
 Commands:
-  calibrate --runs 8 [--src DIR] [--state-dir DIR]
-  init [--src DIR] [--state-dir DIR]
+  calibrate [--runs N] [--src DIR] [--state-dir DIR]
+  init [--force] [--src DIR] [--state-dir DIR]
   run [--only SEL | --quick] [--no-update] [--src DIR] [--state-dir DIR] [--json]
 
 Exit codes:
@@ -77,7 +77,7 @@ def _git_head_sha(repo: Path = REPO_ROOT) -> str:
             text=True,
             timeout=10,
         )
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise EnvironmentErrorExit2("failed to determine git HEAD commit") from exc
     sha = res.stdout.strip().lower()
     if res.returncode != 0 or not base_mod.COMMIT_RE.fullmatch(sha):
@@ -171,9 +171,10 @@ def _format_text_report(
 
 
 def _cmd_calibrate(args: argparse.Namespace) -> int:
-    if args.runs < 2:
-        raise EnvironmentErrorExit2("--runs must be at least 2")
     cfg, cfg_sha = _load_config()
+    runs = int(cfg["calibration_runs"]) if args.runs is None else int(args.runs)
+    if runs < 2:
+        raise EnvironmentErrorExit2("--runs must be at least 2")
     expected = _load_expected()
     plugin_src = Path(args.src).resolve()
     if not plugin_src.is_dir():
@@ -184,7 +185,6 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     fp_hash, fp_facts = fp_mod.host_fingerprint(hyperfine_bin=args.hyperfine)
     _check_load_average(float(cfg["max_load_avg"]))
 
-    st_dir = base_mod.state_dir(args.state_dir)
     runs_root = base_mod.runs_dir(args.state_dir)
     calib_run_dir = samp_mod.make_run_dir(runs_root, label="calibrate")
 
@@ -204,7 +204,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     run_samples: list[dict[str, dict[str, Any]]] = []
     with tempfile.TemporaryDirectory(prefix="bs-perf-calib-") as tmp:
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
-        for run_idx in range(args.runs):
+        for run_idx in range(runs):
             _check_load_average(float(cfg["max_load_avg"]))
             sub_dir = calib_run_dir / f"aa_{run_idx:02d}"
             sub_dir.mkdir(parents=True, exist_ok=True)
@@ -261,7 +261,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     calibration_payload = {
         "schema_version": base_mod.SCHEMA_VERSION,
         "created_at": base_mod.utc_now_iso(),
-        "runs": args.runs,
+        "runs": runs,
         "fingerprint": fp_hash,
         "fingerprint_facts": fp_facts,
         "config_sha256": cfg_sha,
@@ -269,17 +269,20 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         "anchors": anchors,
         "epsilons": epsilons,
     }
+    samp_mod.prune_run_dirs(runs_root, keep=int(cfg["keep_run_dirs"]))
     calib_file = base_mod.calibration_path(args.state_dir)
     base_mod.save_calibration(calib_file, calibration_payload)
-    samp_mod.prune_run_dirs(runs_root, keep=int(cfg["keep_run_dirs"]))
 
-    print(f"Calibration complete ({args.runs} A/A runs, pair check passed).")
-    print(f"State directory: {st_dir}")
-    print(f"Calibration written: {calib_file}")
+    print(f"Calibration complete ({runs} A/A runs, pair check passed).")
+    print("Calibration written to calibration.json.")
     return 0
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    base_file = base_mod.baseline_path(args.state_dir)
+    if base_file.exists() and not args.force:
+        raise EnvironmentErrorExit2("baseline.json already exists (pass --force to overwrite)")
+
     cfg, cfg_sha = _load_config()
     expected = _load_expected()
     plugin_src = Path(args.src).resolve()
@@ -359,16 +362,15 @@ def _cmd_init(args: argparse.Namespace) -> int:
         calibration_sha256=calib_sha,
         scores=scores,
     )
-    base_file = base_mod.baseline_path(args.state_dir)
-    base_mod.save_baseline(base_file, record)
     samp_mod.prune_run_dirs(runs_root, keep=int(cfg["keep_run_dirs"]))
+    base_mod.save_baseline(base_file, record)
 
     composite = score_mod.compute_composite(
         categories,
         group_weights=cfg["group_weights"],
         metric_weights=cfg["metric_weights"],
     )
-    print(f"Baseline initialized at {base_file} (commit {commit[:12]}, composite {composite:.2f}).")
+    print(f"Baseline initialized in baseline.json (commit {commit[:12]}, composite {composite:.2f}).")
     return 0
 
 
@@ -403,7 +405,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         current_baseline = base_mod.load_baseline(base_file)
     except (OSError, ValueError, base_mod.BaselineValidationError) as exc:
-        raise EnvironmentErrorExit2(f"invalid baseline.json: {exc}") from exc
+        raise EnvironmentErrorExit2("invalid baseline.json") from exc
 
     samp_mod.check_hyperfine_version(args.hyperfine, str(cfg["required_hyperfine_version"]))
     fp_hash, _ = fp_mod.host_fingerprint(hyperfine_bin=args.hyperfine)
@@ -465,8 +467,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         selected_categories,
     )
 
-    baseline_written = False
-    if policy["exit_code"] == 0 and policy["changed"] and not args.no_update:
+    should_write_baseline = bool(policy["exit_code"] == 0 and policy["changed"] and not args.no_update)
+    updated_record: dict[str, Any] | None = None
+    if should_write_baseline:
         updated_record = base_mod.build_baseline_record(
             commit=commit,
             fingerprint=fp_hash,
@@ -476,8 +479,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
             created_at=current_baseline["created_at"],
             updated_at=base_mod.utc_now_iso(),
         )
-        base_mod.save_baseline(base_file, updated_record)
-        baseline_written = True
 
     summary_payload = {
         "commit": commit,
@@ -485,7 +486,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "composite": composite,
         "regressed": policy["regressed"],
         "raised": policy["raised"],
-        "baseline_written": baseline_written,
+        "baseline_written": should_write_baseline,
         "verdicts": policy["verdicts"],
     }
     (run_dir / "summary.json").write_text(
@@ -493,6 +494,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         encoding="utf-8",
     )
     samp_mod.prune_run_dirs(runs_root, keep=int(cfg["keep_run_dirs"]))
+
+    baseline_written = False
+    if updated_record is not None:
+        base_mod.save_baseline(base_file, updated_record)
+        baseline_written = True
 
     if args.json:
         print(json.dumps(summary_payload, indent=2, sort_keys=True))
@@ -522,10 +528,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     cal = sub.add_parser("calibrate", parents=[common], help="Run A/A calibration scans and save calibration.json")
-    cal.add_argument("--runs", type=int, default=8, help="Number of A/A calibration scans (default: 8)")
+    cal.add_argument(
+        "--runs",
+        type=int,
+        default=None,
+        help="Number of A/A calibration scans (default: calibration_runs in config.json)",
+    )
 
     ini = sub.add_parser("init", parents=[common], help="Measure all 32 categories and write initial baseline.json")
     ini.add_argument("--commit", default=None, help="40-character commit SHA (default: git HEAD)")
+    ini.add_argument("--force", action="store_true", help="Overwrite an existing baseline.json")
 
     run = sub.add_parser("run", parents=[common], help="Run performance scan and judge against baseline.json")
     run.add_argument("--only", default=None, help="Comma-separated GROUP or GROUP.METRIC selectors")
@@ -550,6 +562,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except (EnvironmentErrorExit2, samp_mod.HarnessError, fp_mod.FingerprintError, base_mod.BaselineValidationError) as exc:
         print(f"perf scan error: {exc}", file=sys.stderr)
+        return 2
+    except Exception:
+        print("perf scan error: internal harness failure", file=sys.stderr)
         return 2
 
 

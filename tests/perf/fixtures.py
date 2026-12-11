@@ -11,6 +11,7 @@ Creates identical fixtures on every run:
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -19,8 +20,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from typing import Sequence
 
+
+PERF_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG_PATH = PERF_DIR / "config.json"
+DEFAULT_EXPECTED_PATH = PERF_DIR / "expected.json"
 
 FIXTURE_VERSION = 1
 FIXED_GIT_DATE = "2026-01-01T00:00:00Z"
@@ -32,6 +39,20 @@ TS_HANDOFF_RE = re.compile(r"handoff-\d{8}-\d{6}-")
 ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 PAREN_CLOCK_RE = re.compile(r"\(\d{2}:\d{2}:\d{2}\)")
 HANDOFF_CHECK_HOME_RE = re.compile(r"(?m)^home:\s+\S+/handoff-check-[A-Za-z0-9_-]+$")
+
+
+class FixtureError(ValueError):
+    """Raised on deterministic fixture or expected-digest errors with fixed text."""
+
+
+class _FixedParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        print(
+            "usage: fixtures.py build <dest> <plugin_src> | fixtures.py reset <case> <dest> | "
+            "fixtures.py expected <plugin_src> [--out <path>]",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 
 
 def _git_env(home: Path) -> dict[str, str]:
@@ -318,10 +339,17 @@ def _scout_report_text() -> str:
 
 def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     """Build all deterministic fixtures under `root` and return a path descriptor dict."""
+    if root.is_symlink():
+        raise FixtureError("destination path is not an empty directory")
+    if root.exists():
+        if not root.is_dir():
+            raise FixtureError("destination path is not an empty directory")
+        if any(root.iterdir()):
+            raise FixtureError("refusing to overwrite non-empty destination directory")
     root = root.resolve()
     plugin_src = plugin_src.resolve()
-    if root.exists():
-        shutil.rmtree(root)
+    if not plugin_src.is_dir():
+        raise FixtureError("missing plugin source directory")
     root.mkdir(parents=True, exist_ok=True)
 
     home = root / "home"
@@ -631,7 +659,7 @@ def reset_case(case: str, root: Path) -> None:
             },
         )
     else:
-        raise ValueError(f"unknown reset case: {case}")
+        raise FixtureError("unknown reset case")
 
 
 def normalize_stdout(text: str, *, fixture_root: Path, plugin_src: Path) -> str:
@@ -678,19 +706,115 @@ def fixture_content_digest(root: Path) -> str:
     return hasher.hexdigest()
 
 
-def main() -> int:
-    if len(sys.argv) == 4 and sys.argv[1] == "reset":
+def generate_expected(
+    plugin_src: Path,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> dict[str, object]:
+    """Build deterministic fixtures and compute expected normalized stdout digests for all benchmarks."""
+    plugin_src = Path(plugin_src).resolve()
+    if not plugin_src.is_dir():
+        raise FixtureError("missing plugin source directory")
+    try:
+        cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FixtureError("failed to read benchmark config") from exc
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("benchmarks"), list):
+        raise FixtureError("invalid benchmark config")
+
+    if str(PERF_DIR) not in sys.path:
+        sys.path.insert(0, str(PERF_DIR))
+    import sampler as samp_mod
+
+    with tempfile.TemporaryDirectory(prefix="bs-perf-expected-") as tmp:
+        fixture_root = Path(tmp) / "fixtures"
+        fixture_info = build_fixtures(fixture_root, plugin_src)
+        digest = fixture_content_digest(fixture_root)
+        benchmarks_out: dict[str, dict[str, str]] = {}
+        for bench in cfg["benchmarks"]:
+            expanded = samp_mod.expand_benchmark(bench, fixture_info, plugin_src)
+            exit_ok, _, _, out_digest = samp_mod.verify_benchmark_output(
+                expanded,
+                fixture_root=fixture_root,
+                plugin_src=plugin_src,
+                expected_entry=None,
+            )
+            if not exit_ok:
+                raise FixtureError(f"benchmark {expanded['id']} exited with unexpected code")
+            benchmarks_out[expanded["id"]] = {"stdout_sha256": out_digest}
+
+    return {
+        "schema_version": FIXTURE_VERSION,
+        "fixture_digest": digest,
+        "benchmarks": benchmarks_out,
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _FixedParser(prog="fixtures.py")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_build = sub.add_parser("build", help="Build deterministic fixtures into a new or empty directory")
+    p_build.add_argument("dest", type=Path)
+    p_build.add_argument("plugin_src", type=Path)
+
+    p_reset = sub.add_parser("reset", help="Reset mutable fixture state for a benchmark case")
+    p_reset.add_argument("case")
+    p_reset.add_argument("dest", type=Path)
+
+    p_exp = sub.add_parser("expected", help="Regenerate tests/perf/expected.json from benchmark probes")
+    p_exp.add_argument("plugin_src", type=Path)
+    p_exp.add_argument(
+        "--out",
+        default=None,
+        help="Destination path for expected JSON (default: tests/perf/expected.json; '-' for stdout)",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "reset":
         try:
-            reset_case(sys.argv[2], Path(sys.argv[3]))
-        except (OSError, ValueError) as exc:
+            reset_case(args.case, args.dest)
+        except FixtureError as exc:
             print(f"fixtures reset error: {exc}", file=sys.stderr)
             return 2
+        except OSError:
+            print("fixtures reset error: failed to reset fixture state", file=sys.stderr)
+            return 2
         return 0
-    if len(sys.argv) == 4 and sys.argv[1] == "build":
-        info = build_fixtures(Path(sys.argv[2]), Path(sys.argv[3]))
+    if args.command == "build":
+        try:
+            info = build_fixtures(args.dest, args.plugin_src)
+        except FixtureError as exc:
+            print(f"fixtures build error: {exc}", file=sys.stderr)
+            return 2
+        except (OSError, subprocess.SubprocessError):
+            print("fixtures build error: failed to build fixtures", file=sys.stderr)
+            return 2
         print(json.dumps(info, indent=2, sort_keys=True))
         return 0
-    print("usage: fixtures.py build <dest> <plugin_src> | fixtures.py reset <case> <dest>", file=sys.stderr)
+    if args.command == "expected":
+        try:
+            payload = generate_expected(args.plugin_src)
+            if args.out == "-":
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                out_path = Path(args.out) if args.out is not None else DEFAULT_EXPECTED_PATH
+                if str(PERF_DIR) not in sys.path:
+                    sys.path.insert(0, str(PERF_DIR))
+                import baseline as base_mod
+
+                base_mod.atomic_write_json(out_path, payload)
+                print("Expected benchmark digests written.")
+        except FixtureError as exc:
+            print(f"fixtures expected error: {exc}", file=sys.stderr)
+            return 2
+        except Exception:
+            print("fixtures expected error: failed to generate expected digests", file=sys.stderr)
+            return 2
+        return 0
     return 2
 
 

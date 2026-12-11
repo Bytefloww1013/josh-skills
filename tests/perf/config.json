@@ -12,22 +12,6 @@
     "runs": 20,
     "warmup": 3
   },
-  "groups": [
-    "HOOK_HOT",
-    "HOOK_LIFECYCLE",
-    "ASSETS",
-    "BRIEFS",
-    "CAPTURE",
-    "EXTRACT",
-    "INIT",
-    "SUITE"
-  ],
-  "metrics": [
-    "L",
-    "U",
-    "M",
-    "IO"
-  ],
   "group_weights": {
     "HOOK_HOT": 0.35,
     "HOOK_LIFECYCLE": 0.10,

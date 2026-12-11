@@ -16,9 +16,6 @@ import subprocess
 import sys
 
 
-REQUIRED_HYPERFINE_VERSION = "1.19.0"
-
-
 class FingerprintError(RuntimeError):
     """Raised when a required host fingerprint component cannot be read."""
 
@@ -88,6 +85,8 @@ def read_hyperfine_version(hyperfine_bin: str = "hyperfine") -> str:
             text=True,
             timeout=10,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise FingerprintError("hyperfine --version timed out") from exc
     except OSError as exc:
         raise FingerprintError("hyperfine is not installed or not executable") from exc
     if result.returncode != 0:

@@ -1,119 +1,90 @@
 {
   "benchmarks": {
     "assets_check": {
-      "expected_exit": 0,
-      "stdout_sha256": "9034f56b18e7bb1ef5a310e40b48eb3a1ffeb99e01f3226a868ca5c79e925f91"
+      "stdout_sha256": "a32158a18346db50477c651e2327d27f78d4af9aa40d2a6063e9d35374f5a9c3"
     },
     "assets_list_playbooks": {
-      "expected_exit": 0,
       "stdout_sha256": "a36055cae80eed1ecae3a9a62cd648f31bf87bb13bdc1716eb3764f70c222265"
     },
     "assets_record": {
-      "expected_exit": 0,
       "stdout_sha256": "d6ef116c0e9708cf4c032eef38bd86d7616ff6ef1fe7901cffc0ca7a0378af41"
     },
     "assets_resolve_investigation": {
-      "expected_exit": 0,
       "stdout_sha256": "6615dd9264fc0fef18aa0f8b4037e1d165a8c08d9949186ca67c18b3962fc5ed"
     },
     "brief_check_report": {
-      "expected_exit": 0,
       "stdout_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431"
     },
     "brief_check_summary": {
-      "expected_exit": 0,
       "stdout_sha256": "22340f97c97775f833537b5faa40418aad258dcd033e74b27fc51c84a3970c38"
     },
     "brief_fill_scout": {
-      "expected_exit": 0,
       "stdout_sha256": "6e58caea96a6bf433b2f59231081414e84b7fb69eaa055229ab332c28d8e7a22"
     },
     "capture_schema": {
-      "expected_exit": 0,
       "stdout_sha256": "ffbd9c99a361c7c1e4149cb25ce74623b4986b4b95c162c742c840ef289547a7"
     },
     "capture_validate": {
-      "expected_exit": 0,
       "stdout_sha256": "f2c91ba64c81fce0fff5fc3ecc5c1af6b75042f978c3288371cffdb09c1aee87"
     },
     "capture_write_dry_run": {
-      "expected_exit": 0,
       "stdout_sha256": "35ce8a1476dc408caf74bbbcdc0cfd1c8a4d38ddcd60b9159fbc02914b1f8da2"
     },
     "claims_pretool_noop": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "drift_pretool_clean": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "drift_session_start": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "extract_inventory_300": {
-      "expected_exit": 0,
       "stdout_sha256": "fa7e07c09f7f3be6b5ee8f972013931d0595b40840b835518ff920528f70fb11"
     },
     "extract_schema": {
-      "expected_exit": 0,
       "stdout_sha256": "58341775ae0c299c5181f50349b30482b02257c603742a404d46229e1d3b8e9d"
     },
     "hook_1mb": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "hook_4mb": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "hook_64kb": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "hook_8mb_boundary": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "hook_noop": {
-      "expected_exit": 0,
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "hook_precompact": {
-      "expected_exit": 0,
       "stdout_sha256": "68a6e54c5a89c4632431e9788f8a1001b1d847d854408f2aba1c848c49a09a2d"
     },
     "hook_pretool_pending": {
-      "expected_exit": 0,
       "stdout_sha256": "4e712f334eb596dab22233c135291fa993b5ca6e6efa9d290536a28bbb8f3a17"
     },
     "hook_prompt_trigger": {
-      "expected_exit": 0,
       "stdout_sha256": "3d4d7b1660b0adbb3fd77b19d27c9c0d6d05a5eb3fec6c293b131df4bca35ef8"
     },
     "hook_session_start": {
-      "expected_exit": 0,
       "stdout_sha256": "5729db6ac3b17c97756d7ac3e89fea8e3eb94bf2349ace0ffb23444a33e7e73a"
     },
     "init_fresh": {
-      "expected_exit": 0,
       "stdout_sha256": "0c729b5896ef56c94fe87e7d99eda8aee0abf7a131ce6ced5f5243f66bb87e50"
     },
     "init_idempotent": {
-      "expected_exit": 0,
       "stdout_sha256": "75159c95dbe5e58327c7e998d1bfacf4d9da617dab09fccf8ba032082a64a7c9"
     },
     "suite_check_claims_guard": {
-      "expected_exit": 0,
       "stdout_sha256": "a7625da5dac7b2fedeaa979654ebee8a0566ea7517512aff147fe186190026ac"
     },
     "suite_check_handoff_guard": {
-      "expected_exit": 0,
       "stdout_sha256": "ed742405ca99c2ae803596a1d9a93745ddd8262b70659fd7725c9d12d2409db5"
     },
     "suite_check_plugin_drift_guard": {
-      "expected_exit": 0,
       "stdout_sha256": "5c9d8ce3de9f785950d5dd1147e3a1ca4c7e03a3d0451b58d2e05be933a26fdc"
     }
   },

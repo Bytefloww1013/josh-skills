@@ -1,6 +1,6 @@
 # Byte Stack performance scan
 
-This folder measures every Byte Stack script and hook from real runs. It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
+This folder measures the offline Byte Stack scripts and hooks from real runs (`pr_review_status.py` and `run_dir_usage.py` are excluded). It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
 
 Nothing in this folder ships inside `plugins/byte-stack/`.
 
@@ -24,15 +24,15 @@ The `ru` binary stays untracked. Running `scan.py` without a compiled `ru` binar
 
 Local state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/`. Nothing host-specific goes into Git.
 
-1. Run 8 back-to-back A/A calibration scans on a quiet machine (1-minute load average at or below 1.0):
+1. Run back-to-back A/A calibration scans on a quiet machine (1-minute load average at or below 1.0; `--runs` defaults to `calibration_runs` in `config.json`, which is 8):
 
 ```sh
 python3 tests/perf/scan.py calibrate --runs 8
 ```
 
-Calibration computes frozen anchors (`g = 0.5 * p50`, `k = 4 * p95`), per-category noise fences (`eps_c = max(2.0, 1.5 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
+Calibration computes frozen anchors with per-metric floors (`g = max(0.5 * p50, floor)` where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`; `k = max(4 * p95, 8 * g)`), per-category noise fences (`eps_c = max(2.0, 1.5 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
 
-2. Initialize the local baseline:
+2. Initialize the local baseline (`init` refuses to overwrite an existing `baseline.json` unless `--force` is passed):
 
 ```sh
 python3 tests/perf/scan.py init
@@ -78,7 +78,7 @@ Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scor
 - A category regresses when its optimistic score falls below `H_c - eps_c`, or when its error gate trips. Any regression exits with code 1 even if the composite rose.
 - A category mark rises to its point score only when nothing regressed and its pessimistic score exceeds `H_c + eps_c`.
 - Marks never move down.
-- `baseline.py` validates every baseline against `tests/perf/baseline.schema.json` and writes updates with a temporary file, `fsync`, and `os.replace`.
+- `baseline.py` validates every baseline on load and save with its stdlib validator (matching `tests/perf/baseline.schema.json`, which the test suite and `verify_scan.sh` also verify directly with `Draft202012Validator` when `jsonschema` is installed) and writes updates with a temporary file, `fsync`, and `os.replace`.
 
 ## Exit codes
 
@@ -89,6 +89,16 @@ Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scor
 | `2` | Harness, fixture, selector, schema, hash, or host-fitness error | Never |
 
 Host-fitness errors include a 1-minute load average above 1.0, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, and `hyperfine` version, with no hostname or username.
+
+## Regenerate expected digests
+
+`tests/perf/expected.json` pins the deterministic fixture digest and the normalized stdout SHA-256 of every configured benchmark (expected exit codes live solely in `tests/perf/config.json`). Regenerate it whenever a Byte Stack script's stdout or `tests/perf/fixtures.py` changes intentionally:
+
+```sh
+python3 tests/perf/fixtures.py expected plugins/byte-stack
+```
+
+Pass `--out <path>` to write to another file, or `--out -` to print the JSON to stdout. Inspect the `git diff` of `tests/perf/expected.json` before committing so unintended output changes are not masked.
 
 ## Verify the scan
 
