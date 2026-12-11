@@ -899,10 +899,27 @@ class ScanCliSyntheticTests(unittest.TestCase):
         self.assertEqual(rc_fp, 2)
         self.assertEqual(base_mod.file_sha256(self.base_file), bad_hash)
 
+    def test_load_check_waits_for_own_load_to_settle(self) -> None:
+        loads = [(1.36, 1.29, 0.87), (1.05, 1.2, 0.9), (0.95, 1.1, 0.9)]
+        with mock.patch("os.getloadavg", side_effect=loads), mock.patch.object(scan_mod.time, "sleep") as sleep:
+            self.assertEqual(scan_mod._check_load_average(1.0), 0.95)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_load_check_fails_when_host_stays_busy(self) -> None:
+        clock = iter([0.0, 60.0, 120.0, 181.0])
+        with mock.patch("os.getloadavg", return_value=(1.50, 1.4, 1.2)), mock.patch.object(
+            scan_mod.time, "monotonic", side_effect=lambda: next(clock)
+        ), mock.patch.object(scan_mod.time, "sleep"):
+            with self.assertRaises(scan_mod.EnvironmentErrorExit2) as ctx:
+                scan_mod._check_load_average(1.0)
+        self.assertIn("after waiting 180 s", str(ctx.exception))
+
     def test_unfit_host_load_and_canary_drift_exit_2(self) -> None:
         orig_hash = base_mod.file_sha256(self.base_file)
 
-        with mock.patch("os.getloadavg", return_value=(1.50, 1.0, 0.8)), mock.patch("sys.stderr", io.StringIO()):
+        with mock.patch("os.getloadavg", return_value=(1.50, 1.0, 0.8)), mock.patch.object(
+            scan_mod, "LOAD_SETTLE_S", 0.0
+        ), mock.patch("sys.stderr", io.StringIO()):
             rc = scan_mod.main(
                 ["run", "--state-dir", str(self.state), "--ru", str(self.fake_ru), "--hyperfine", str(self.fake_hf), "--only", "INIT"]
             )
