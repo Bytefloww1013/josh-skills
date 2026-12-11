@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: Bytefloww1013/ByteMark@856eada622d75a8dc9ca168912ef4b4cd91b7c66 # v1
+      - uses: Bytefloww1013/ByteMark@1974a3f2832194d2c95a10a84efa281b136c5d63 # v2.0.0
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
