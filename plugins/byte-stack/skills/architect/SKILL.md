@@ -103,7 +103,6 @@ Run this phase only when the invoker asked you to build, or when a calling skill
 
 - Write the caller's usage first, then fill the sketched types and signatures with code. The scaffold can land as its own commit first, per the "scaffold first" mode of the **foundational-thinking** principle skill. Planned, scoped breakage while you fill it in is fine, per the **outcome-oriented-execution** principle skill.
 - Treat a deviation from the plan as a signal to report, not friction to absorb. When a function needs a parameter the plan didn't anticipate, decide whether the plan was wrong, the requirement was missed, or the implementation is overreaching, and say which in the reply.
-- For adversarial pressure before you build, run the **interrogate** skill (`../interrogate/SKILL.md`) on `final-plan.md`.
 
 **Scrap when the architecture is wrong.** When implementation keeps producing friction the plan can't absorb, throw the plan out. Don't bolt fixes onto a wrong design, per the **redesign-from-first-principles** and **fix-root-causes** principle skills.
 

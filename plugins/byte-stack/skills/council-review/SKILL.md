@@ -1,6 +1,7 @@
 ---
 name: council-review
-description: Review code, a plan, an architecture decision or a feature idea with an independent council and reconcile its evidence.
+description: "Review code, a plan, an architecture decision, or a feature idea with an independent council and reconcile its evidence. Use only when the user invokes /council-review."
+disable-model-invocation: true
 ---
 
 # Council review
