@@ -36,6 +36,14 @@ PLUGIN_SKILL_ROOTS = (
 FRONTMATTER_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 USER_ONLY_BODY_RE = re.compile(r"Only the user starts|Never start it yourself", re.IGNORECASE)
 SIBLING_SKILL_LINK_RE = re.compile(r"(?:\.\./)+([A-Za-z0-9_.-]+)/SKILL\.md")
+PRINCIPLE_SLUG_RE = re.compile(r"(?<![\w-])principle-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])")
+ARCH_SKILL_REF_RE = re.compile(r"`arch-skills:([a-z0-9][a-z0-9_-]*)`")
+BYTE_STACK_SKILL_REF_RE = re.compile(r"`byte-stack:([a-z0-9][a-z0-9_-]*)`")
+BACKTICKED_KEBAB_REF_RE = re.compile(r"`/?([a-z0-9]+(?:-[a-z0-9]+)+)`")
+BACKTICKED_ONEWORD_REF_RE = re.compile(
+    r"(?:\b(?:[Uu]se|[Rr]un|[Ii]nvoke|[Ww]ith)\s+`/?|`/)([a-z0-9]+)`"
+)
+BMODE_REF_EXEMPT_KEBAB = frozenset({"arch-skills", "byte-agent"})
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 CONTEXT_GUARD_SIGNALS = re.compile(
     r"\b(context window|keep.*context.*lean|read many files|bulk read)\b",
@@ -566,6 +574,55 @@ def check_bmode_reachability(
     return unexpected_orphans, stale_allowlist
 
 
+def find_unresolved_bmode_skill_refs(
+    byte_stack_dir: Path,
+    arch_skills_dir: Path,
+) -> list[str]:
+    """Find unresolved skill or playbook references in bmode/SKILL.md and bmode/playbooks/*.md."""
+    bmode_dir = byte_stack_dir / "bmode"
+    files: list[Path] = []
+    bmode_skill_md = bmode_dir / "SKILL.md"
+    if bmode_skill_md.is_file():
+        files.append(bmode_skill_md)
+    playbooks_dir = bmode_dir / "playbooks"
+    if playbooks_dir.is_dir():
+        files.extend(sorted(playbooks_dir.glob("*.md")))
+
+    byte_stack_skills = {p.parent.name for p in byte_stack_dir.glob("*/SKILL.md")}
+    arch_skills = {p.parent.name for p in arch_skills_dir.glob("*/SKILL.md")} if arch_skills_dir.is_dir() else set()
+    bmode_playbooks = {p.stem for p in playbooks_dir.glob("*.md")} if playbooks_dir.is_dir() else set()
+    known_bmode_targets = byte_stack_skills | bmode_playbooks
+
+    errors: list[str] = []
+    for md_file in files:
+        rel = md_file.relative_to(bmode_dir)
+        text = md_file.read_text(encoding="utf-8")
+
+        for slug in dict.fromkeys(PRINCIPLE_SLUG_RE.findall(text)):
+            if slug not in byte_stack_skills:
+                errors.append(f"{rel}: unresolved principle skill '{slug}'")
+
+        for name in dict.fromkeys(ARCH_SKILL_REF_RE.findall(text)):
+            if name not in arch_skills:
+                errors.append(f"{rel}: unresolved arch-skills reference 'arch-skills:{name}'")
+
+        for name in dict.fromkeys(BYTE_STACK_SKILL_REF_RE.findall(text)):
+            if name not in byte_stack_skills:
+                errors.append(f"{rel}: unresolved byte-stack reference 'byte-stack:{name}'")
+
+        for name in dict.fromkeys(BACKTICKED_KEBAB_REF_RE.findall(text)):
+            if name in BMODE_REF_EXEMPT_KEBAB or name.startswith("principle-"):
+                continue
+            if name not in known_bmode_targets:
+                errors.append(f"{rel}: unresolved skill or playbook reference '{name}'")
+
+        for name in dict.fromkeys(BACKTICKED_ONEWORD_REF_RE.findall(text)):
+            if name not in known_bmode_targets:
+                errors.append(f"{rel}: unresolved one-word skill or playbook reference '{name}'")
+
+    return errors
+
+
 def stem_token(word: str) -> str:
     """Deterministic stdlib English suffix stemmer for offline TF-IDF routing."""
     if len(word) <= 3:
@@ -776,6 +833,10 @@ class Tier1StructuralTests(unittest.TestCase):
             f"Stale allowlist entries (now referenced in bmode or removed): {stale_allowlist}",
         )
 
+    def test_bmode_skill_references_resolve(self):
+        errors = find_unresolved_bmode_skill_refs(BYTE_STACK_SKILLS, ARCH_SKILLS)
+        self.assertEqual(errors, [], "\n".join(errors))
+
     def test_synthetic_broken_sibling_link_fails_checker(self):
         with tempfile.TemporaryDirectory() as tmp:
             skills_dir = Path(tmp) / "skills"
@@ -960,6 +1021,61 @@ class Tier1StructuralTests(unittest.TestCase):
             )
             self.assertEqual(orphans, ["orphan-skill"])
             self.assertEqual(stale, ["referenced-skill"])
+
+    def test_synthetic_unresolved_skill_ref_fails_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            byte_stack_dir = root / "byte-stack/skills"
+            arch_skills_dir = root / "arch-skills/skills"
+            bmode_dir = byte_stack_dir / "bmode"
+            (bmode_dir / "playbooks").mkdir(parents=True)
+
+            for name in ("bmode", "how", "swarm", "blast-radius", "principle-fix-root-causes"):
+                sdir = byte_stack_dir / name
+                sdir.mkdir(parents=True, exist_ok=True)
+                (sdir / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: Desc for {name}.\n---\nBody.\n",
+                    encoding="utf-8",
+                )
+            arch_sdir = arch_skills_dir / "state-machine-audit"
+            arch_sdir.mkdir(parents=True)
+            (arch_sdir / "SKILL.md").write_text(
+                "---\nname: state-machine-audit\ndescription: Desc.\n---\nBody.\n",
+                encoding="utf-8",
+            )
+
+            (bmode_dir / "SKILL.md").write_text(
+                "---\nname: bmode\ndescription: Router.\ndisable-model-invocation: true\n---\n"
+                "Delegate to `byte-agent`. Optionally use `arch-skills`. "
+                "Apply `byte-stack:principle-fix-root-causes`.\n",
+                encoding="utf-8",
+            )
+            (bmode_dir / "playbooks/good.md").write_text(
+                "# Good\n\nUse when: valid references.\n\n"
+                "Use `how`, run `blast-radius` or `/blast-radius`, apply `principle-fix-root-causes`, "
+                "optionally run `arch-skills:state-machine-audit` if installed, see `good`, or start `/swarm`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_unresolved_bmode_skill_refs(byte_stack_dir, arch_skills_dir), [])
+
+            (bmode_dir / "playbooks/bug-fix.md").write_text(
+                "# Bug fix\n\nUse when: testing typos.\n\n"
+                "Apply `principle-fix-root-cause`, principle-bare-typo, and `byte-stack:missing-helper`. "
+                "Optionally run `arch-skills:state-machines-audit` if installed. "
+                "Run `blast-radious` or `/typo-skill`, use `howw`, or start `/swrm`.\n",
+                encoding="utf-8",
+            )
+            errors = find_unresolved_bmode_skill_refs(byte_stack_dir, arch_skills_dir)
+            joined = "\n".join(errors)
+            self.assertIn("playbooks/bug-fix.md: unresolved principle skill 'principle-fix-root-cause'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved principle skill 'principle-bare-typo'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved byte-stack reference 'byte-stack:missing-helper'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved arch-skills reference 'arch-skills:state-machines-audit'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved skill or playbook reference 'blast-radious'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved skill or playbook reference 'typo-skill'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved one-word skill or playbook reference 'howw'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved one-word skill or playbook reference 'swrm'", joined)
+            self.assertEqual(len(errors), 8, joined)
 
 
 def run_principles_generator(skills_dir: Path, *args: str) -> subprocess.CompletedProcess:
