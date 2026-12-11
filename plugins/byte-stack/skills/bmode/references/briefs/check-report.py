@@ -14,8 +14,11 @@ through check_claims.py (the same validator the claims gate uses): each entry ne
 verdict; a missing or `refuted` verdict fails, since that claim can't be posted. When the template's report has a
 `## Summary` heading, the report needs an exact `## Summary` line outside a code fence, and its
 block (up to the next `## ` heading) 1 to 12 lines from its first non-blank line to its last,
-blank lines between them included. Prints one line per problem, then PASS or FAIL. Exit 0 on
-PASS, 1 on FAIL.
+blank lines between them included. When the template's report has a `Principles` heading (the
+implementor's), each `principle-*` slug cited under it must name a skill installed beside bmode; a
+section with no slug, such as `None.`, passes. A selective install with no `principle-*` skill beside
+bmode has nothing to check against, so it skips this check. Prints one line per problem, then PASS
+or FAIL. Exit 0 on PASS, 1 on FAIL.
 
 --summary prints only the report's `## Summary` block (heading included): what a coordinator reads
 instead of the whole report. Exit 1, with the reason, when the report has no valid block.
@@ -36,6 +39,8 @@ def template_text(name):
 
 
 ROLES = sorted(f.stem for f in HERE.glob("*.md") if f.name != "shared-rules.md")
+SKILLS = HERE.parents[2]  # the skills directory this bmode is installed in, wherever the host keeps it
+SLUG = re.compile(r"(?<![\w-])principle-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])")
 PLACE = re.compile(r"[\w./-]+\.\w+:\d+")
 SUMMARY_MAX = 12  # lines in a ## Summary block, from its first non-blank line to its last
 NO_SUMMARY = "no ## Summary block"
@@ -103,6 +108,17 @@ def verdicts(report):
     return problems
 
 
+def principle_problems(report, title):
+    """Problems with the principle-* slugs cited under the report's `## <title>` section: each must name an installed
+    sibling skill. Only the matched slug is printed, and SLUG allows no character but [a-z0-9-]."""
+    installed = {p.parent.name for p in SKILLS.glob("principle-*/SKILL.md")}
+    if not installed:  # a selective install: nothing to check the slugs against
+        return []
+    section = re.search(rf"^## {re.escape(title)}[^\n]*(.*?)(?=^## |\Z)", report, re.M | re.S)
+    return [f"## {title}: unknown principle {slug}, no such skill is installed beside bmode"
+            for slug in dict.fromkeys(SLUG.findall(section.group(1))) if slug not in installed]
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--summary":
         lines = pathlib.Path(sys.argv[2]).read_text().splitlines()
@@ -124,6 +140,8 @@ def main():
                 problems.append(f"missing heading: ## {h}" if block == NO_SUMMARY else block)
         elif not re.search(rf"^## {re.escape(title)}", report, re.M):
             problems.append(f"missing heading: ## {h}")
+        elif re.fullmatch(r"(\d+\. )?Principles", title):
+            problems += principle_problems(report, title)
 
     found = re.search(rf"^\*\*{label}:\*\*\s*(.+)$", report, re.M)
     value = found.group(1).strip() if found else None
