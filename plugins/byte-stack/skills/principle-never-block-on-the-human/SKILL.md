@@ -1,6 +1,6 @@
 ---
 name: principle-never-block-on-the-human
-description: "Apply when tempted to ask 'should I do X?' on reversible work."
+description: "Apply when tempted to ask 'should I do X?' on reversible work that no approval gate covers."
 ---
 
 # Never Block on the Human

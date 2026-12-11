@@ -22,30 +22,30 @@ Apply the relevant principle skills when their triggers match. Read each availab
 
 | Area | Principle | Skill | Trigger |
 | --- | --- | --- | --- |
-| Core | Laziness Protocol | `byte-stack:principle-laziness-protocol` | Refactoring, sizing a diff, or tempted to add a wrapper, adapter or threaded flag. |
-| Core | Foundational Thinking | `byte-stack:principle-foundational-thinking` | Before writing a module's logic: its tables, shared types, phase order, concurrent saves. |
-| Core | Redesign from First Principles | `byte-stack:principle-redesign-from-first-principles` | A new requirement lands on an existing module, table or lookup. |
-| Core | Attack the Premise | `byte-stack:principle-attack-the-premise` | Two or more fixes sharing one premise failed the same gate. |
-| Core | Subtract Before You Add | `byte-stack:principle-subtract-before-you-add` | Building a feature, refactor or module move on code with dead weight. |
-| Core | Minimize Reader Load | `byte-stack:principle-minimize-reader-load` | Code is hard to trace, or you judge whether a refactor earned its keep. |
-| Core | Outcome-Oriented Execution | `byte-stack:principle-outcome-oriented-execution` | A planned rewrite or migration worked in phases. |
-| Core | Experience First | `byte-stack:principle-experience-first` | Scoping a feature, choosing UI variants, or shaping an API another module calls. |
-| Core | Exhaust the Design Space | `byte-stack:principle-exhaust-the-design-space` | A UI interaction or hard-to-reverse design choice with no precedent. |
-| Core | Build the Lever | `byte-stack:principle-build-the-lever` | Any edit, sweep, analysis or check beyond a couple of obvious edits. |
-| Architecture | Model the Domain | `byte-stack:principle-model-the-domain` | Stateful logic, a new status or kind, or branching on a kind or state across files. |
-| Architecture | Boundary Discipline | `byte-stack:principle-boundary-discipline` | Wiring a route body, webhook, importer, configuration, script args or a public API. |
-| Architecture | Type System Discipline | `byte-stack:principle-type-system-discipline` | Designing a type, signature, shared schema or table entry. |
-| Architecture | Make Operations Idempotent | `byte-stack:principle-make-operations-idempotent` | Writing a job, webhook, migration, or repeatable command. |
-| Architecture | Migrate Callers Then Delete Legacy APIs | `byte-stack:principle-migrate-callers-then-delete-legacy-apis` | A public API, hook, slot, manifest field or kernel helper changes shape while callers use the old one. |
-| Architecture | Separate Before Serializing Shared State | `byte-stack:principle-separate-before-serializing-shared-state` | Two or more subagents, worktrees, claim runs or scratch servers might write the same target. |
-| Verification | Prove It Works | `byte-stack:principle-prove-it-works` | Before calling work done, or relying on a subagent's report or a handoff's claim. |
-| Verification | Fix Root Causes | `byte-stack:principle-fix-root-causes` | Debugging a reported bug, a failing check or a live symptom. |
-| Verification | Sequence Work into Verifiable Units | `byte-stack:principle-sequence-verifiable-units` | A plan's phases and slices, a cross-module sweep, or a run of similar edits. |
-| Verification | Test Behavior, Not Implementation | `byte-stack:principle-test-behavior-not-implementation` | Writing, changing or keeping a test, a regression test or a refactor pin. |
-| Verification | Explain the Number | `byte-stack:principle-explain-the-number` | Before measuring, or trusting a timing or a skill change's effect. |
-| Delegation | Guard the Context Window | `byte-stack:principle-guard-the-context-window` | A bulk read is coming: long log, HAR, trace, transcript, wide diff, fan-out plan. |
-| Delegation | Never Block on the Human | `byte-stack:principle-never-block-on-the-human` | About to ask "should I do X?" about reversible work that no gate covers. |
-| Meta | Encode Lessons in Structure | `byte-stack:principle-encode-lessons-in-structure` | The same correction or instruction comes up a second time. |
+| Core | Laziness Protocol | `byte-stack:principle-laziness-protocol` | Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. |
+| Core | Foundational Thinking | `byte-stack:principle-foundational-thinking` | Apply before writing logic: choosing core types and data structures, sequencing scaffold-vs-feature work, asking what concurrent actors share. |
+| Core | Redesign from First Principles | `byte-stack:principle-redesign-from-first-principles` | Apply when integrating a new requirement into an existing design. |
+| Core | Attack the Premise | `byte-stack:principle-attack-the-premise` | Apply when two or more fixes that share one premise have failed the same gate. |
+| Core | Subtract Before You Add | `byte-stack:principle-subtract-before-you-add` | Apply when sequencing an addition, refactor, or rewrite. |
+| Core | Minimize Reader Load | `byte-stack:principle-minimize-reader-load` | Apply when reviewing or shaping code that's hard to trace. |
+| Core | Outcome-Oriented Execution | `byte-stack:principle-outcome-oriented-execution` | Apply during planned rewrites and migrations with explicit phase boundaries. |
+| Core | Experience First | `byte-stack:principle-experience-first` | Apply when product, UX, or feature-scope tradeoffs come up, including the shape of an API another module calls. |
+| Core | Exhaust the Design Space | `byte-stack:principle-exhaust-the-design-space` | Apply when facing a novel UI interaction or architectural decision with no precedent in the codebase. |
+| Core | Build the Lever | `byte-stack:principle-build-the-lever` | Apply to any non-trivial work, not just bulk work: edits, migrations, analyses, checks. |
+| Architecture | Model the Domain | `byte-stack:principle-model-the-domain` | Apply when writing stateful logic, or when code branches a lot or repeats a shape assumption across files. |
+| Architecture | Boundary Discipline | `byte-stack:principle-boundary-discipline` | Apply when wiring validation, error handling, or framework adapters. |
+| Architecture | Type System Discipline | `byte-stack:principle-type-system-discipline` | Apply when designing types, reviewing a function signature, or writing code in any statically-typed language. |
+| Architecture | Make Operations Idempotent | `byte-stack:principle-make-operations-idempotent` | Apply when designing commands, lifecycle steps, or processing loops that run amid crashes, restarts, and retries. |
+| Architecture | Migrate Callers Then Delete Legacy APIs | `byte-stack:principle-migrate-callers-then-delete-legacy-apis` | Apply when introducing a new internal API while old callers still exist. |
+| Architecture | Separate Before Serializing Shared State | `byte-stack:principle-separate-before-serializing-shared-state` | Apply when concurrent actors might write to the same file, branch, key, or state object. |
+| Verification | Prove It Works | `byte-stack:principle-prove-it-works` | Apply after completing a task, before declaring done, and before relying on a subagent's report or a handoff's claim. |
+| Verification | Fix Root Causes | `byte-stack:principle-fix-root-causes` | Apply when debugging. |
+| Verification | Sequence Work into Verifiable Units | `byte-stack:principle-sequence-verifiable-units` | Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs. |
+| Verification | Test Behavior, Not Implementation | `byte-stack:principle-test-behavior-not-implementation` | Apply when you write, change, or keep a test. |
+| Verification | Explain the Number | `byte-stack:principle-explain-the-number` | Apply before you measure, and before you trust, report, or act on a number you measured: a speedup, a regression, a throughput, a latency, or an eval result. |
+| Delegation | Guard the Context Window | `byte-stack:principle-guard-the-context-window` | Apply before or while context fills: large outputs, long files, repeated reads, multi-file reads, codebase searches, doc lookups, long research, or fan-out planning. |
+| Delegation | Never Block on the Human | `byte-stack:principle-never-block-on-the-human` | Apply when tempted to ask 'should I do X?' on reversible work that no approval gate covers. |
+| Meta | Encode Lessons in Structure | `byte-stack:principle-encode-lessons-in-structure` | Apply when you catch yourself writing the same instruction a second time, or notice a recurring correction. |
 
 ## Helpers
 

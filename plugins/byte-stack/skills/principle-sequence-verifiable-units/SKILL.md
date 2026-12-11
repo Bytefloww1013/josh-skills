@@ -3,7 +3,7 @@ name: principle-sequence-verifiable-units
 description: "Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs. Break work into small units that each end in a verifiable state, check each before the next, and order delivery so the sequence proves itself to a reviewer."
 ---
 
-# Sequence work into verifiable units
+# Sequence Work into Verifiable Units
 
 Order work as a sequence of small units, each ending in a state you can check, and don't advance until the current one is green.
 

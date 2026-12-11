@@ -13,6 +13,9 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
@@ -24,6 +27,7 @@ ARCH_SKILLS = ROOT / "plugins/arch-skills/skills"
 BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
 CONTEXT_GUARD_SKILL = BYTE_STACK_SKILLS / "principle-guard-the-context-window/SKILL.md"
 ASSETS_SCRIPT = BYTE_STACK_SKILLS / "bmode/scripts/assets.py"
+PRINCIPLES_GENERATOR = ROOT / "tests/gen_bmode_principles.py"
 PLUGIN_SKILL_ROOTS = (
     ("byte-stack", BYTE_STACK_SKILLS),
     ("arch-skills", ARCH_SKILLS),
@@ -957,6 +961,59 @@ class Tier1StructuralTests(unittest.TestCase):
             )
             self.assertEqual(orphans, ["orphan-skill"])
             self.assertEqual(stale, ["referenced-skill"])
+
+
+def run_principles_generator(skills_dir: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(PRINCIPLES_GENERATOR), "--skills-dir", str(skills_dir), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class BmodePrinciplesTableTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.skills = Path(tmp.name) / "skills"
+        for leaf in sorted(BYTE_STACK_SKILLS.glob("principle-*")):
+            shutil.copytree(leaf, self.skills / leaf.name)
+        (self.skills / "bmode").mkdir(parents=True)
+        shutil.copy2(BMODE_SKILL, self.skills / "bmode/SKILL.md")
+
+    def test_bmode_table_matches_leaf_descriptions_within_line_cap(self):
+        result = run_principles_generator(BYTE_STACK_SKILLS, "--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(len(BMODE_SKILL.read_text(encoding="utf-8").splitlines()), 70)
+
+    def test_edited_leaf_trigger_fails_check_until_regenerated(self):
+        leaf = self.skills / "principle-migrate-callers-then-delete-legacy-apis/SKILL.md"
+        old = "Apply when introducing a new internal API while old callers still exist."
+        new = "Apply when replacing an internal API that old callers still use."
+        leaf.write_text(leaf.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+        stale = run_principles_generator(self.skills, "--check")
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("python3 tests/gen_bmode_principles.py", stale.stderr)
+
+        self.assertEqual(run_principles_generator(self.skills).returncode, 0)
+        bmode_text = (self.skills / "bmode/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(f"`byte-stack:principle-migrate-callers-then-delete-legacy-apis` | {new} |", bmode_text)
+        self.assertNotIn(old, bmode_text)
+        self.assertEqual(len(bmode_text.splitlines()), len(BMODE_SKILL.read_text(encoding="utf-8").splitlines()))
+        self.assertEqual(run_principles_generator(self.skills, "--check").returncode, 0)
+
+    def test_unlisted_principle_skill_fails_check(self):
+        extra = self.skills / "principle-new-idea/SKILL.md"
+        extra.parent.mkdir()
+        extra.write_text(
+            '---\nname: principle-new-idea\ndescription: "Apply when testing."\n---\n\n# New Idea\n',
+            encoding="utf-8",
+        )
+        result = run_principles_generator(self.skills, "--check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("principle-new-idea", result.stderr)
 
 
 class CustomDuplicateTests(unittest.TestCase):
