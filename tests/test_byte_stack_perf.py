@@ -899,20 +899,124 @@ class ScanCliSyntheticTests(unittest.TestCase):
         self.assertEqual(rc_fp, 2)
         self.assertEqual(base_mod.file_sha256(self.base_file), bad_hash)
 
+    def _fake_clock(self):
+        now = [0.0]
+        slept: list[float] = []
+        last_t = [0.0]
+        stalled = [0]
+
+        def fake_monotonic() -> float:
+            if now[0] == last_t[0]:
+                stalled[0] += 1
+                if stalled[0] > 100:
+                    raise AssertionError("load check looped without advancing the clock")
+            else:
+                last_t[0] = now[0]
+                stalled[0] = 1
+            return now[0]
+
+        def fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+            now[0] += seconds
+
+        return slept, fake_monotonic, fake_sleep
+
     def test_load_check_waits_for_own_load_to_settle(self) -> None:
         loads = [(1.36, 1.29, 0.87), (1.05, 1.2, 0.9), (0.95, 1.1, 0.9)]
-        with mock.patch("os.getloadavg", side_effect=loads), mock.patch.object(scan_mod.time, "sleep") as sleep:
+        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with mock.patch("os.getloadavg", side_effect=loads), mock.patch.object(
+            scan_mod.time, "monotonic", side_effect=fake_monotonic
+        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+            "sys.stdout", out_buf
+        ), mock.patch("sys.stderr", err_buf):
             self.assertEqual(scan_mod._check_load_average(1.0), 0.95)
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(len(slept), 2)
+        self.assertTrue(all(0.0 < s <= scan_mod.LOAD_POLL_S for s in slept))
+        self.assertEqual(out_buf.getvalue(), "")
+        self.assertEqual(
+            err_buf.getvalue().splitlines(),
+            ["perf scan: waiting up to 180 s for the 1-minute load average to drop to the limit"],
+        )
+
+    def test_load_check_returns_at_limit_without_sleeping(self) -> None:
+        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with mock.patch("os.getloadavg", return_value=(1.0, 1.0, 1.0)), mock.patch.object(
+            scan_mod.time, "monotonic", side_effect=fake_monotonic
+        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+            "sys.stdout", out_buf
+        ), mock.patch("sys.stderr", err_buf):
+            self.assertEqual(scan_mod._check_load_average(1.0), 1.0)
+        self.assertEqual(slept, [])
+        self.assertEqual(out_buf.getvalue(), "")
+        self.assertEqual(err_buf.getvalue(), "")
 
     def test_load_check_fails_when_host_stays_busy(self) -> None:
-        clock = iter([0.0, 60.0, 120.0, 181.0])
+        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
         with mock.patch("os.getloadavg", return_value=(1.50, 1.4, 1.2)), mock.patch.object(
-            scan_mod.time, "monotonic", side_effect=lambda: next(clock)
-        ), mock.patch.object(scan_mod.time, "sleep"):
+            scan_mod.time, "monotonic", side_effect=fake_monotonic
+        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+            "sys.stdout", out_buf
+        ), mock.patch("sys.stderr", err_buf):
             with self.assertRaises(scan_mod.EnvironmentErrorExit2) as ctx:
                 scan_mod._check_load_average(1.0)
+        self.assertEqual(sum(slept), scan_mod.LOAD_SETTLE_S)
+        self.assertTrue(slept)
+        self.assertLessEqual(max(slept), scan_mod.LOAD_POLL_S)
         self.assertIn("after waiting 180 s", str(ctx.exception))
+        self.assertEqual(out_buf.getvalue(), "")
+        self.assertEqual(
+            err_buf.getvalue().splitlines(),
+            ["perf scan: waiting up to 180 s for the 1-minute load average to drop to the limit"],
+        )
+
+    def test_load_check_fails_when_getloadavg_errors_mid_wait(self) -> None:
+        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        err_buf = io.StringIO()
+        with mock.patch(
+            "os.getloadavg", side_effect=[(1.50, 1.4, 1.2), OSError("loadavg unavailable")]
+        ), mock.patch.object(
+            scan_mod.time, "monotonic", side_effect=fake_monotonic
+        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch("sys.stderr", err_buf):
+            with self.assertRaises(scan_mod.EnvironmentErrorExit2) as ctx:
+                scan_mod._check_load_average(1.0)
+        self.assertEqual(len(slept), 1)
+        self.assertIn("cannot read host load average", str(ctx.exception))
+
+    def test_invalid_commit_fails_before_load_check_in_init_and_run(self) -> None:
+        orig_hash = base_mod.file_sha256(self.base_file)
+        runs_dir = self.state / "runs"
+        cases = [
+            ["init", "--force", "--commit", "not-a-sha"],
+            ["run", "--commit", "not-a-sha"],
+        ]
+        for prefix in cases:
+            err_buf = io.StringIO()
+            with mock.patch("os.getloadavg", return_value=(9.0, 9.0, 9.0)) as getloadavg, mock.patch.object(
+                scan_mod.time, "sleep", side_effect=AssertionError("unexpected sleep before --commit check")
+            ) as sleep, mock.patch("sys.stderr", err_buf):
+                rc = scan_mod.main(
+                    prefix
+                    + [
+                        "--state-dir",
+                        str(self.state),
+                        "--ru",
+                        str(self.fake_ru),
+                        "--hyperfine",
+                        str(self.fake_hf),
+                    ]
+                )
+            self.assertEqual(rc, 2)
+            self.assertIn("invalid --commit SHA", err_buf.getvalue())
+            getloadavg.assert_not_called()
+            sleep.assert_not_called()
+            self.assertEqual(base_mod.file_sha256(self.base_file), orig_hash)
+            self.assertFalse(runs_dir.exists())
 
     def test_unfit_host_load_and_canary_drift_exit_2(self) -> None:
         orig_hash = base_mod.file_sha256(self.base_file)
