@@ -49,7 +49,7 @@ State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or se
 (budget, wrap-up, output caps and report gate included).
 The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py, registered in its hooks/hooks.json,
 so every project that enables the plugin has the guard. A project may also commit a byte-identical copy at
-.claude/hooks/handoff-guard.py, registered in its .claude/settings.json (bphs-connect does: cloud sessions don't install
+.claude/hooks/handoff-guard.py, registered in its .claude/settings.json (for example, where cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
 """
 import contextlib, json, math, os, re, shlex, subprocess, sys, time
@@ -136,10 +136,11 @@ def env_int(name, default=None):
 
 
 def model_window(model):
-    """The context window the model runs with. Docs (code.claude.com/docs/en/model-config.md, Nov 14 2026): "Fable models,
-    Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later run with the 1M window by default"; Opus 4.6 and Sonnet 4.6 get 1M only
-    with [1m]; CLAUDE_CODE_DISABLE_1M_CONTEXT caps them at 200k. A future model family needs a line in the regex; until then it
-    gets the early 200k. (Claude Code assumes 1M for an unknown id since 2.1.323, so for such a model this is early: safe.)"""
+    """The context window the model runs with. Per code.claude.com/docs/en/model-config.md (Nov 14 2026), newer Claude
+    model families and versions matched by the 1M-default regex below run with the 1M window by default; earlier 4.6
+    releases get 1M only with [1m], and CLAUDE_CODE_DISABLE_1M_CONTEXT caps them at 200k. A future model family needs an
+    entry in the regex; until then it gets the early 200k. (Claude Code assumes 1M for an unknown id since 2.1.323, so
+    for such a model this is early: safe.)"""
     if os.environ.get("CLAUDE_CODE_DISABLE_1M_CONTEXT", "").strip().lower() in ("1", "true", "yes"):
         return 200_000
     if "[1m]" in (model or "").lower():
