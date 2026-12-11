@@ -1,4 +1,5 @@
 """Distribution checks. Host installation tests run when the corresponding CLI is on PATH."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,63 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 BASE = "6bbe7bd206116eb1dc8a116be085ca99169fe0a8"
 ARCHIVE = ROOT / "archive/bphs-connect/byte-stack" / BASE[:7] / "source.tar"
+
+FORBIDDEN_TERMS = (r"bphs-connect|\b(sol|sonnet|opus|haiku|fable|neon|hydrogen|deepseek|hy4)\b"
+                   r"|\bgpt[- ](sol|[0-9*])|\b(claude-test|gemini)-[0-9]")
+# Narrowly scoped exceptions keyed by package-relative file path, line guard, and exact allowed literals.
+# Each line guard may match at most one line, and each allowed literal is scrubbed once with a space so
+# any other forbidden term on an exempted line still fails the scan.
+# - hooks/handoff-guard.py: model_window() matches Claude Code's 1M-default model families so
+#   autoCompactWindow settings above 200k are not capped down to 200k.
+# - hooks/check-handoff-guard.py: WINDOWS and DEFAULTS hold one model ID per model_window()
+#   branch so the shipped self-check exercises that regex directly.
+ALLOWED_TERM_HITS = {
+    "hooks/handoff-guard.py": (
+        (
+            re.compile(r'^\s*if re\.search\(r"claude-\([^"]+\)", canonical\(model\)\):'),
+            (r'r"claude-(fable-|sonnet-([5-9]|\d\d)|haiku-(5-[5-9]|[6-9]|\d\d)|opus-(4-[7-9]|[5-9]|\d\d))"',),
+        ),
+    ),
+    "hooks/check-handoff-guard.py": (
+        (
+            re.compile(r"^WINDOWS = \{"),
+            ('"claude-opus-5-5"', '"claude-fable-5-2"', '"claude-sonnet-5-5"'),
+        ),
+        (
+            re.compile(r"^DEFAULTS = \{"),
+            ('"claude-haiku-5-5"', '"claude-haiku-4-5-20251001"'),
+        ),
+    ),
+}
+
+
+def unexpected_term_hits(plugin):
+    """Forbidden-term hits under plugin left after the exempt literals are scrubbed."""
+    plugin_root = Path(plugin).resolve()
+    result = subprocess.run(["rg", "--hidden", "-in", FORBIDDEN_TERMS, str(plugin_root)], capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr or result.stdout)
+    unexpected = []
+    guard_hits = Counter()
+    if result.returncode == 0:
+        for hit in result.stdout.splitlines():
+            path_str, _, rest = hit.partition(":")
+            _, _, line_text = rest.partition(":")
+            rel = Path(path_str).resolve().relative_to(plugin_root).as_posix()
+            scrubbed = line_text
+            duplicate_guard = False
+            for line_guard, literals in ALLOWED_TERM_HITS.get(rel, ()):
+                if line_guard.search(line_text):
+                    key = (rel, line_guard.pattern)
+                    guard_hits[key] += 1
+                    if guard_hits[key] == 1:
+                        for literal in literals:
+                            scrubbed = scrubbed.replace(literal, " ", 1)
+                    else:
+                        duplicate_guard = True
+            if duplicate_guard or re.search(FORBIDDEN_TERMS, scrubbed, re.IGNORECASE):
+                unexpected.append(hit)
+    return unexpected
 
 
 class DistributionTests(unittest.TestCase):
@@ -49,50 +107,60 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(actual, expected, path)
 
     def test_active_package_terms_and_paths(self):
-        pattern = (r"bphs-connect|\b(sol|sonnet|opus|haiku|fable|neon|hydrogen|deepseek|hy4)\b"
-                   r"|\bgpt[- ](sol|[0-9*])|\b(claude-test|gemini)-[0-9]")
-        # Narrowly scoped exceptions keyed by package-relative file path, line guard, and exact allowed literals.
-        # Any other forbidden term on an exempted line still fails after the allowed literals are removed.
-        # - hooks/handoff-guard.py: model_window() matches Claude Code's 1M-default model families so
-        #   autoCompactWindow settings above 200k are not capped down to 200k.
-        # - hooks/check-handoff-guard.py: WINDOWS and DEFAULTS hold one model ID per model_window()
-        #   branch so the shipped self-check exercises that regex directly.
-        allowed = {
-            "hooks/handoff-guard.py": (
-                (
-                    re.compile(r'^\s*if re\.search\(r"claude-\([^"]+\)", canonical\(model\)\):'),
-                    (r'r"claude-(fable-|sonnet-([5-9]|\d\d)|haiku-(5-[5-9]|[6-9]|\d\d)|opus-(4-[7-9]|[5-9]|\d\d))"',),
-                ),
-            ),
-            "hooks/check-handoff-guard.py": (
-                (
-                    re.compile(r"^WINDOWS = \{"),
-                    ('"claude-opus-5-5"', '"claude-fable-5-2"', '"claude-sonnet-5-5"'),
-                ),
-                (
-                    re.compile(r"^DEFAULTS = \{"),
-                    ('"claude-haiku-5-5"', '"claude-haiku-4-5-20251001"'),
-                ),
-            ),
-        }
-        result = subprocess.run(["rg", "--hidden", "-in", pattern, PLUGIN], capture_output=True, text=True)
-        self.assertIn(result.returncode, (0, 1), result.stderr or result.stdout)
-        unexpected = []
-        if result.returncode == 0:
-            for hit in result.stdout.splitlines():
-                path_str, _, rest = hit.partition(":")
-                _, _, line_text = rest.partition(":")
-                rel = Path(path_str).resolve().relative_to(PLUGIN.resolve()).as_posix()
-                scrubbed = line_text
-                for line_guard, literals in allowed.get(rel, ()):
-                    if line_guard.search(line_text):
-                        for literal in literals:
-                            scrubbed = scrubbed.replace(literal, "")
-                if re.search(pattern, scrubbed, re.IGNORECASE):
-                    unexpected.append(hit)
+        unexpected = unexpected_term_hits(PLUGIN)
         self.assertEqual(unexpected, [], "\n".join(unexpected))
         names = self.command("rg", "--files", "--hidden", str(PLUGIN))
-        self.assertNotRegex(names.lower(), pattern)
+        self.assertNotRegex(names.lower(), FORBIDDEN_TERMS)
+
+    def test_term_scan_exemption_rejects_hostile_neighbours(self):
+        guard_rel = "hooks/handoff-guard.py"
+        check_rel = "hooks/check-handoff-guard.py"
+        regex_prefix = 'if re.search(r"claude-(fable-'
+
+        def edit_line(rel, starts, transform):
+            def apply(root):
+                path = root / rel
+                lines = path.read_text(encoding="utf-8").splitlines()
+                matches = [idx for idx, line in enumerate(lines) if line.lstrip().startswith(starts)]
+                self.assertEqual(len(matches), 1, (rel, starts, matches))
+                lines[matches[0]] = transform(lines[matches[0]])
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return apply
+
+        def append_line(rel, line):
+            def apply(root):
+                path = root / rel
+                path.write_text(path.read_text(encoding="utf-8") + line + "\n", encoding="utf-8")
+            return apply
+
+        def write_file(rel, line):
+            def apply(root):
+                (root / rel).write_text(line + "\n", encoding="utf-8")
+            return apply
+
+        cases = (
+            ("guard regex line with trailing model comment",
+             edit_line(guard_rel, regex_prefix, lambda line: line + "  # opus")),
+            ("WINDOWS line with DEFAULTS-only literal",
+             edit_line(check_rel, "WINDOWS = {", lambda line: line.replace("{", '{"claude-haiku-5-5": 1, ', 1))),
+            ("check script with allowed literal on unguarded line",
+             append_line(check_rel, 'X = "claude-opus-5-5"')),
+            ("other file with copy of WINDOWS line",
+             write_file("hooks/other.py", 'WINDOWS = {"claude-opus-5-5": 335_000}')),
+            ("WINDOWS line with forbidden word fused to allowed literal",
+             edit_line(check_rel, "WINDOWS = {", lambda line: line.replace('{"claude-opus-5-5"', '{haiku"claude-opus-5-5"_x', 1))),
+            ("check script with second WINDOWS line",
+             append_line(check_rel, 'WINDOWS = {"claude-opus-5-5": 1}')),
+            ("WINDOWS line reusing an allowed literal twice",
+             edit_line(check_rel, "WINDOWS = {", lambda line: line.split("  #")[0] + '; print("claude-opus-5-5")')),
+        )
+
+        for idx, (name, mutate) in enumerate(cases):
+            with self.subTest(case=name):
+                copy_root = self.temp / f"plugin-{idx}"
+                shutil.copytree(PLUGIN, copy_root, symlinks=True)
+                mutate(copy_root)
+                self.assertTrue(unexpected_term_hits(copy_root), name)
 
     def test_bundled_tree_has_no_pinned_cache_paths_and_registers_drift_guard(self):
         assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
