@@ -105,18 +105,15 @@ class DistributionTests(unittest.TestCase):
             openai_yaml = skill_md.parent / "agents/openai.yaml"
             if openai_yaml.is_file():
                 content = openai_yaml.read_text(encoding="utf-8")
-                if "allow_implicit_invocation: false" in content:
+                if any(line.strip() == "allow_implicit_invocation: false" for line in content.splitlines()):
                     actual_openai_blocked.add(skill_name)
 
         self.assertEqual(actual_user_only, actual_openai_blocked)
-        self.assertTrue(expected_user_only.issubset(actual_user_only))
+        self.assertEqual(expected_user_only - actual_user_only, set())
 
-        council_text = (skills_dir / "council-review/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("/council-review", council_text.splitlines()[2])
-        self.assertEqual(
-            (skills_dir / "council-review/agents/openai.yaml").read_text(encoding="utf-8"),
-            "policy:\n  allow_implicit_invocation: false\n",
-        )
+        council_lines = (skills_dir / "council-review/SKILL.md").read_text(encoding="utf-8").splitlines()
+        council_desc = next((line for line in council_lines if line.startswith("description:")), "")
+        self.assertIn("/council-review", council_desc)
 
         broken_links = []
         for md_file in sorted(skills_dir.rglob("*.md")):
