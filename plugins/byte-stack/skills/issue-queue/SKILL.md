@@ -13,6 +13,7 @@ Run a queue of issues in one repo. Each issue runs in its own fresh child, one a
 
 - The target repo as `owner/name`, and the path of its local clone.
 - Either a number `N` of issues to pick, or an explicit list of issue numbers.
+- The local path of the home repo (`Bytefloww1013/home-repo`), when present, for shared standards (`docs/standards.md`), model selection (`docs/agents/sub-agent-choice.md`), and optional helper scripts (`scripts/next_issues.py`, `scripts/names-check.ts`, `scripts/public_scan.py`). When no home repo is present, use the target repo's own rules and the host's default models.
 
 Ask once for a missing input. Before reading or touching the target clone, check the session's `AGENTS.md` (and the home repo's `AGENTS.md`) for off-limits repo rules. If a rule puts the target repo off limits without the user's consent, stop and ask. Then read the target repo's `AGENTS.md` or `CLAUDE.md`, and follow its rules over the defaults here.
 
@@ -96,6 +97,8 @@ Stop the queue, keep the ledger, and report to the user in each of these cases:
 A stopped queue starts no further child. Report the ledger, the stop reason, and each open PR.
 
 ## Under T3
+
+You are running under T3 (T3 Code) when `orchestrator_capabilities` and `delegate_task` are available in your tool list. Otherwise, use the non-T3 path below.
 
 - Call `orchestrator_capabilities` once before the first child.
 - Check `t3_project_list` for the target clone. If it is missing and `t3_project_create` is available, register the target clone first. Then start each child with `delegate_task`, `target.projectId` set to that project, and `isolation: "worktree"`. In the brief, tell the child to switch to the issue branch from `<base SHA>`, and on a fix attempt to check out the PR detached (`gh pr checkout <URL> --detach`) and push with `git push origin HEAD:<head branch>`.

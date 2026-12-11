@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +72,33 @@ class IssueQueueSkillTests(unittest.TestCase):
     def test_readmes_list_the_skill(self):
         for readme in (ROOT / "README.md", PLUGIN / "README.md"):
             self.assertIn("issue-queue", readme.read_text(encoding="utf-8"), readme)
+
+    def test_assets_cli_accepts_subcommands_and_flags_used_by_skill(self):
+        assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
+        pr_status_py = PLUGIN / "skills/bmode/scripts/pr_review_status.py"
+        self.assertTrue(assets_py.is_file())
+        self.assertTrue(pr_status_py.is_file())
+
+        def help_out(*args):
+            proc = subprocess.run(
+                [sys.executable, str(assets_py), *args, "--help"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout
+
+        top_help = help_out()
+        self.assertIn("--cwd", top_help)
+        for subcmd, flags in (
+            ("resolve", ()),
+            ("record", ("--out", "--project", "--watch")),
+            ("check", ("--manifest", "--project")),
+        ):
+            sub_help = help_out(subcmd)
+            for flag in flags:
+                self.assertIn(flag, sub_help, f"{subcmd} missing {flag}")
 
 
 if __name__ == "__main__":
