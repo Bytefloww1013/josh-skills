@@ -127,6 +127,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             (7, "docs(byte-stack): document changelog format.", "Document changelog format."),
             (8, "feat(byte-stack): PR-create hook support", "PR-create hook support."),
             (9, "add support for plain titles", "Add support for plain titles."),
+            (10, "docs(byte-stack): add Di\u00e1taxis guide", "Add Di\u00e1taxis guide."),
         )
         for pr_num, title, expected in cases:
             with self.subTest(title=title):
@@ -212,6 +213,33 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             updater.parse_changelog(self.changelog.read_text(encoding="utf-8"))
 
+    def test_combined_pr_comment_matches_whole_numbers_only(self):
+        self.changelog.write_text(
+            "# Changelog\n\nIntro.\n\n## 1.0.0\n\n- Add items 10 and 11. <!-- #10 #11 -->\n",
+            encoding="utf-8",
+        )
+        res = self.run_offline(1, "1.0.0", "feat(byte-stack): add item 1")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Added", res.stdout)
+        _, sections = updater.parse_changelog(self.changelog.read_text(encoding="utf-8"))
+        self.assertEqual(
+            sections[0][1],
+            [
+                "- Add item 1. <!-- #1 -->",
+                "- Add items 10 and 11. <!-- #10 #11 -->",
+            ],
+        )
+
+    def test_non_utf8_title_leaves_existing_changelog_unchanged(self):
+        seed = self.run_offline(1, "1.0.0", "feat(byte-stack): add initial entry")
+        self.assertEqual(seed.returncode, 0, seed.stdout + seed.stderr)
+        before = self.changelog.read_bytes()
+
+        res = self.run_offline(2, "1.0.0", "feat: add \udcff")
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("PR title must be a single line of plain text", res.stderr)
+        self.assertEqual(self.changelog.read_bytes(), before)
+
     def test_online_mode_uses_gh_pr_view_and_handles_skip_and_errors(self):
         self.write_fake_pr(
             "feat(byte-stack): add changelog automation",
@@ -245,6 +273,26 @@ class UpdateChangelogScriptTests(unittest.TestCase):
         self.assertEqual(bad_json.returncode, 2)
         self.assertNotIn("SECRET_LEAK_TOKEN", bad_json.stdout + bad_json.stderr)
 
+        self.pr_json.write_bytes(b"\xff\xfe")
+        bad_bytes = self.run_script("111", "1.1.0")
+        self.assertEqual(bad_bytes.returncode, 2, bad_bytes.stdout + bad_bytes.stderr)
+        self.assertIn("gh pr view failed", bad_bytes.stderr)
+
+        bad_bin = self.tmp / "bad_bin"
+        bad_bin.mkdir()
+        bad_gh = bad_bin / "gh"
+        bad_gh.write_text("not a program\n", encoding="utf-8")
+        bad_gh.chmod(0o755)
+        unexec = self.run_script("112", "1.1.0", env={**self.env, "PATH": str(bad_bin)})
+        self.assertEqual(unexec.returncode, 2, unexec.stdout + unexec.stderr)
+        self.assertIn("gh pr view failed", unexec.stderr)
+
+        empty_bin = self.tmp / "empty_bin"
+        empty_bin.mkdir()
+        missing = self.run_script("113", "1.1.0", env={**self.env, "PATH": str(empty_bin)})
+        self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+        self.assertIn("gh CLI is not installed or not on PATH", missing.stderr)
+
     def test_bad_arguments_and_hostile_inputs_exit_nonzero_with_fixed_text(self):
         sentinel = "SECRET_LEAK_TOKEN"
         ok_files = ("--files", BS_FILE)
@@ -254,9 +302,11 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             ("leading zero pr", ("01", "1.0.0", "--title", "feat: add x", *ok_files)),
             ("pr with newline and sentinel", (f"1\n{sentinel}", "1.0.0", "--title", "feat: add x", *ok_files)),
             ("unicode digit pr", ("1\u0662", "1.0.0", "--title", "feat: add x", *ok_files)),
+            ("overlong pr", ("1" * 11, "1.0.0", "--title", "feat: add x", *ok_files)),
             ("version with v prefix", ("1", "v1.0.0", "--title", "feat: add x", *ok_files)),
             ("two-part version", ("1", "1.0", "--title", "feat: add x", *ok_files)),
             ("leading zero version", ("1", "01.0.0", "--title", "feat: add x", *ok_files)),
+            ("overlong version part", ("1", f"1.0.{'1' * 10}", "--title", "feat: add x", *ok_files)),
             ("version with shell separator", ("1", f"1.0.0;{sentinel}", "--title", "feat: add x", *ok_files)),
             ("version with newline", ("1", f"1.0.0\n{sentinel}", "--title", "feat: add x", *ok_files)),
             ("files without title", ("1", "1.0.0", "--files", f"plugins/byte-stack/{sentinel}")),
@@ -267,6 +317,11 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             ("empty conventional subject", ("1", "1.0.0", "--title", "feat(byte-stack): ", *ok_files)),
             ("trailing exclamation in title", ("1", "1.0.0", "--title", f"feat: add {sentinel}!", *ok_files)),
             ("multiline title", ("1", "1.0.0", "--title", f"feat: add x\n{sentinel}", *ok_files)),
+            ("tab in title", ("1", "1.0.0", "--title", f"feat: add a\t{sentinel}", *ok_files)),
+            ("line separator u2028 in title", ("1", "1.0.0", "--title", f"feat: add a\u2028{sentinel}", *ok_files)),
+            ("paragraph separator u2029 in title", ("1", "1.0.0", "--title", f"feat: add a\u2029{sentinel}", *ok_files)),
+            ("next line u0085 in title", ("1", "1.0.0", "--title", f"feat: add a\u0085{sentinel}", *ok_files)),
+            ("non-utf8 surrogate in title", ("1", "1.0.0", "--title", "feat: add \udcff", *ok_files)),
             ("html comment in title", ("1", "1.0.0", "--title", f"feat: add x <!-- {sentinel} -->", *ok_files)),
             ("bare url in title", ("1", "1.0.0", "--title", f"feat: see https://example.com/{sentinel}", *ok_files)),
             ("markdown link in title", ("1", "1.0.0", "--title", f"feat: add [x](https://example.com/{sentinel})", *ok_files)),
@@ -307,6 +362,9 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             "reference link": f"{sec}- Add [X][1]. <!-- #1 -->\n",
             "bare url": f"{sec}- Add https://example.com. <!-- #1 -->\n",
             "autolink": f"{sec}- Add <https://example.com>. <!-- #1 -->\n",
+            "missing pr comment": f"{sec}- Add X.\n",
+            "padded bullet": f"{sec}-  Add X. <!-- #1 -->\n",
+            "inline html comment before period": f"{sec}- Add X <!-- note -->. <!-- #1 -->\n",
             "non-pr html comment": f"{sec}- Add X. <!-- note -->\n",
             "hidden url in comment": f"{sec}- Add X. <!-- https://example.com -->\n",
             "two separate pr comments": f"{sec}- Add X. <!-- #1 --> <!-- #2 -->\n",
@@ -326,13 +384,10 @@ class UpdateChangelogScriptTests(unittest.TestCase):
     def test_unreadable_undecodable_and_unwritable_changelog_print_fixed_text(self):
         sentinel = "SECRET_LEAK_TOKEN"
 
-        # Forced read PermissionError fails without the fix on any Python version.
         fake_path = self.tmp / f"patched-{sentinel}" / "CHANGELOG.md"
         perm_err = PermissionError(13, "Permission denied", str(fake_path))
         stderr_buf = io.StringIO()
-        with mock.patch.object(Path, "is_symlink", side_effect=perm_err), \
-             mock.patch.object(Path, "exists", side_effect=perm_err), \
-             mock.patch.object(Path, "read_text", side_effect=perm_err), \
+        with mock.patch.object(Path, "read_text", side_effect=perm_err), \
              mock.patch.object(sys, "stderr", stderr_buf):
             with self.assertRaises(SystemExit) as ctx:
                 updater.main([

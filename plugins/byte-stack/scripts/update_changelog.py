@@ -24,8 +24,8 @@ DEFAULT_HEADER = "# Changelog\n\nEach version lists user-visible changes to Byte
 TARGET_PREFIX = "plugins/byte-stack/"
 MAX_BULLETS = 10
 
-PR_NUMBER_RE = re.compile(r"^[1-9][0-9]*\Z")
-SEMVER_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
+PR_NUMBER_RE = re.compile(r"^[1-9][0-9]{0,9}\Z")
+SEMVER_RE = re.compile(r"^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\Z")
 PR_MARKER_RE = re.compile(r"\s+<!--\s*(#[1-9][0-9]*(?:\s+#[1-9][0-9]*)*)\s*-->\Z")
 TRAILING_PR_SUFFIX_RE = re.compile(r"\s*\(#[0-9]+\)\Z")
 CONVENTIONAL_RE = re.compile(r"^[A-Za-z]+(?:\([^)]+\))?!?:\s*(?P<subject>.*)\Z")
@@ -70,6 +70,12 @@ def title_to_sentence(title):
         raise InputError("PR title must produce one plain sentence with no links")
 
     sentence = subject[0].upper() + subject[1:] + "."
+    try:
+        sentence.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InputError("PR title must be a single line of plain text") from None
+    if sentence.splitlines() != [sentence]:
+        raise InputError("PR title must be a single line of plain text")
     if LINK_RE.search(sentence) or MULTI_SENTENCE_RE.search(sentence) or not any(ch.isalnum() for ch in sentence):
         raise InputError("PR title must produce one plain sentence with no links")
     return sentence
@@ -111,6 +117,8 @@ def parse_changelog(text):
         if not line.strip():
             continue
         if line.startswith("- "):
+            if not PR_MARKER_RE.search(line):
+                raise InputError("existing changelog bullet must end with a PR comment")
             visible = PR_MARKER_RE.sub("", line)
             body = visible[2:]
             if not body or body != body.strip():
@@ -200,6 +208,8 @@ def fetch_pr_metadata(pr_number, repo=None):
         raise InputError("gh CLI is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
         raise InputError("gh pr view timed out") from None
+    except (OSError, ValueError):
+        raise InputError("gh pr view failed. Check the PR number, repository, and authentication.") from None
 
     if result.returncode != 0:
         raise InputError("gh pr view failed. Check the PR number, repository, and authentication.")
