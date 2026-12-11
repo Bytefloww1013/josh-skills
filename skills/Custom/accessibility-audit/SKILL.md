@@ -11,7 +11,7 @@ Audit a running web page against WCAG 2.2 AA with automated browser scans and ex
 
 Install these binaries on `PATH` before you start:
 
-- `node`, version 18 or newer
+- `node`, version 18 or newer (`pa11y` 10 needs 22.13 or newer)
 - `axe`, from `@axe-core/cli`
 - `pa11y`
 
@@ -38,8 +38,9 @@ The script runs both engines:
 
 The script exits non-zero if `node`, `axe`, or `pa11y` is missing, or if either engine fails. It also exits non-zero if either report is missing, empty, or invalid JSON. Never ignore a non-zero exit code or report a partial scan as passing.
 
-Exit code `0` means both engines ran and wrote valid JSON, not that the page passed. Read `summary.totalFindings` and `engines.axe.incompleteRules` to see what failed or needs manual review. On exit `0`, the script prints a JSON summary to stdout with these top-level fields:
+Exit code `0` means both engines ran and wrote valid JSON, not that the page passed. Read `summary.totalFindings` and `engines.axe.incompleteRules` to see what failed or needs manual review. On exit `0`, the script prints a JSON summary to stdout with these fields:
 
+- `url` and `status`
 - `engines.axe` tags, tested URLs, counts, and `incompleteRules`
 - `engines.pa11y` standard and counts
 - `findings.axe` and `findings.pa11y` issue lists

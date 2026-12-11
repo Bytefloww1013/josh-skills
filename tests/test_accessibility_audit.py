@@ -286,7 +286,8 @@ class AuditA11yScriptTests(unittest.TestCase):
             self.assertEqual(report["findings"]["pa11y"][0]["selector"], "button.muted")
 
             self.assertTrue((out_dir / "axe.json").is_file())
-            self.assertTrue((out_dir / "pa11y.json").is_file())
+            self.assertTrue((out_dir / "pa11y-report.json").is_file())
+            self.assertFalse((out_dir / "pa11y.json").exists())
             self.assertTrue((out_dir / "summary.json").is_file())
             self.assertEqual(json.loads((out_dir / "summary.json").read_text(encoding="utf-8")), report)
 
@@ -311,7 +312,7 @@ class AuditA11yScriptTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
                     self.assertTrue((expected_dir / "axe.json").is_file())
-                    self.assertTrue((expected_dir / "pa11y.json").is_file())
+                    self.assertTrue((expected_dir / "pa11y-report.json").is_file())
                     self.assertTrue((expected_dir / "summary.json").is_file())
 
     def test_summary_strips_url_credentials_while_engines_receive_original(self):
@@ -351,6 +352,71 @@ class AuditA11yScriptTests(unittest.TestCase):
             self.assertEqual(report["engines"]["axe"]["incompleteRules"], ["color-contrast"])
             self.assertIn(url_with_creds, axe_args.read_text(encoding="utf-8").splitlines())
             self.assertIn(url_with_creds, pa11y_args.read_text(encoding="utf-8").splitlines())
+
+    def test_axe_non_http_url_exits_one_with_empty_stdout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            error_page_payload = json.dumps(
+                [
+                    {
+                        "url": "chrome-error://chromewebdata/",
+                        "violations": [],
+                        "passes": [],
+                        "incomplete": [],
+                    }
+                ]
+            )
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(error_page_payload),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            result = self._run_script(bin_dir, "https://example.com")
+
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "error: axe did not load an http or https page\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            no_url_payload = json.dumps([{"violations": [], "passes": [], "incomplete": []}])
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(no_url_payload),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            result = self._run_script(bin_dir, "https://example.com")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(json.loads(result.stdout)["engines"]["axe"]["testedUrls"], [])
+
+    def test_unparseable_axe_url_is_dropped_without_leaking_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            axe_payload = json.dumps(
+                [
+                    {
+                        "url": "http://user:SECRETPW@bad host/",
+                        "violations": [],
+                        "passes": [],
+                        "incomplete": [],
+                    }
+                ]
+            )
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(axe_payload),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            result = self._run_script(bin_dir, "https://example.com")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn("SECRETPW", result.stdout)
+            self.assertNotIn("user:", result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["engines"]["axe"]["testedUrls"], [])
 
     def test_hostile_out_dir_path_with_quotes_and_subshell_does_not_execute(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -457,7 +523,7 @@ class AuditA11yScriptTests(unittest.TestCase):
                 first = self._run_script(good_bin, "--out-dir", str(out_dir), "https://example.com")
                 self.assertEqual(first.returncode, 0, first.stderr)
                 self.assertTrue((out_dir / "axe.json").is_file())
-                self.assertTrue((out_dir / "pa11y.json").is_file())
+                self.assertTrue((out_dir / "pa11y-report.json").is_file())
                 self.assertTrue((out_dir / "summary.json").is_file())
 
                 broken_bin = _make_isolated_bin(
@@ -469,7 +535,7 @@ class AuditA11yScriptTests(unittest.TestCase):
                 self.assertNotEqual(second.returncode, 0)
                 self.assertEqual(second.stdout, "")
                 self.assertFalse((out_dir / "axe.json").exists())
-                self.assertFalse((out_dir / "pa11y.json").exists())
+                self.assertFalse((out_dir / "pa11y-report.json").exists())
                 self.assertFalse((out_dir / "summary.json").exists())
 
     def test_missing_node_exits_127(self):
@@ -511,6 +577,28 @@ class AuditA11yScriptTests(unittest.TestCase):
             self.assertEqual(res_rm.stdout, "")
             self.assertEqual(res_rm.stderr, "error: could not clear existing reports in --out-dir\n")
 
+            redir_bin = _make_isolated_bin(
+                base / "redir",
+                axe_body=_axe_stub_saving(
+                    CLEAN_AXE_JSON,
+                    post_hook='mkdir -p -- "$target_dir/pa11y-report.json"\n',
+                ),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
+            res_redir = self._run_script(redir_bin, "https://example.com")
+            self.assertEqual(res_redir.returncode, 1)
+            self.assertEqual(res_redir.stdout, "")
+            self.assertEqual(res_redir.stderr, "error: pa11y failed with exit status 1\n")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes to read-only directories")
+    def test_read_only_out_dir_emits_fixed_text_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            bin_dir = _make_isolated_bin(
+                base,
+                axe_body=_axe_stub_saving(CLEAN_AXE_JSON),
+                pa11y_body=_pa11y_stub_emitting("[]"),
+            )
             ro_out = base / "SECRET_RO_DIR"
             ro_out.mkdir()
             ro_out.chmod(0o555)
@@ -521,19 +609,6 @@ class AuditA11yScriptTests(unittest.TestCase):
             self.assertEqual(res_ro.returncode, 1)
             self.assertEqual(res_ro.stdout, "")
             self.assertEqual(res_ro.stderr, "error: could not write reports to --out-dir\n")
-
-            redir_bin = _make_isolated_bin(
-                base / "redir",
-                axe_body=_axe_stub_saving(
-                    CLEAN_AXE_JSON,
-                    post_hook='mkdir -p -- "$target_dir/pa11y.json"\n',
-                ),
-                pa11y_body=_pa11y_stub_emitting("[]"),
-            )
-            res_redir = self._run_script(redir_bin, "https://example.com")
-            self.assertEqual(res_redir.returncode, 1)
-            self.assertEqual(res_redir.stdout, "")
-            self.assertEqual(res_redir.stderr, "error: pa11y failed with exit status 1\n")
 
     def test_accepted_urls_with_shell_metacharacters_pass_verbatim_without_executing(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,7 +11,7 @@ if either engine fails, or if either engine fails to write a report or writes
 empty or invalid JSON.
 
 Options:
-  -o, --out-dir <dir>  Write axe.json, pa11y.json, and summary.json to <dir>.
+  -o, --out-dir <dir>  Write axe.json, pa11y-report.json, and summary.json to <dir>.
   -h, --help           Show this help message.
 EOF
 }
@@ -130,7 +130,7 @@ if [ -n "$out_dir" ]; then
 		printf '%s\n' "error: could not create --out-dir" >&2
 		exit 1
 	fi
-	if ! rm -f -- "$out_dir/axe.json" "$out_dir/pa11y.json" "$out_dir/summary.json" 2>/dev/null; then
+	if ! rm -f -- "$out_dir/axe.json" "$out_dir/pa11y-report.json" "$out_dir/summary.json" 2>/dev/null; then
 		printf '%s\n' "error: could not clear existing reports in --out-dir" >&2
 		exit 1
 	fi
@@ -139,7 +139,7 @@ fi
 axe_tags="wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa"
 pa11y_standard="WCAG2AA"
 axe_json="$scratch_dir/axe.json"
-pa11y_json="$scratch_dir/pa11y.json"
+pa11y_json="$scratch_dir/pa11y-report.json"
 axe_log="$scratch_dir/axe.log"
 axe_err="$scratch_dir/axe.err"
 pa11y_err="$scratch_dir/pa11y.err"
@@ -185,7 +185,7 @@ function stripCredentials(rawUrl) {
 		parsed.password = "";
 		return parsed.toString();
 	} catch {
-		return rawUrl;
+		return "";
 	}
 }
 
@@ -236,9 +236,13 @@ for (const run of axeRuns) {
 	if (!isPlainObject(run) || !Array.isArray(run.violations)) {
 		fail("axe report entry is missing a violations array");
 	}
-	if (typeof run.url === "string" && run.url.trim()) {
-		const testedUrl = stripCredentials(run.url.trim());
-		if (!axeTestedUrls.includes(testedUrl)) {
+	if (typeof run.url === "string") {
+		const rawTestedUrl = run.url.trim();
+		if (!rawTestedUrl.startsWith("http://") && !rawTestedUrl.startsWith("https://")) {
+			fail("axe did not load an http or https page");
+		}
+		const testedUrl = stripCredentials(rawTestedUrl);
+		if (testedUrl && !axeTestedUrls.includes(testedUrl)) {
 			axeTestedUrls.push(testedUrl);
 		}
 	}
@@ -351,10 +355,10 @@ const output = JSON.stringify(report, null, 2) + "\n";
 if (outDir) {
 	try {
 		fs.copyFileSync(axePath, path.join(outDir, "axe.json"));
-		fs.copyFileSync(pa11yPath, path.join(outDir, "pa11y.json"));
+		fs.copyFileSync(pa11yPath, path.join(outDir, "pa11y-report.json"));
 		fs.writeFileSync(path.join(outDir, "summary.json"), output, "utf8");
 	} catch {
-		for (const name of ["axe.json", "pa11y.json", "summary.json"]) {
+		for (const name of ["axe.json", "pa11y-report.json", "summary.json"]) {
 			try {
 				fs.rmSync(path.join(outDir, name), { force: true });
 			} catch {}
