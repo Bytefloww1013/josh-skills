@@ -1,6 +1,6 @@
 ---
 name: "state-machine-audit"
-description: "Find the implicit state machines in an app or repo, map them (Mermaid for big ones), judge whether each behavior is intended, flag paths to bugs or invalid states, and write a findings report."
+description: "Find the implicit state machines in an app or repo, map them (Mermaid for big ones), judge whether each behavior is intended, flag paths to bugs or invalid states, and write a findings report. Use when auditing status fields, lifecycle transitions, or invalid state bugs."
 ---
 
 # State machine audit

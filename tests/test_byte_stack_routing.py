@@ -59,7 +59,6 @@ BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
     "council-review": "Standalone user-only multi-model council review (/council-review) invoked directly by the user.",
     "init": "Standalone user-only repository initializer (/init) invoked directly by the user.",
     "issue-queue": "Standalone user-only issue-queue coordinator (/issue-queue) invoked directly by the user.",
-    "sharpen": "Standalone prompt and skill sharpener (/sharpen) invoked directly outside bmode playbooks.",
     "swarm": "Standalone user-only parallel worker fan-out (/swarm) invoked directly by the user.",
     "typescript-best-practices": "Path-scoped TypeScript rules (paths glob) loaded automatically by the host on .ts/.tsx work.",
 }
@@ -209,6 +208,26 @@ GOLDEN_POSITIVE_FIXTURES = (
         expected_owner="skill:architect",
         max_rank=1,
     ),
+    PositiveFixture(
+        query="explain a specific repository behavior with cited file paths and symbols without editing code",
+        expected_owner="playbook:investigation.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="author a new agent skill with an invocation contract and bundled resources",
+        expected_owner="playbook:authoring-a-skill.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="compare candidate prompt revisions against a baseline to measure pass rate changes",
+        expected_owner="playbook:eval.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="trim token noise and rewrite a verbose agent instruction using glossary terms",
+        expected_owner="skill:sharpen",
+        max_rank=1,
+    ),
 )
 
 # Negative near-miss prompts: the forbidden skill must compete (score > 0),
@@ -253,6 +272,46 @@ GOLDEN_NEGATIVE_FIXTURES = (
         query="walk through subsystem architecture and ownership before changing code or documentation",
         forbidden_owner="skill:docs-review",
         expected_owner="skill:how",
+    ),
+    NegativeNearMissFixture(
+        query="walk through subsystem architecture, runtime flow, and package ownership for a repository feature",
+        forbidden_owner="playbook:investigation.md",
+        expected_owner="skill:how",
+    ),
+    NegativeNearMissFixture(
+        query="trace a specific repository behavior in read-only mode and cite the exact file and symbol",
+        forbidden_owner="skill:how",
+        expected_owner="playbook:investigation.md",
+    ),
+    NegativeNearMissFixture(
+        query="build a new agent skill package with its invocation contract, trigger, and bundled files",
+        forbidden_owner="skill:sharpen",
+        expected_owner="playbook:authoring-a-skill.md",
+    ),
+    NegativeNearMissFixture(
+        query="create a new agent skill with its contract and bundled resources for skill changes",
+        forbidden_owner="playbook:eval.md",
+        expected_owner="playbook:authoring-a-skill.md",
+    ),
+    NegativeNearMissFixture(
+        query="measure the effect of a skill change by comparing candidate outputs against a baseline",
+        forbidden_owner="playbook:authoring-a-skill.md",
+        expected_owner="playbook:eval.md",
+    ),
+    NegativeNearMissFixture(
+        query="measure how a rewritten prompt performs against a baseline on representative tasks",
+        forbidden_owner="skill:sharpen",
+        expected_owner="playbook:eval.md",
+    ),
+    NegativeNearMissFixture(
+        query="clean up, compress, and optimize wording in an existing agent skill file with glossary terms",
+        forbidden_owner="playbook:authoring-a-skill.md",
+        expected_owner="skill:sharpen",
+    ),
+    NegativeNearMissFixture(
+        query="compress and optimize a verbose prompt with token hygiene and a depth audit",
+        forbidden_owner="playbook:eval.md",
+        expected_owner="skill:sharpen",
     ),
 )
 
@@ -659,6 +718,42 @@ class Tier1StructuralTests(unittest.TestCase):
         council_md = BYTE_STACK_SKILLS / "council-review/SKILL.md"
         council_meta, _ = parse_skill_frontmatter(council_md.read_text(encoding="utf-8"), str(council_md))
         self.assertIn("/council-review", str(council_meta.get("description", "")))
+
+    def test_trigger_clauses_and_mutual_negative_exclusions(self):
+        sma_md = ARCH_SKILLS / "state-machine-audit/SKILL.md"
+        sma_meta, _ = parse_skill_frontmatter(sma_md.read_text(encoding="utf-8"), str(sma_md))
+        sma_desc = str(sma_meta.get("description", ""))
+        self.assertRegex(
+            sma_desc,
+            r"\bUse when\b",
+            f"state-machine-audit description must include an explicit 'Use when' clause: {sma_desc!r}",
+        )
+
+        corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS)
+        expected_exclusions = {
+            "skill:how": ("investigation",),
+            "playbook:investigation.md": ("how",),
+            "playbook:pause-safely.md": ("session-pickup",),
+            "playbook:session-pickup.md": ("pause-safely",),
+            "playbook:authoring-a-skill.md": ("eval", "sharpen"),
+            "playbook:eval.md": ("authoring-a-skill", "sharpen"),
+            "skill:sharpen": ("authoring-a-skill", "eval"),
+        }
+        for doc_id, targets in expected_exclusions.items():
+            with self.subTest(doc_id=doc_id):
+                self.assertIn(doc_id, corpus)
+                text = corpus[doc_id]
+                self.assertRegex(
+                    text,
+                    NOT_FOR_BOUNDARY,
+                    f"{doc_id} trigger must state a 'Not for' exclusion: {text!r}",
+                )
+                for target in targets:
+                    self.assertIn(
+                        target,
+                        text,
+                        f"{doc_id} exclusion must reference {target!r}: {text!r}",
+                    )
 
     def test_bmode_reachability_against_documented_allowlist(self):
         for skill_name, reason in BMODE_UNREFERENCED_ALLOWLIST.items():
