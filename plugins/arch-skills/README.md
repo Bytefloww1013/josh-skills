@@ -30,9 +30,18 @@ To try it without installing, from the josh-skills root: `claude --plugin-dir pl
 agy plugin install /path/to/josh-skills/plugins/arch-skills
 ```
 
-The plugin installs on Antigravity as it is: `.antigravity-plugin/plugin.json` is its manifest and `hooks.json` at the plugin root holds its Antigravity hooks. Antigravity never loads `hooks/hooks.json` (Claude Code's hooks), and `agy plugin validate` warns about that file. Keep the version in `.claude-plugin/plugin.json` and `.antigravity-plugin/plugin.json` the same.
+The plugin installs on Antigravity as it is: `.antigravity-plugin/plugin.json` is its manifest and `hooks.json` at the plugin root holds its Antigravity hooks. Antigravity never loads `hooks/hooks.json` (Claude Code's hooks), and `agy plugin validate` warns about that file.
 
-The scripts need Python 3 (standard library only). `pr-erosion-check` uses `git` and, for PRs, `gh`.
+### Codex
+
+```
+codex plugin marketplace add /path/to/josh-skills
+codex plugin add arch-skills@josh-skills
+```
+
+Codex installs the six skills from `.codex-plugin/plugin.json` and does not load the pre-PR reminder hook. The Codex manifest sets `"hooks": []` so Codex does not discover Claude Code's `hooks/hooks.json`. Run `pr-erosion-check` directly from the skill picker (for example `$arch-skills:pr-erosion-check`) before you open a PR.
+
+Keep the `version` field identical in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, and `.codex-plugin/plugin.json`. The scripts need Python 3 (standard library only). `pr-erosion-check` uses `git` and, for PRs, `gh`.
 
 ## The hook
 
@@ -47,8 +56,9 @@ Each harness runs it its own way:
 
 - Claude Code: `hooks/hooks.json` runs it as a `PreToolUse` hook through two handlers, because an `if` holds one permission rule. `if: "Bash(gh pr create*)"` runs the script as it is. `if: "Bash(*pr-create.sh*)"` runs it with `--wrapper`. It answers with `hookSpecificOutput.additionalContext`, and with empty stdout when no reminder applies. Claude Code runs both handlers when one command has both forms, or when a `gh pr create` mentions `pr-create.sh`. So the `--wrapper` run answers only when the command runs a wrapper and the first handler does not run. The script expects the first handler to run only for a subcommand at the start of the line, or after `;`, `&&`, `||`, `|` or a line break, whose text starts `gh pr create`, in a command line with no comment, heredoc, line continuation, substitution, brackets or compound command (`if`, `{ }`, loops). These are the shapes seen in real sessions. For any other shape it reminds from both handlers: two reminders, never none. One such shape is `GH_TOKEN=x gh pr create || bash scripts/pr-create.sh`, because Claude Code strips the `VAR=` before matching. The script keeps no state between the two runs.
 - Antigravity: the root `hooks.json` runs it as a `PreToolUse(run_command)` hook and as a `PreInvocation` hook. Antigravity does not pass `reason` to the model when the decision is `allow`, so the `PreToolUse` call answers a plain `{"decision": "allow"}` and keeps the reminder in a file named after the conversation, under `$PLUGIN_DATA/pending-pr-reminders/` (the temp folder when `PLUGIN_DATA` is unset). Before the model's next call, the `PreInvocation` call sends it once as a system message and deletes the file; it also deletes kept reminders older than a day. When the reminder can't be kept (no `conversationId`, or the folder can't be written), the `PreToolUse` call answers `{"decision": "allow", "reason": ...}` instead.
+- Codex: the hook does not run in Codex. `.codex-plugin/plugin.json` sets `"hooks": []` so Codex installs the six skills only and skips Claude Code's `hooks/hooks.json`. Run `pr-erosion-check` directly before you open a PR.
 
-In both harnesses each PR takes its base from its own `--base`, `--base=` or `-B`, else origin's default branch (`origin/HEAD`). The values of `gh pr create`'s other options are skipped, so `--body '--base=x'` sets no base. It takes its repo from the last `cd` before it in the same shell (a `cd` inside `( ... )` stays there). After `env -C DIR` or `--chdir` the repo is unknown, so the hook reminds. Text such as `gh pr create` in a found PR command's own arguments (`--title 'Document gh pr create'`) does not count as another PR. The reminder is left out only when every PR the command opens is docs-only: every file its branch changes against its base is a doc file (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`). It keeps the reminder on code-to-doc renames, and shows it whenever git can't tell (also for a base or `cd` that holds `$`). Any error ends the hook with exit 0, so it never fails the command.
+In Claude Code and Antigravity, each PR takes its base from its own `--base`, `--base=` or `-B`, else origin's default branch (`origin/HEAD`). The values of `gh pr create`'s other options are skipped, so `--body '--base=x'` sets no base. It takes its repo from the last `cd` before it in the same shell (a `cd` inside `( ... )` stays there). After `env -C DIR` or `--chdir` the repo is unknown, so the hook reminds. Text such as `gh pr create` in a found PR command's own arguments (`--title 'Document gh pr create'`) does not count as another PR. The reminder is left out only when every PR the command opens is docs-only: every file its branch changes against its base is a doc file (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`). It keeps the reminder on code-to-doc renames, and shows it whenever git can't tell (also for a base or `cd` that holds `$`). Any error ends the hook with exit 0, so it never fails the command.
 
 Known gaps:
 
@@ -64,6 +74,7 @@ To turn it off, delete `hooks/hooks.json` (Claude Code) or the root `hooks.json`
 - Erosion scan scripts: `python3 plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py`
 - Shared reference copies: `plugins/arch-skills/check-copies.sh`
 - Antigravity install smoke test (isolated `HOME` and config; requires `agy` on `PATH`, exits `2` when missing): `python3 tests/test_antigravity_plugin_install.py`
+- Distribution and Codex install check (isolated `CODEX_HOME`; runs the live install check when `codex` is on `PATH`): `python3 -m unittest tests/test_arch_skills_distribution.py`
 
 ## Editing
 
