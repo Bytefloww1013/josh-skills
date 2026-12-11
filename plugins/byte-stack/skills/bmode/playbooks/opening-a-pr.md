@@ -1,3 +1,9 @@
+---
+skills: review-loop, technical-writing, unslop
+principles: principle-prove-it-works
+optional-companions: blast-radius, arch-skills:pr-erosion-check
+---
+
 # Opening a pr
 
 Use when: Prepare a tested change for pull request review.

@@ -446,6 +446,26 @@ class CapturePlaybookTests(unittest.TestCase):
         self.assertIn("# Release notes writer one", target.read_text(encoding="utf-8"))
         self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["release-notes.md"])
 
+    def test_captured_playbook_and_bundled_override_expand_cleanly(self):
+        payload = sample_payload(key="release-notes.md")
+        self.capture("write", "--stdin", stdin_text=json.dumps(payload))
+        target = self.local / "playbooks/release-notes.md"
+        self.capture("validate", str(target))
+        exp = self.assets("expand", "playbooks", "release-notes", "--strict")
+        self.assertEqual(exp.stdout.strip(), f"repo\t{target}")
+
+        # Capturing an override for a bundled playbook that has frontmatter stays valid and expands.
+        override_payload = sample_payload(
+            key="refactoring.md",
+            title="Repo refactoring",
+            use_when="Restructure repo modules with local checks.",
+        )
+        self.capture("write", "--stdin", stdin_text=json.dumps(override_payload))
+        override = self.local / "playbooks/refactoring.md"
+        self.capture("validate", str(override))
+        exp_override = self.assets("expand", "playbooks", "refactoring", "--strict")
+        self.assertEqual(exp_override.stdout.strip(), f"repo\t{override}")
+
 
 if __name__ == "__main__":
     unittest.main()

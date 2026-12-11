@@ -1,3 +1,9 @@
+---
+skills: blast-radius
+principles: principle-make-operations-idempotent, principle-sequence-verifiable-units, principle-outcome-oriented-execution, principle-prove-it-works
+optional-companions: arch-skills:architecture-decision-review
+---
+
 # New migration
 
 Use when: Change a persisted schema or migrate existing data.

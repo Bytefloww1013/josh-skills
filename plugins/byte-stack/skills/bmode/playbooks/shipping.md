@@ -1,3 +1,7 @@
+---
+principles: principle-prove-it-works
+---
+
 # Shipping
 
 Use when: Land an approved change.

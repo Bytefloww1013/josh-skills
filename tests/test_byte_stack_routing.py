@@ -1489,5 +1489,53 @@ class PluginEvalsReferenceTests(unittest.TestCase):
         self.assertIn("references/plugin-evals.md", eval_playbook)
 
 
+class PlaybookMetadataTests(unittest.TestCase):
+    def test_bundled_playbooks_expand_strict_and_obey_metadata_invariants(self):
+        assets_mod = _load_assets_module()
+        playbooks_dir = BYTE_STACK_SKILLS / "bmode/playbooks"
+        for playbook in sorted(playbooks_dir.glob("*.md")):
+            with self.subTest(playbook=playbook.name):
+                meta, _ = assets_mod.parse_frontmatter(playbook.read_text(encoding="utf-8"), playbook)
+                self.assertNotIn("use-when", meta, f"{playbook.name} must omit use-when from frontmatter")
+
+                skills = assets_mod.parse_skill_list(meta.get("skills", ""), "skills", playbook)
+                principles = assets_mod.parse_skill_list(meta.get("principles", ""), "principles", playbook)
+                companions = assets_mod.parse_skill_list(
+                    meta.get("optional-companions", ""), "optional-companions", playbook
+                )
+
+                self.assertLessEqual(len(skills), 3, f"{playbook.name} declares {len(skills)} core skills (cap 3)")
+                for ref in (*skills, *principles):
+                    self.assertFalse(
+                        ref.startswith("arch-skills:"),
+                        f"{playbook.name} must place {ref} in optional-companions",
+                    )
+
+                proc = subprocess.run(
+                    [sys.executable, "-I", str(ASSETS_SCRIPT), "expand", "playbooks", playbook.stem, "--strict"],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                lines = proc.stdout.splitlines()
+                self.assertEqual(lines[0], f"bundled\t{playbook}")
+                expected_count = len(skills) + len(principles) + len(companions)
+                self.assertEqual(len(lines) - 1, expected_count, lines)
+                for row_line in lines[1:]:
+                    section, ref, status, skill_path = row_line.split("\t")
+                    self.assertIn(section, ("skills", "principles", "optional-companions"))
+                    self.assertEqual(status, "installed", row_line)
+                    self.assertTrue(Path(skill_path).is_file(), f"missing SKILL.md for {ref}: {skill_path}")
+
+    def test_bmode_skill_wires_step2_to_expand_within_line_cap(self):
+        text = BMODE_SKILL.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        self.assertLessEqual(len(lines), 70)
+        self.assertIn('assets.py" expand playbooks "<key>"', text)
+        self.assertIn('assets.py" resolve <kind> "<key>"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

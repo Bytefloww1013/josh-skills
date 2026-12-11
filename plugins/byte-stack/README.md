@@ -43,11 +43,12 @@ From the target checkout, inspect requests using the script in the **installed**
 ```sh
 python3 "<bmode directory>/scripts/assets.py" list-playbooks
 python3 "<bmode directory>/scripts/assets.py" resolve playbooks investigation.md
+python3 "<bmode directory>/scripts/assets.py" expand playbooks refactoring
 python3 "<bmode directory>/scripts/assets.py" resolve workflows pre-review.md
 python3 "<bmode directory>/scripts/assets.py" --owner "<docs-review directory>" resolve references criteria.md
 ```
 
-`list-playbooks` prints one line per playbook: its key, its `Use when` description and where the file is, `repo` or `bundled`. A playbook or workflow key may leave off `.md`; `resolve` adds it. The final example checks `.byte-stack/references/docs-review/criteria.md`, then `references/criteria.md` in docs-review. Its criteria are optional. Bmode's own keys are unprefixed. New workflows, references and scripts become reachable when a playbook or skill names them. Host, user and checkout rules apply to every asset.
+`list-playbooks` prints one line per playbook: its key, its `Use when` description and where the file is, `repo` or `bundled`. A playbook or workflow key may leave off `.md`, and `resolve` and `expand` add it. `expand playbooks <key>` prints the resolved playbook line first. It then prints one line for each entry in the optional comma-separated frontmatter keys (`skills`, `principles`, and `optional-companions`), with its status (`installed` or `missing`) and its `SKILL.md` path when installed. Without `--strict`, `expand` exits `0` when a skill is `missing` so selective `bmode` installs can follow portable steps. Pass `--strict` to exit `1` if any declared skill is `missing`. The final example checks `.byte-stack/references/docs-review/criteria.md`, then `references/criteria.md` in docs-review. Its criteria are optional. Bmode's own keys are unprefixed. New workflows, references and scripts become reachable when a playbook or skill names them. Host, user and checkout rules apply to every asset.
 
 ## Capture a verified workflow
 

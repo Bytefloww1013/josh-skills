@@ -2292,6 +2292,35 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertEqual(wr_data["skipped_steering_files"], expected)
         self.assertTrue((self.local / "references/steering-diag.md").is_file())
 
+    def test_inventory_compatible_with_frontmatter_playbooks(self):
+        playbooks_dir = self.local / "playbooks"
+        playbooks_dir.mkdir(parents=True)
+        (playbooks_dir / "custom-fm.md").write_text(
+            "---\n"
+            "skills: how, blast-radius\n"
+            "principles: principle-laziness-protocol\n"
+            "optional-companions: arch-skills:state-machine-audit\n"
+            "---\n\n"
+            "# Custom frontmatter playbook\n\n"
+            "Use when: Verify extract inventory reads frontmatter playbooks.\n\n"
+            "Run checks.\n",
+            encoding="utf-8",
+        )
+        inv_res = self.extract("inventory")
+        data = json.loads(inv_res.stdout)
+        self.assertEqual(data["diagnostics"], [])
+        playbooks = {(item["origin"], item["key"]): item for item in data["byte_stack"]["playbooks"]}
+        self.assertIn(("repo", "custom-fm.md"), playbooks)
+        self.assertEqual(
+            playbooks[("repo", "custom-fm.md")]["trigger"],
+            "Verify extract inventory reads frontmatter playbooks.",
+        )
+        self.assertIn(("bundled", "refactoring.md"), playbooks)
+        self.assertEqual(
+            playbooks[("bundled", "refactoring.md")]["trigger"],
+            "Restructure an implementation while preserving its behavior.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

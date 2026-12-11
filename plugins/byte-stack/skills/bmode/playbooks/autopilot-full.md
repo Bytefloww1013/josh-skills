@@ -1,3 +1,9 @@
+---
+skills: technical-writing, unslop
+principles: principle-separate-before-serializing-shared-state, principle-guard-the-context-window, principle-prove-it-works
+optional-companions: byte-handoff
+---
+
 # Autopilot full
 
 Use when: Complete a queue of independent issues through review and authorized landing.

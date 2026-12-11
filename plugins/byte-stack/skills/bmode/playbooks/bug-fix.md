@@ -1,3 +1,9 @@
+---
+skills: how, blast-radius, unslop
+principles: principle-fix-root-causes, principle-attack-the-premise, principle-test-behavior-not-implementation, principle-prove-it-works
+optional-companions: arch-skills:state-machine-audit
+---
+
 # Bug fix
 
 Use when: Reproduce and fix a reported defect.

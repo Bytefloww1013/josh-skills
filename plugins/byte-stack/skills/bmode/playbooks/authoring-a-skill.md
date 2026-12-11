@@ -1,3 +1,8 @@
+---
+skills: technical-writing, unslop, sharpen
+principles: principle-experience-first, principle-prove-it-works
+---
+
 # Authoring a skill
 
 Use when: Create or change an agent skill, its contract, and its bundled resources. Not for benchmarking outcomes (use eval) or tightening prose alone (use sharpen).

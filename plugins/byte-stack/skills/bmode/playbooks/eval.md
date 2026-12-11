@@ -1,3 +1,7 @@
+---
+principles: principle-explain-the-number, principle-prove-it-works
+---
+
 # Eval
 
 Use when: Measure the effect of a prompt or skill change against a baseline. Not for building a new skill (use authoring-a-skill) or polishing wording (use sharpen).

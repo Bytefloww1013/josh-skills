@@ -1,3 +1,8 @@
+---
+principles: principle-sequence-verifiable-units, principle-prove-it-works, principle-never-block-on-the-human
+optional-companions: byte-handoff
+---
+
 # Autonomous run
 
 Use when: Carry one authorized task through an observable exit condition.
