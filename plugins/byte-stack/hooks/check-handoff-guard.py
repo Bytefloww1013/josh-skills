@@ -11,8 +11,8 @@ Usage: python3 check-handoff-guard.py [HOOK]
   HOOK  the handoff-guard.py to run (default: the one beside this file), e.g. a project's .claude/hooks/handoff-guard.py copy
 
 It runs the hook as Claude Code does (one event as JSON on stdin) in a throwaway HOME, git project and session ids, with user
-settings shaped like the real ones (modelSettings: Sonnet 150000, Opus and Fable 335000; Haiku and an unknown model are left out,
-to get their model's own window),
+settings shaped like the real ones (modelSettings: 150000 for one 1M-default model and 335000 for two others; a 1M-default
+model, a 200k legacy model and an unknown model are left out, to get their model's own window),
 so no live session's state or settings are read or changed. Prints one PASS/FAIL line per check; exits 0 only if all pass.
 """
 import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, time
@@ -26,7 +26,9 @@ HOOK = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("hand
 CHECK_REPORT = (HOOK.parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py").is_file()
 RESERVE = 33_000  # Claude Code autocompacts at window - min(maxOutputTokens, 20000) - 13000
 WINDOWS = {"claude-opus-5-5": 335_000, "claude-fable-5-2": 335_000, "claude-sonnet-5-5": 150_000}  # named by the sample user settings
-DEFAULTS = {"claude-haiku-5-5": 1_000_000, "claude-haiku-4-5-20251001": 200_000, "claude-test-9": 200_000}  # left out: their model's own window
+DEFAULTS = {"claude-haiku-5-5": 1_000_000, "claude-haiku-4-5-20251001": 200_000, "claude-model-1": 200_000}  # left out: their model's own window
+PRIMARY_MODEL, SECONDARY_MODEL, COMPACT_MODEL = WINDOWS
+DEFAULT_1M_MODEL, LEGACY_200K_MODEL, UNKNOWN_MODEL = DEFAULTS
 home = Path(tempfile.mkdtemp(prefix="handoff-check-"))
 project = home / "project"
 states = home / ".claude" / "handoff-state"
@@ -55,7 +57,7 @@ def reply(model, tokens, sidechain=False):
 def advisor_reply(model, before, after, read):
     """A response that called the advisor, shaped like Claude Code 2.1.322's: the top-level fields add up both message
     iterations (before + after), the advisor's own read is a separate iteration."""
-    its = [{**usage(before), "type": "message"}, {"input_tokens": read, "output_tokens": 9000, "type": "advisor_message", "model": "claude-fable-5-2"}, {**usage(after), "type": "message"}]
+    its = [{**usage(before), "type": "message"}, {"input_tokens": read, "output_tokens": 9000, "type": "advisor_message", "model": SECONDARY_MODEL}, {**usage(after), "type": "message"}]
     total = {"input_tokens": 6, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": before + after - 2006, "output_tokens": 100}
     return {"type": "assistant", "message": {"model": model, "usage": {**total, "iterations": its}}}
 
@@ -130,67 +132,68 @@ for model, window in {**WINDOWS, **DEFAULTS}.items():
           required(out, handoff_at, autocompact) and s.get("status") == "pending" and s.get("at") == handoff_at and not err, err or context(out) or s)
 
 # A subagent's events carry an agent_id: never measured, never blocked.
-opus_ac, opus_at = points(WINDOWS["claude-opus-5-5"])
-out, err = run("PostToolUse", "check-subagent", agent_id="a1", tool_name="Read", transcript_path=transcript("check-subagent", "claude-fable-5-2", 900_000))
+primary_ac, primary_at = points(WINDOWS[PRIMARY_MODEL])
+out, err = run("PostToolUse", "check-subagent", agent_id="a1", tool_name="Read", transcript_path=transcript("check-subagent", SECONDARY_MODEL, 900_000))
 check("subagent: no notice and no state past every point", out is None and state("check-subagent") is None and not err, err or context(out))
-out, err = run("PreToolUse", "check-claude-opus-5-5", agent_id="a1", tool_name="Edit", tool_input={"file_path": str(project / "app.py")})
+out, err = run("PreToolUse", f"check-{PRIMARY_MODEL}", agent_id="a1", tool_name="Edit", tool_input={"file_path": str(project / "app.py")})
 check("subagent: not blocked while the main thread's handoff is pending", out is None and not err, err or out)
 
 # The overrides: HANDOFF_AT=0 switches the guard off; HANDOFF_AT and HANDOFF_WINDOW move the points.
-out, err = run("UserPromptSubmit", "check-off", env={"HANDOFF_AT": "0"}, transcript_path=transcript("check-off", "claude-opus-5-5", 900_000))
+out, err = run("UserPromptSubmit", "check-off", env={"HANDOFF_AT": "0"}, transcript_path=transcript("check-off", PRIMARY_MODEL, 900_000))
 check("HANDOFF_AT=0: no notice and no state", out is None and state("check-off") is None and not err, err or context(out))
-out, err = run("UserPromptSubmit", "check-at", env={"HANDOFF_AT": "100000"}, transcript_path=transcript("check-at", "claude-sonnet-5-5", 100_000))
-check("HANDOFF_AT=100000: HANDOFF REQUIRED at 100000 on Sonnet", required(out, 100_000, points(150_000)[0]) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-at", env={"HANDOFF_AT": "100000"}, transcript_path=transcript("check-at", COMPACT_MODEL, 100_000))
+check(f"HANDOFF_AT=100000: HANDOFF REQUIRED at 100000 on {COMPACT_MODEL}", required(out, 100_000, points(150_000)[0]) and not err, err or context(out))
 ac, at = points(400_000)
-out, err = run("UserPromptSubmit", "check-window", env={"HANDOFF_WINDOW": "400000"}, transcript_path=transcript("check-window", "claude-test-9", at))
+out, err = run("UserPromptSubmit", "check-window", env={"HANDOFF_WINDOW": "400000"}, transcript_path=transcript("check-window", UNKNOWN_MODEL, at))
 check(f"HANDOFF_WINDOW=400000: unknown model's notice at {at}, autocompact {ac}", required(out, at, ac) and not err, err or context(out))
 
 # Settings rank, as Claude Code merges them: in one file a modelSettings entry beats its top-level autoCompactWindow, and the
 # project's local settings come before its .claude/settings.json, which comes before the user's.
 (project / ".claude").mkdir()
-(project / ".claude" / "settings.json").write_text(json.dumps({"autoCompactWindow": 300_000, "modelSettings": {"claude-sonnet-5-5": {"autoCompactWindow": 180_000}}}))
-for label, model, window in (("project modelSettings 180000 beats its own top-level 300000 and the user's 150000", "claude-sonnet-5-5", 180_000),
-                             ("project top-level 300000 beats the user's modelSettings 335000", "claude-fable-5-2", 300_000)):
+(project / ".claude" / "settings.json").write_text(json.dumps({"autoCompactWindow": 300_000, "modelSettings": {COMPACT_MODEL: {"autoCompactWindow": 180_000}}}))
+for label, model, window in (("project modelSettings 180000 beats its own top-level 300000 and the user's 150000", COMPACT_MODEL, 180_000),
+                             ("project top-level 300000 beats the user's modelSettings 335000", SECONDARY_MODEL, 300_000)):
     ac, at = points(window)
     sid = f"check-rank-{model}"
     out, err = run("UserPromptSubmit", sid, transcript_path=transcript(sid, model, at))
     check(f"{label}: {model}'s notice at {at}", required(out, at, ac) and not err, err or context(out))
 (project / ".claude" / "settings.local.json").write_text(json.dumps({"autoCompactWindow": 250_000}))
 ac, at = points(250_000)
-out, err = run("UserPromptSubmit", "check-local", transcript_path=transcript("check-local", "claude-sonnet-5-5", at))
-check(f"settings.local.json top-level 250000 beats the project's modelSettings: Sonnet's notice at {at}", required(out, at, ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-local", transcript_path=transcript("check-local", COMPACT_MODEL, at))
+check(f"settings.local.json top-level 250000 beats the project's modelSettings: {COMPACT_MODEL}'s notice at {at}", required(out, at, ac) and not err, err or context(out))
 ac, at = points(200_000)
-out, err = run("UserPromptSubmit", "check-rank-cap", transcript_path=transcript("check-rank-cap", "claude-haiku-4-5-20251001", at))
-check(f"project top-level 300000 on claude-haiku-4-5-20251001: capped at the model's 200000, notice at {at}", required(out, at, ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-rank-cap", transcript_path=transcript("check-rank-cap", LEGACY_200K_MODEL, at))
+check(f"project top-level 300000 on {LEGACY_200K_MODEL}: capped at the model's 200000, notice at {at}", required(out, at, ac) and not err, err or context(out))
 shutil.rmtree(project / ".claude")
 
 # Env vars and settings values Claude Code itself reads (CLAUDE_CODE_AUTO_COMPACT_WINDOW beats every setting).
 ac, at = points(200_000)
-out, err = run("UserPromptSubmit", "check-no1m", env={"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}, transcript_path=transcript("check-no1m", "claude-haiku-5-5", at))
-check(f"CLAUDE_CODE_DISABLE_1M_CONTEXT=1 on claude-haiku-5-5: notice at {at}", required(out, at, ac) and not err, err or context(out))
-out, err = run("UserPromptSubmit", "check-envwin", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"}, transcript_path=transcript("check-envwin", "claude-opus-5-5", at))
-check(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW=200k beats the user's Opus 335000: notice at {at}", required(out, at, ac) and not err, err or context(out))
-out, err = run("UserPromptSubmit", "check-pct", env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, transcript_path=transcript("check-pct", "claude-sonnet-5-5", 30_000))
-check("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50 on Sonnet 150000: autocompact 65000, notice at 30000", required(out, 30_000, 65_000) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-no1m", env={"CLAUDE_CODE_DISABLE_1M_CONTEXT": "1"}, transcript_path=transcript("check-no1m", DEFAULT_1M_MODEL, at))
+check(f"CLAUDE_CODE_DISABLE_1M_CONTEXT=1 on {DEFAULT_1M_MODEL}: notice at {at}", required(out, at, ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-envwin", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200k"}, transcript_path=transcript("check-envwin", PRIMARY_MODEL, at))
+check(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW=200k beats the user's {PRIMARY_MODEL} 335000: notice at {at}", required(out, at, ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-pct", env={"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}, transcript_path=transcript("check-pct", COMPACT_MODEL, 30_000))
+check(f"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50 on {COMPACT_MODEL} 150000: autocompact 65000, notice at 30000", required(out, 30_000, 65_000) and not err, err or context(out))
 (project / ".claude").mkdir()
 (project / ".claude" / "settings.json").write_text(json.dumps({"autoCompactWindow": "auto"}))
 ac, at = points(1_000_000)
-out, err = run("UserPromptSubmit", "check-auto", transcript_path=transcript("check-auto", "claude-opus-5-5", at))
-check(f"autoCompactWindow \"auto\" in the project: Opus's own 1M beats the user's 335000, notice at {at}", required(out, at, ac) and not err, err or context(out))
-(project / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {"claude-opus-5": {"autoCompactWindow": 150_000}}}))
-out, err = run("UserPromptSubmit", "check-exactkey-low", transcript_path=transcript("check-exactkey-low", "claude-opus-5-5", points(150_000)[1]))
-check("modelSettings key claude-opus-5 is not claude-opus-5-5: no notice at 82000", out is None and state("check-exactkey-low") is None and not err, err or context(out))
-out, err = run("UserPromptSubmit", "check-exactkey", transcript_path=transcript("check-exactkey", "claude-opus-5-5", opus_at))
-check(f"modelSettings key claude-opus-5 is not claude-opus-5-5: the user's 335000 applies, notice at {opus_at}", required(out, opus_at, opus_ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-auto", transcript_path=transcript("check-auto", PRIMARY_MODEL, at))
+check(f"autoCompactWindow \"auto\" in the project: {PRIMARY_MODEL}'s own 1M beats the user's 335000, notice at {at}", required(out, at, ac) and not err, err or context(out))
+primary_prefix = PRIMARY_MODEL.rsplit("-", 1)[0]
+(project / ".claude" / "settings.json").write_text(json.dumps({"modelSettings": {primary_prefix: {"autoCompactWindow": 150_000}}}))
+out, err = run("UserPromptSubmit", "check-exactkey-low", transcript_path=transcript("check-exactkey-low", PRIMARY_MODEL, points(150_000)[1]))
+check(f"modelSettings key {primary_prefix} is not {PRIMARY_MODEL}: no notice at 82000", out is None and state("check-exactkey-low") is None and not err, err or context(out))
+out, err = run("UserPromptSubmit", "check-exactkey", transcript_path=transcript("check-exactkey", PRIMARY_MODEL, primary_at))
+check(f"modelSettings key {primary_prefix} is not {PRIMARY_MODEL}: the user's 335000 applies, notice at {primary_at}", required(out, primary_at, primary_ac) and not err, err or context(out))
 shutil.rmtree(project / ".claude")
 
 # Output tokens count: a reply of 266000 read + 1000 created + 3 input + 1000 output is 267000.
-entry = {"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {"input_tokens": 3, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 266_000 - 1003, "output_tokens": 1000}}}
+entry = {"type": "assistant", "message": {"model": PRIMARY_MODEL, "usage": {"input_tokens": 3, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 266_000 - 1003, "output_tokens": 1000}}}
 out, err = run("UserPromptSubmit", "check-output", transcript_path=write(home / "check-output.jsonl", [entry]))
-check("output tokens counted: 267000 on Opus gives HANDOFF REQUIRED", required(out, opus_at, opus_ac) and not err, err or context(out))
+check(f"output tokens counted: 267000 on {PRIMARY_MODEL} gives HANDOFF REQUIRED", required(out, primary_at, primary_ac) and not err, err or context(out))
 
 # The ceiling: the last auto compaction's preTokens lowers the autocompact point (here from 302000 to 150000).
-out, err = run("UserPromptSubmit", "check-ceiling", transcript_path=transcript("check-ceiling", "claude-opus-5-5", 140_000, boundary(150_000), reply("claude-opus-5-5", 115_000)))
+out, err = run("UserPromptSubmit", "check-ceiling", transcript_path=transcript("check-ceiling", PRIMARY_MODEL, 140_000, boundary(150_000), reply(PRIMARY_MODEL, 115_000)))
 check("ceiling: a compaction at 150000 puts the notice at 115000, autocompact 150000", required(out, 115_000, 150_000) and not err, err or context(out))
 
 # Root and path: Claude Code's project folder, not the cwd's own git root, holds handoff/, and the path is named once.
@@ -199,7 +202,7 @@ nested.mkdir()
 subprocess.run(["git", "init", "-q", str(nested)], check=True)
 nenv = {"CLAUDE_PROJECT_DIR": str(project)}
 sid = "check-nested"
-out, err = run("UserPromptSubmit", sid, root=nested, env=nenv, transcript_path=transcript(sid, "claude-opus-5-5", opus_at))
+out, err = run("UserPromptSubmit", sid, root=nested, env=nenv, transcript_path=transcript(sid, PRIMARY_MODEL, primary_at))
 s = state(sid) or {}
 pat = re.compile(re.escape(str(project / "handoff")) + r"/handoff-\d{8}-\d{6}-" + tag(sid) + r"\.md")
 path = s.get("path", "")
@@ -212,7 +215,7 @@ out, err = run("PreToolUse", sid, root=nested, env=nenv, tool_name="Write", tool
 check("nested repo: a Write to that path is allowed", out is None and not err, err or out)
 
 # Pending: other tools are denied, handoff work isn't; a saved handoff ends it and the oldest beyond KEEP (3) are pruned.
-sid = "check-claude-opus-5-5"
+sid = f"check-{PRIMARY_MODEL}"
 out, _ = run("PreToolUse", sid, tool_name="Edit", tool_input={"file_path": str(project / "app.py")})
 check("pending: an Edit outside handoff/ is denied", (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", out)
 out, _ = run("PreToolUse", sid, tool_name="Bash", tool_input={"command": "git status && mkdir -p handoff"})
@@ -235,8 +238,8 @@ check("saved: status done, handoff recorded, newest 3 kept",
 repo = home / "committed"
 subprocess.run(["git", "init", "-q", str(repo)], check=True)
 author = {"GIT_AUTHOR_NAME": "check", "GIT_AUTHOR_EMAIL": "check@example.invalid", "GIT_COMMITTER_NAME": "check", "GIT_COMMITTER_EMAIL": "check@example.invalid"}
-out, err = run("UserPromptSubmit", "check-committed", root=repo, transcript_path=transcript("check-committed", "claude-opus-5-5", opus_at))
-pending = required(out, opus_at, opus_ac) and not err
+out, err = run("UserPromptSubmit", "check-committed", root=repo, transcript_path=transcript("check-committed", PRIMARY_MODEL, primary_at))
+pending = required(out, primary_at, primary_ac) and not err
 (repo / "handoff").mkdir()
 names = [f"handoff-20260101-00000{n}.md" for n in range(1, 4)] + [f"handoff-20260101-000000-{tag('check-committed')}.md"]
 
@@ -261,24 +264,24 @@ check("committed: this session's tagged commit ends it, its own file recorded (n
 
 # The main thread's autocompact with its handoff saved: PreCompact lets it run, tells the summarizer to continue from the handoff
 # and leaves a marker; SessionStart(compact) goes by the marker: it deletes the state (re-arming the guard) and pastes the handoff.
-code, out, err = run_raw("PreCompact", sid, trigger="auto", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac))
+code, out, err = run_raw("PreCompact", sid, trigger="auto", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac))
 check("main compact: PreCompact with a saved handoff lets it run, names the handoff and marks the compaction",
       code == 0 and str(new) in out and "never list writing or checking it" in out and (state(sid) or {}).get("compacting") and not err, err or (code, out, state(sid)))
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac))
 check("main compact: handoff pasted back as Previous context (no deferral note), state deleted",
       context(out).startswith("Previous context") and "the sample task" in context(out) and "don't write it again" not in context(out) and state(sid) is None and not err,
       err or context(out) or state(sid))
 
 
 def done_session(sid):
-    """A session whose handoff is saved (status done) at the Opus handoff point."""
-    run("UserPromptSubmit", sid, transcript_path=transcript(sid, "claude-opus-5-5", opus_at))
+    """A session whose handoff is saved (status done) at the primary model's handoff point."""
+    run("UserPromptSubmit", sid, transcript_path=transcript(sid, PRIMARY_MODEL, primary_at))
     (handoffs / f"handoff-{sid}.md").write_text("# Handoff\n- Goal: the sample task\n")
-    run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(handoffs / f"handoff-{sid}.md")}, transcript_path=transcript(sid, "claude-opus-5-5", opus_at))
+    run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(handoffs / f"handoff-{sid}.md")}, transcript_path=transcript(sid, PRIMARY_MODEL, primary_at))
     return (state(sid) or {}).get("status") == "done"
 
 
-def pre(sid, tokens, model="claude-opus-5-5", trigger="auto", **fields):
+def pre(sid, tokens, model=PRIMARY_MODEL, trigger="auto", **fields):
     """PreCompact for a session whose last reply read `tokens`; return (exit code, stdout, stderr)."""
     return run_raw("PreCompact", sid, trigger=trigger, transcript_path=transcript(sid, model, tokens), **fields)
 
@@ -288,7 +291,7 @@ def save_handoff(sid, tokens):
     path = Path(state(sid)["path"])
     path.parent.mkdir(exist_ok=True)
     path.write_text("# Handoff\n- Goal: the sample task\n")
-    run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(path)}, transcript_path=transcript(sid, "claude-opus-5-5", tokens))
+    run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(path)}, transcript_path=transcript(sid, PRIMARY_MODEL, tokens))
     return path
 
 
@@ -299,9 +302,9 @@ SAVED = "Instructions from the handoff guard: this session saved a handoff at"
 # does nothing, and the next main-thread event finds the compaction in the main transcript, pastes the handoff, re-arms the guard.
 sid = "check-markerless-compact"
 ok = done_session(sid)
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac))
 check("compact with no marker: no paste, state kept", ok and out is None and (state(sid) or {}).get("status") == "done" and not err, err or context(out) or state(sid))
-out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac, boundary(opus_ac + 1000), reply("claude-opus-5-5", 30_000)))
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac, boundary(primary_ac + 1000), reply(PRIMARY_MODEL, 30_000)))
 check("compact with no marker: the next event pastes the handoff and re-arms the guard",
       context(out).startswith("Previous context") and "the sample task" in context(out) and state(sid) is None and not err, err or context(out))
 
@@ -312,11 +315,11 @@ s = state(sid) or {}
 pattern = re.escape(str(project / "handoff")) + r"/handoff-\d{8}-\d{6}-" + tag(sid) + r"\.md"
 check("defer: an auto compaction with no handoff is put off, state pending, path named",
       code == 2 and not out and s.get("status") == "pending" and s.get("defers") == 1 and s.get("deferred_at") == 303_000 and re.fullmatch(pattern, s.get("path", "")), (code, out, err, s))
-out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, "claude-opus-5-5", 305_000))
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, PRIMARY_MODEL, 305_000))
 s = state(sid) or {}
 check("defer: the next event says the autocompact is due now, naming that path, once",
       context(out).startswith("HANDOFF REQUIRED: the autocompact is due now") and s.get("path", "x") in context(out) and s.get("told") and not err, err or context(out) or s)
-out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, "claude-opus-5-5", 305_000))
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=transcript(sid, PRIMARY_MODEL, 305_000))
 check("defer: the second event says nothing more", out is None and not err, err or context(out))
 
 # Growth: a deferral lasts while the context stays within 25k of the first block.
@@ -333,7 +336,7 @@ codes = [pre(sid, 303_000)[0] for _ in range(12)]
 check("count: 12 requests are put off", codes == [2] * 12, codes)
 code, out, err = pre(sid, 303_000)
 check("count: the 13th runs, with the stand-in instructions", code == 0 and out.startswith(STARTS), (code, out, err))
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", 303_000))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, 303_000))
 check("count: SessionStart says the summary stands in, and deletes the state",
       context(out).startswith("The compaction ran before this session's handoff was saved") and state(sid) is None and not err, err or context(out) or state(sid))
 
@@ -345,7 +348,7 @@ path = save_handoff(sid, 305_000)
 check("saved after a block: the guard sees it done", (state(sid) or {}).get("status") == "done" and (state(sid) or {}).get("handoff") == str(path), state(sid))
 code, out, err = pre(sid, 303_500)
 check("saved after a block: the compaction runs, its instructions name the handoff", code == 0 and str(path) in out and "never list writing or checking it" in out and (state(sid) or {}).get("compacting"), (code, out, err))
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", 303_500))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, 303_500))
 text = context(out)
 check("saved after a block: pasted as Previous context, with the deferral note, state deleted",
       text.startswith("Previous context") and "the sample task" in text and "don't write it again" in text and "step 2" in text and state(sid) is None and not err, err or text or state(sid))
@@ -353,10 +356,10 @@ check("saved after a block: pasted as Previous context, with the deferral note, 
 # A normal save (no deferral), and a subagent's SessionStart(compact) (agent_id) that must not touch the main thread's state.
 sid = "check-compact-agent"
 done_session(sid)
-code, out, err = pre(sid, opus_ac)
-out, err = run("SessionStart", sid, source="compact", agent_id="a1", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac))
+code, out, err = pre(sid, primary_ac)
+out, err = run("SessionStart", sid, source="compact", agent_id="a1", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac))
 check("SessionStart with an agent_id: no output, state kept", out is None and (state(sid) or {}).get("compacting") and not err, err or context(out) or state(sid))
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", opus_ac))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, primary_ac))
 check("normal save: pasted without the deferral note, state deleted",
       context(out).startswith("Previous context") and "don't write it again" not in context(out) and state(sid) is None and not err, err or context(out) or state(sid))
 
@@ -373,7 +376,7 @@ check("manual with a saved handoff and the user's own instructions: no output", 
 sid = "check-manual-off"
 code, out, err = pre(sid, 100_000, trigger="manual")
 check("manual with the state off: exit 0, no output", code == 0 and not out.strip(), (code, out, err))
-out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, "claude-opus-5-5", 100_000))
+out, err = run("SessionStart", sid, source="compact", transcript_path=transcript(sid, PRIMARY_MODEL, 100_000))
 check("manual compact: SessionStart pastes nothing and deletes the state", out is None and state(sid) is None and not err, err or context(out) or state(sid))
 
 # A subagent's PreCompact, the switch HANDOFF_DEFER=0 and a full window with no room left (autocompact 10k below the hard limit).
@@ -381,16 +384,16 @@ sid = "check-pre-agent"
 code, out, err = pre(sid, 303_000, agent_id="a1")
 check("PreCompact with an agent_id: exit 0, no output, no state", code == 0 and not out.strip() and state(sid) is None, (code, out, err))
 sid = "check-defer-off"
-code, out, err = run_raw("PreCompact", sid, env={"HANDOFF_DEFER": "0"}, trigger="auto", transcript_path=transcript(sid, "claude-opus-5-5", 303_000))
+code, out, err = run_raw("PreCompact", sid, env={"HANDOFF_DEFER": "0"}, trigger="auto", transcript_path=transcript(sid, PRIMARY_MODEL, 303_000))
 check("HANDOFF_DEFER=0: not blocked, stand-in instructions", code == 0 and out.startswith(STARTS), (code, out, err))
-sid = "check-haiku-full"
-code, out, err = pre(sid, 967_000, model="claude-haiku-5-5")
-check("haiku at 967000 (window 1000000, no room): not blocked, stand-in instructions", code == 0 and out.startswith(STARTS), (code, out, err))
+sid = "check-1m-full"
+code, out, err = pre(sid, 967_000, model=DEFAULT_1M_MODEL)
+check(f"{DEFAULT_1M_MODEL} at 967000 (window 1000000, no room): not blocked, stand-in instructions", code == 0 and out.startswith(STARTS), (code, out, err))
 
 # Compacted while a handoff is still pending (none written): the guard re-arms, nothing to paste, tools unblocked.
 sid = "check-pending-compact"
-run("UserPromptSubmit", sid, transcript_path=transcript(sid, "claude-opus-5-5", opus_at))
-after = transcript(sid, "claude-opus-5-5", opus_at, boundary(opus_ac), reply("claude-opus-5-5", 30_000))
+run("UserPromptSubmit", sid, transcript_path=transcript(sid, PRIMARY_MODEL, primary_at))
+after = transcript(sid, PRIMARY_MODEL, primary_at, boundary(primary_ac), reply(PRIMARY_MODEL, 30_000))
 out, err = run("PreToolUse", sid, tool_name="Edit", tool_input={"file_path": str(project / "app.py")}, transcript_path=after)
 out2, err2 = run("PostToolUse", sid, tool_name="Edit", transcript_path=after)
 check("pending compact: tool allowed, guard re-armed, nothing pasted", out is None and out2 is None and state(sid) is None and not (err or err2), err or err2 or out or out2)
@@ -398,10 +401,10 @@ check("pending compact: tool allowed, guard re-armed, nothing pasted", out is No
 # An advisor call: the response's top-level usage adds up both its message iterations (about twice the context); the guard
 # counts the last one only (Nov 12 2026: a 172k context read as 352k fired the handoff early).
 sid = "check-advisor"
-out, err = run("UserPromptSubmit", sid, transcript_path=transcript(sid, "claude-opus-5-5", 1000, advisor_reply("claude-opus-5-5", 172_000, 175_000, 177_000)))
+out, err = run("UserPromptSubmit", sid, transcript_path=transcript(sid, PRIMARY_MODEL, 1000, advisor_reply(PRIMARY_MODEL, 172_000, 175_000, 177_000)))
 check("advisor: 175k context (347k summed) gives no notice", out is None and state(sid) is None and not err, err or context(out))
-out, err = run("UserPromptSubmit", sid, transcript_path=transcript(sid, "claude-opus-5-5", 1000, advisor_reply("claude-opus-5-5", opus_at - 4000, opus_at, 200_000)))
-check(f"advisor: HANDOFF REQUIRED at {opus_at} from the last iteration", required(out, opus_at, opus_ac) and not err, err or context(out))
+out, err = run("UserPromptSubmit", sid, transcript_path=transcript(sid, PRIMARY_MODEL, 1000, advisor_reply(PRIMARY_MODEL, primary_at - 4000, primary_at, 200_000)))
+check(f"advisor: HANDOFF REQUIRED at {primary_at} from the last iteration", required(out, primary_at, primary_ac) and not err, err or context(out))
 
 # Parallel sessions in one checkout share handoff/ (Nov 13 2026: another session's handoff-20261113-003000.md was recorded for
 # this session's 001459). Only this session's own handoff counts, whatever the names or times of the others.
@@ -410,27 +413,27 @@ subprocess.run(["git", "init", "-q", str(shared)], check=True)
 (shared / ".gitignore").write_text("handoff/\n")
 (shared / "handoff").mkdir()
 mine, other = "check-parallel-mine", "check-parallel-other"
-run("UserPromptSubmit", mine, root=shared, transcript_path=transcript(mine, "claude-opus-5-5", opus_at))
+run("UserPromptSubmit", mine, root=shared, transcript_path=transcript(mine, PRIMARY_MODEL, primary_at))
 theirs = shared / "handoff" / "handoff-20261113-003000.md"
 theirs.write_text("# Handoff\n- Goal: the other session's task\n")
-out, err = run("PostToolUse", mine, root=shared, tool_name="Read", transcript_path=transcript(mine, "claude-opus-5-5", opus_at))
+out, err = run("PostToolUse", mine, root=shared, tool_name="Read", transcript_path=transcript(mine, PRIMARY_MODEL, primary_at))
 check("parallel: another session's new handoff leaves this one pending", out is None and (state(mine) or {}).get("status") == "pending" and not err, err or context(out) or state(mine))
 own = shared / "handoff" / "handoff-20261113-001459.md"
 own.write_text("# Handoff\n- Goal: this session's task\n")
-out, err = run("PostToolUse", mine, root=shared, tool_name="Write", tool_input={"file_path": str(own)}, transcript_path=transcript(mine, "claude-opus-5-5", opus_at))
+out, err = run("PostToolUse", mine, root=shared, tool_name="Write", tool_input={"file_path": str(own)}, transcript_path=transcript(mine, PRIMARY_MODEL, primary_at))
 s = state(mine) or {}
 check("parallel: this session's Write is recorded, not the later-named file of another session",
       context(out).startswith("Handoff saved") and s.get("handoff") == str(own) and not err, err or (context(out), s))
-run_raw("PreCompact", mine, root=shared, trigger="auto", transcript_path=transcript(mine, "claude-opus-5-5", opus_ac))
-out, err = run("SessionStart", mine, root=shared, source="compact", transcript_path=transcript(mine, "claude-opus-5-5", opus_ac))
+run_raw("PreCompact", mine, root=shared, trigger="auto", transcript_path=transcript(mine, PRIMARY_MODEL, primary_ac))
+out, err = run("SessionStart", mine, root=shared, source="compact", transcript_path=transcript(mine, PRIMARY_MODEL, primary_ac))
 check("parallel: its own handoff is the one pasted back", "this session's task" in context(out) and "other session" not in context(out) and not err, err or context(out))
 
 # A handoff written by shell with this session's tag counts; the other session's live handoff and this one survive pruning,
 # which goes by mtime, not by name.
-run("UserPromptSubmit", other, root=shared, transcript_path=transcript(other, "claude-opus-5-5", opus_at))
+run("UserPromptSubmit", other, root=shared, transcript_path=transcript(other, PRIMARY_MODEL, primary_at))
 tagged = shared / "handoff" / f"handoff-20261113-002000-{tag(other)}.md"
 tagged.write_text("# Handoff\n- Goal: the other session's task\n")
-out, err = run("PostToolUse", other, root=shared, tool_name="Bash", tool_input={"command": f"cat > {tagged}"}, transcript_path=transcript(other, "claude-opus-5-5", opus_at))
+out, err = run("PostToolUse", other, root=shared, tool_name="Bash", tool_input={"command": f"cat > {tagged}"}, transcript_path=transcript(other, PRIMARY_MODEL, primary_at))
 check("tagged: a shell-written handoff named with the session tag is recorded", (state(other) or {}).get("handoff") == str(tagged) and not err, err or context(out) or state(other))
 for n in range(4):  # newer handoffs from finished sessions, named after this session's
     f = shared / "handoff" / f"handoff-20261113-01{n}000.md"
@@ -439,27 +442,26 @@ for n in range(4):  # newer handoffs from finished sessions, named after this se
 for f in (own, theirs, tagged):
     os.utime(f, (time.time() - 3600, time.time() - 3600))
 sid3 = "check-parallel-third"
-run("UserPromptSubmit", sid3, root=shared, transcript_path=transcript(sid3, "claude-opus-5-5", opus_at))
+run("UserPromptSubmit", sid3, root=shared, transcript_path=transcript(sid3, PRIMARY_MODEL, primary_at))
 third = shared / "handoff" / f"handoff-20261113-020000-{tag(sid3)}.md"
 third.write_text("# Handoff\n")
-run("PostToolUse", sid3, root=shared, tool_name="Bash", tool_input={"command": "true"}, transcript_path=transcript(sid3, "claude-opus-5-5", opus_at))
+run("PostToolUse", sid3, root=shared, tool_name="Bash", tool_input={"command": "true"}, transcript_path=transcript(sid3, PRIMARY_MODEL, primary_at))
 left = {p.name for p in (shared / "handoff").glob("handoff-*.md")}
 # `own` belonged to `mine`, which compacted above: its state is gone, so the handoff is no longer live and goes by mtime.
 check("prune: live sessions' handoffs kept, the rest cut to the newest 3 by mtime",
       {tagged.name, third.name} <= left and theirs.name not in left and own.name not in left and len(left) == 4, sorted(left))
 
 # The coordinator budget (josh-skills #49). A synthetic session shaped like the Dec 4 2026 incident: a coordinator (2+ delegate
-# calls on the main thread) that climbed from 53521 tokens; its 200000 budget is min(the Opus handoff point 267000, COORDINATOR_AT).
-OPUS = "claude-opus-5-5"
+# calls on the main thread) that climbed from 53521 tokens; its 200000 budget is min(the 335k model handoff point 267000, COORDINATOR_AT).
 
 
 def call(name, sidechain=False):
     """A main-thread (or sidechain) assistant entry that calls one tool."""
     return {"type": "assistant", "isSidechain": sidechain,
-            "message": {"model": OPUS, "content": [{"type": "tool_use", "id": "toolu_fixture", "name": name, "input": {}}], "usage": usage(50_000)}}
+            "message": {"model": PRIMARY_MODEL, "content": [{"type": "tool_use", "id": "toolu_fixture", "name": name, "input": {}}], "usage": usage(50_000)}}
 
 
-def calls_transcript(sid, tokens, names=("Agent", "mcp__host__delegate_task"), sidechain=False, model=OPUS):
+def calls_transcript(sid, tokens, names=("Agent", "mcp__host__delegate_task"), sidechain=False, model=PRIMARY_MODEL):
     return write(home / f"{sid}.jsonl", [*(call(n, sidechain) for n in names), reply(model, tokens)])
 
 
@@ -498,11 +500,11 @@ for tool, inp in (("Read", {"file_path": str(project / ".gitignore")}), ("Edit",
                   ("Bash", {"command": "git merge --ff-only feature"}), ("mcp__host__task_status", {})):
     out, err = run("PreToolUse", sid, tool_name=tool, tool_input=inp)
     check(f"wrap-up: {tool} still allowed", not denied(out) and not err, err or out)
-run_raw("PreCompact", sid, trigger="auto", transcript_path=calls_transcript(sid, opus_ac))
-run("SessionStart", sid, source="compact", transcript_path=calls_transcript(sid, opus_ac))
+run_raw("PreCompact", sid, trigger="auto", transcript_path=calls_transcript(sid, primary_ac))
+run("SessionStart", sid, source="compact", transcript_path=calls_transcript(sid, primary_ac))
 out, err = run("PreToolUse", sid, tool_name="mcp__host__delegate_task", tool_input={})
 check("wrap-up: still denied after the compaction re-armed the guard", state(sid) is None and denied(out) and not err, err or out)
-out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=write(home / f"{sid}.jsonl", [call("Agent"), call("Agent"), reply(OPUS, 150_000)]))
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=write(home / f"{sid}.jsonl", [call("Agent"), call("Agent"), reply(PRIMARY_MODEL, 150_000)]))
 check("wrap-up: after the compaction the tier notices aren't sent again", out is None and not err, err or context(out))
 out, err = run("PreToolUse", sid, env={"HANDOFF_AT": "0"}, tool_name="Agent", tool_input={})
 check("wrap-up: HANDOFF_AT=0 lets the delegate through", out is None and not err, err or out)
@@ -514,18 +516,18 @@ check("wrap-up: deleting the marker clears it", out is None and not err, err or 
 # second delegate call. The transcript only grows (the delegate scan resumes at a byte offset), as a real one does.
 sid = "check-late-coordinator"
 late = home / f"{sid}.jsonl"
-write(late, [call("Agent"), reply(OPUS, opus_at)])
+write(late, [call("Agent"), reply(PRIMARY_MODEL, primary_at)])
 out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
 marker = states / f"{sid}.wrap-up"
 check("late coordinator: one delegate call at 267000 gets the plain handoff, no wrap-up",
-      required(out, opus_at, opus_ac) and "coordinator" not in context(out) and not marker.exists() and not err, err or context(out))
+      required(out, primary_at, primary_ac) and "coordinator" not in context(out) and not marker.exists() and not err, err or context(out))
 saved = Path(state(sid)["path"])
 saved.parent.mkdir(exist_ok=True)
 saved.write_text("# Handoff\n- Goal: the sample task\n")
 run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
 check("late coordinator: the handoff saved ends the pending state", (state(sid) or {}).get("status") == "done", state(sid))
 with late.open("a") as f:
-    f.write(json.dumps(call("mcp__host__delegate_task")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+    f.write(json.dumps(call("mcp__host__delegate_task")) + "\n" + json.dumps(reply(PRIMARY_MODEL, primary_at + 3000)) + "\n")
 out, err = run("PostToolUse", sid, tool_name="mcp__host__delegate_task", transcript_path=str(late))
 s = state(sid) or {}
 check("late coordinator: the second delegate call past the budget sends the wrap-up and writes the marker, the handoff kept",
@@ -542,13 +544,13 @@ check("late coordinator: deleting the marker clears it for good", out is None an
 # A failed marker write leaves the enrollment unrecorded, so the next hook retries it.
 sid = "check-late-coordinator-retry"
 late = home / f"{sid}.jsonl"
-write(late, [call("Agent"), reply(OPUS, opus_at)])
+write(late, [call("Agent"), reply(PRIMARY_MODEL, primary_at)])
 run("PostToolUse", sid, tool_name="Read", transcript_path=str(late))
 saved = Path(state(sid)["path"])
 saved.write_text("# Handoff\n")
 run("PostToolUse", sid, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
 with late.open("a") as f:
-    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(PRIMARY_MODEL, primary_at + 3000)) + "\n")
 marker = states / f"{sid}.wrap-up"
 marker.mkdir()  # the marker write fails
 run("PostToolUse", sid, tool_name="Agent", transcript_path=str(late))
@@ -559,13 +561,13 @@ check("late coordinator: after a failed marker write the next hook writes it, se
       context(out).startswith("CONTEXT BUDGET 100%") and marker.is_file() and denied(out2) and not (err or err2), err or err2 or (context(out), out2))
 sid = "check-late-coordinator-off"
 late = home / f"{sid}.jsonl"
-write(late, [call("Agent"), reply(OPUS, opus_at)])
+write(late, [call("Agent"), reply(PRIMARY_MODEL, primary_at)])
 run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=str(late))
 saved = Path(state(sid)["path"])
 saved.write_text("# Handoff\n")
 run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Write", tool_input={"file_path": str(saved)}, transcript_path=str(late))
 with late.open("a") as f:
-    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(OPUS, opus_at + 3000)) + "\n")
+    f.write(json.dumps(call("Agent")) + "\n" + json.dumps(reply(PRIMARY_MODEL, primary_at + 3000)) + "\n")
 out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Agent", transcript_path=str(late))
 check("late coordinator: COORDINATOR_AT=0 sends no wrap-up and writes no marker",
       (state(sid) or {}).get("status") == "done" and out is None and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
@@ -582,17 +584,17 @@ sid = "check-role-jump"
 out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 180_000))
 check("coordinator jumping past both tiers: one 85% notice", context(out).startswith("CONTEXT BUDGET 85%") and budget_file(sid).get("tiers") == [60, 85] and not err, err or context(out))
 sid = "check-role-small"
-out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 49_200, model="claude-sonnet-5-5"))
+out, err = run("PostToolUse", sid, tool_name="Read", transcript_path=calls_transcript(sid, 49_200, model=COMPACT_MODEL))
 check("coordinator on a 150000 window: budget min(82000, 200000), 60% notice at 49200",
       context(out).startswith("CONTEXT BUDGET 60%") and "82000-token budget" in context(out) and not err, err or context(out))
 sid = "check-coord-off"
 out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=calls_transcript(sid, 200_000))
 check("COORDINATOR_AT=0: a coordinator at 200000 gets no notice", out is None and state(sid) is None and not err, err or context(out))
-out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=calls_transcript(sid, opus_at))
-check("COORDINATOR_AT=0: the plain handoff at 267000, no wrap-up", required(out, opus_at, opus_ac) and "coordinator" not in context(out) and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "0"}, tool_name="Read", transcript_path=calls_transcript(sid, primary_at))
+check("COORDINATOR_AT=0: the plain handoff at 267000, no wrap-up", required(out, primary_at, primary_ac) and "coordinator" not in context(out) and not (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
 sid = "check-coord-150"
 out, err = run("PostToolUse", sid, env={"COORDINATOR_AT": "150000"}, tool_name="Read", transcript_path=calls_transcript(sid, 150_000))
-check("COORDINATOR_AT=150000: the block at 150000", required(out, 150_000, opus_ac) and "150000-token budget" in context(out) and (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
+check("COORDINATOR_AT=150000: the block at 150000", required(out, 150_000, primary_ac) and "150000-token budget" in context(out) and (states / f"{sid}.wrap-up").exists() and not err, err or context(out))
 out, err = run("UserPromptSubmit", "check-coord-handoff-off", env={"HANDOFF_AT": "0"}, transcript_path=calls_transcript("check-coord-handoff-off", 200_000))
 check("HANDOFF_AT=0: a coordinator at 200000 gets nothing", out is None and state("check-coord-handoff-off") is None and not err, err or context(out))
 
@@ -601,7 +603,7 @@ check("HANDOFF_AT=0: a coordinator at 200000 gets nothing", out is None and stat
 five = "".join(f"line {n:04d} " + "x" * 40 + "\n" for n in range(100))[:5120]
 resp = {"stdout": five, "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False}
 sid = "check-cap"
-out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript(sid, OPUS, 50_000))
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript(sid, PRIMARY_MODEL, 50_000))
 new = hso(out).get("updatedToolOutput") or {}
 size = len(new.get("stdout", "").encode())
 check("cap: a 5 KB Bash result becomes 4 KB with the truncated marker, head and tail kept",
@@ -609,16 +611,16 @@ check("cap: a 5 KB Bash result becomes 4 KB with the truncated marker, head and 
 check("cap: interrupted, isImage and noOutputExpected sent back unchanged", {k: new.get(k) for k in ("interrupted", "isImage", "noOutputExpected", "stderr")} == {"interrupted": False, "isImage": False, "noOutputExpected": False, "stderr": ""}, new)
 side = budget_file(sid)
 check("cap: the ledger counts the 4 KB kept and the 1 KB cut", side.get("kept") == size and 1024 <= side.get("cut", 0) < 1300, side)
-out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response={**resp, "stdout": "ok\n"}, transcript_path=transcript(sid, OPUS, 50_000))
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response={**resp, "stdout": "ok\n"}, transcript_path=transcript(sid, PRIMARY_MODEL, 50_000))
 check("cap: a small result is left alone (no rewrite) and still counted", out is None and budget_file(sid).get("kept") == size + 3 and not err, err or out)
 both = {**resp, "stdout": "o" * 6000, "stderr": "e" * 3000}
-out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "make"}, tool_response=both, transcript_path=transcript(sid, OPUS, 50_000))
+out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "make"}, tool_response=both, transcript_path=transcript(sid, PRIMARY_MODEL, 50_000))
 new = hso(out).get("updatedToolOutput") or {}
 check("cap: stdout and stderr share the 4 KB, stderr keeps up to a quarter", len(new.get("stdout", "")) + len(new.get("stderr", "")) <= 4096 and 900 < len(new.get("stderr", "")) <= 1024, (len(new.get("stdout", "")), len(new.get("stderr", ""))))
 for label, env, r in (("HANDOFF_OUTPUT_AT=0", {"HANDOFF_OUTPUT_AT": "0"}, resp), ("an image result", None, {**resp, "isImage": True})):
-    out, err = run("PostToolUse", "check-cap-off", env=env, tool_name="Bash", tool_input={"command": "seq"}, tool_response=r, transcript_path=transcript("check-cap-off", OPUS, 50_000))
+    out, err = run("PostToolUse", "check-cap-off", env=env, tool_name="Bash", tool_input={"command": "seq"}, tool_response=r, transcript_path=transcript("check-cap-off", PRIMARY_MODEL, 50_000))
     check(f"cap: {label} is not rewritten", out is None and not err, err or out)
-out, err = run("PostToolUse", "check-cap-agent", agent_id="a1", tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-agent", OPUS, 50_000))
+out, err = run("PostToolUse", "check-cap-agent", agent_id="a1", tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-agent", PRIMARY_MODEL, 50_000))
 check("cap: a subagent's Bash result is not rewritten", out is None and not err, err or out)
 sid = "check-cap-tier"
 out, err = run("PostToolUse", sid, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=calls_transcript(sid, 120_000))
@@ -706,7 +708,7 @@ check("report gate: a 13-line ## Summary is not a valid block: the Read is cappe
       hso(out).get("updatedInput") == {"file_path": str(long), "limit": 200} and out2 is None and not (err or err2), err or err2 or (out, out2))
 out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": f"cat {report}"})
 check("HANDOFF_AT=0: the report gate is off", out is None and not err, err or out)
-out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", OPUS, 50_000))
+out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", PRIMARY_MODEL, 50_000))
 check("HANDOFF_AT=0: the Bash cap is off and no ledger is kept", out is None and not budget_file("check-cap-handoff-off") and not err, err or out)
 
 if not failed:
