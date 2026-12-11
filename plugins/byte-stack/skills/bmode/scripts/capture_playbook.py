@@ -66,15 +66,16 @@ LOCAL_PATH_PATTERNS = (
 WEB_URL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9+./\\-])"
     r"[Hh][Tt][Tt][Pp][Ss]?://"
-    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*|\[[0-9A-Fa-f:]+\])"
-    r"(?::[0-9]{1,5})?"
+    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
+    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
+    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
     r"(?:/[A-Za-z0-9._~-]+)*/?"
     r"(?=$|[\s)'\"`\]}>,;|&?#])"
 )
 _HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
 _WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\(?:[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?)?")
 _NON_REL_HOME_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|#))"
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
     r"[^\s'\"`<>|;,)\]}]+"
 )
 SECRET_PATTERNS = (
@@ -86,9 +87,11 @@ SECRET_PATTERNS = (
 )
 
 
-def has_local_path(text):
+def has_local_path(text, *, allow_relative=False):
     """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
     masked = WEB_URL_PATTERN.sub(" ", text)
+    if not allow_relative and any(pat.search(masked) for pat in LOCAL_PATH_PATTERNS):
+        return True
     return bool(_WIN_HOME_RE.search(masked)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(masked))
 
 
@@ -450,7 +453,7 @@ def plan_write(existing_text, rendered, *, target_label, update, force):
 
 _UNSET = object()
 LOCK_UNSUPPORTED_ERRNOS = frozenset(
-    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK")
+    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
     for code in (getattr(errno, name, None),) if code is not None
 )
 
@@ -470,19 +473,23 @@ def _dir_lock(directory):
         yield
         return
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(directory), flags)
     try:
+        fd = os.open(str(directory), flags)
+    except OSError as err:
+        raise OSError(err.errno, "cannot lock the target directory") from None
+    try:
+        locked = False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
         except OSError as err:
             if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
-                raise
-            yield
-            return
+                raise OSError(err.errno, "cannot lock the target directory") from None
         try:
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 

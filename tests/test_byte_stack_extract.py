@@ -3,6 +3,7 @@ import ast
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -1942,6 +1943,15 @@ class ExtractAssetsTests(unittest.TestCase):
             ("backslash-escape", "https://example.test/health\\/home/alice/x/"),
             ("win-drive-in-url", "https://example.test/C:\\Users\\alice\\repo"),
             ("double-slash-path", "https://example.test//home/alice/x/"),
+            ("flag-include-home", "gcc -I/home/alice/include -o out main.c"),
+            ("flag-lib-users", "ld -L/Users/alice/lib/x"),
+            ("flag-output-home", "curl -o/home/alice/bin/check https://example.test/x"),
+            ("query-word-home", "see https://example.test/docs?next/home/alice/x/"),
+            ("bad-ipv6-host", "https://[:]/home/alice/y"),
+            ("bad-port-host", "https://example.test:99999/home/alice/y"),
+        )
+        write_only_hostile_cases = (
+            ("word-prefixed-home", "cp a foo/home/alice/x/"),
         )
         # 1) Inventory withholding: every hostile neighbour is withheld, none leaks to stdout.
         self.add_tracked_file(
@@ -1971,8 +1981,8 @@ class ExtractAssetsTests(unittest.TestCase):
                 self.assertIn("<local-path>", trig)
         (self.local / "playbooks/redact-check.md").unlink()
 
-        # 3) Write validation: every hostile neighbour is rejected across all four asset kinds.
-        for name, val in hostile_cases:
+        # 3) Write validation: every hostile neighbour (including word-prefixed home paths) is rejected across all four asset kinds.
+        for name, val in hostile_cases + write_only_hostile_cases:
             for cand in (
                 make_playbook_candidate(key="hostile-pb.md", steps=[f"Run {val}"]),
                 make_workflow_candidate(key="hostile-wf.md", steps=[f"Run {val}"]),
@@ -2007,7 +2017,20 @@ class ExtractAssetsTests(unittest.TestCase):
                 self.assertIn("secret", out.stdout + out.stderr)
                 self.assertNotIn(secret_tok, out.stdout + out.stderr)
 
-        # 5) Older installed bmode without new capture_playbook constants/helpers still works cleanly (no AttributeError).
+        # 5) Shared pattern and errno parity between extract_assets.py and capture_playbook.py.
+        extract_mod = runpy.run_path(str(self.extract_script))
+        capture_mod = runpy.run_path(str(self.bmode_dir / "scripts/capture_playbook.py"))
+        self.assertEqual(extract_mod["_WEB_URL_RE"].pattern, capture_mod["WEB_URL_PATTERN"].pattern)
+        self.assertEqual(extract_mod["_NON_REL_HOME_RE"].pattern, capture_mod["_NON_REL_HOME_RE"].pattern)
+        self.assertEqual(extract_mod["_HOME_SEGMENT_RE"].pattern, capture_mod["_HOME_SEGMENT_RE"].pattern)
+        self.assertEqual(extract_mod["_WIN_HOME_RE"].pattern, capture_mod["_WIN_HOME_RE"].pattern)
+        self.assertEqual(
+            [p.pattern for p in extract_mod["_LOCAL_PATH_PATTERNS"]],
+            [p.pattern for p in capture_mod["LOCAL_PATH_PATTERNS"]],
+        )
+        self.assertEqual(extract_mod["LOCK_UNSUPPORTED_ERRNOS"], capture_mod["LOCK_UNSUPPORTED_ERRNOS"])
+
+        # 6) Older installed bmode without new capture_playbook constants/helpers still works cleanly (no AttributeError).
         old_bmode = self.temp / "old-bmode"
         shutil.copytree(self.bmode_dir, old_bmode)
         old_cap_path = old_bmode / "scripts/capture_playbook.py"
@@ -2060,34 +2083,48 @@ class ExtractAssetsTests(unittest.TestCase):
         v1_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter one version.\n")
         v2_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter two version.\n")
         p1_at_replace = self.temp / "p1_at_replace"
-        p2_launched = self.temp / "p2_launched"
+        p2_at_flock = self.temp / "p2_at_flock"
 
         # Writer 1 pauses immediately before os.replace (after the byte comparison).
-        # Without a lock around compare+replace, Writer 2 writes v2 during the pause and
-        # Writer 1 then clobbers v2 with v1 while both exit 0. With an advisory directory
-        # lock, Writer 2 blocks until Writer 1 finishes and then exits 3 (conflict).
+        # Writer 2 completes preflight and signals immediately before entering flock.
+        # With the parent-directory lock held, Writer 2 blocks until Writer 1 replaces
+        # and releases, then detects the changed target and exits 3 (conflict).
         p1_helper = (
             "import os, runpy, sys, time\n"
             "from pathlib import Path\n"
             "from unittest.mock import patch\n"
-            "cli, ready, launched = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+            "cli, ready, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
             "m = runpy.run_path(str(cli))\n"
             "real_replace = os.replace\n"
             "def slow_replace(src, dst):\n"
             "    ready.write_text('1', encoding='utf-8')\n"
             "    deadline = time.monotonic() + 5.0\n"
-            "    while not launched.exists() and time.monotonic() < deadline:\n"
-            "        time.sleep(0.01)\n"
-            "    time.sleep(0.25)\n"
+            "    while not p2_waiting.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.005)\n"
             "    return real_replace(src, dst)\n"
             "with patch('os.replace', side_effect=slow_replace):\n"
             "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
             "    sys.exit(m['cmd_write'](args))\n"
         )
+        p2_helper = (
+            "import fcntl, runpy, sys\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "cli, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2])\n"
+            "m = runpy.run_path(str(cli))\n"
+            "real_flock = fcntl.flock\n"
+            "def signal_flock(fd, op):\n"
+            "    if op == fcntl.LOCK_EX:\n"
+            "        p2_waiting.write_text('1', encoding='utf-8')\n"
+            "    return real_flock(fd, op)\n"
+            "with patch('fcntl.flock', side_effect=signal_flock):\n"
+            "    args = m['build_parser']().parse_args(sys.argv[3:])\n"
+            "    sys.exit(m['cmd_write'](args))\n"
+        )
         p1 = subprocess.Popen(
             [
                 sys.executable, "-I", "-c", p1_helper,
-                str(self.extract_script), str(p1_at_replace), str(p2_launched),
+                str(self.extract_script), str(p1_at_replace), str(p2_at_flock),
                 "write", "--stdin", "--json", "--cwd", str(self.repo),
                 "--approve", v1_cand["id"], "--force", v1_cand["id"],
             ],
@@ -2103,12 +2140,13 @@ class ExtractAssetsTests(unittest.TestCase):
         import time
         deadline = time.monotonic() + 5.0
         while not p1_at_replace.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
+            time.sleep(0.005)
         self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
 
         p2 = subprocess.Popen(
             [
-                sys.executable, "-I", str(self.extract_script),
+                sys.executable, "-I", "-c", p2_helper,
+                str(self.extract_script), str(p2_at_flock),
                 "write", "--stdin", "--json", "--cwd", str(self.repo),
                 "--approve", v2_cand["id"], "--force", v2_cand["id"],
             ],
@@ -2120,11 +2158,11 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         p2.stdin.write(json.dumps(envelope(v2_cand)))
         p2.stdin.close()
-        p2_launched.write_text("1", encoding="utf-8")
 
         p1_out, p1_err = p1.communicate(timeout=10)
         p2_out, p2_err = p2.communicate(timeout=10)
 
+        self.assertTrue(p2_at_flock.exists(), "Writer 2 did not reach flock")
         self.assertEqual(p1.returncode, 0, p1_err + p1_out)
         self.assertEqual(p2.returncode, 3, p2_err + p2_out)
         self.assertEqual(json.loads(p2_out)["results"][0]["status"], "conflict")
@@ -2171,6 +2209,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertEqual(fresh_out["results"][0]["verdict"], "new")
         self.assertEqual(fresh_out["results"][0]["status"], "create")
+        self.assertEqual(fresh_out.get("skipped_catalog_entries"), [".byte-stack/references/big-corrupt.md"])
 
         # Candidate matching big-valid.md's title/trigger IS blocked as duplicates-catalog.
         dup_cand = make_reference_candidate(

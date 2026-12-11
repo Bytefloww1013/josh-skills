@@ -141,8 +141,15 @@ class CapturePlaybookTests(unittest.TestCase):
             (json.dumps(sample_payload(steps=["Open file:///home/alice/x/"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=["Open file://localhost/home/alice/x/"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=["Open https://example.test/docs?next=/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test/docs?next/home/alice/x/"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=["Open https://example.test/health%7C/home/alice/x/"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=[r"Open https://example.test/C:\Users\alice\x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run gcc -I/home/alice/include -o out main.c"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run ld -L/Users/alice/lib/x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run curl -o/home/alice/bin/check https://example.test/x"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Run cp a foo/home/alice/x/"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://[:]/home/alice/y"])), "machine-local home path"),
+            (json.dumps(sample_payload(steps=["Open https://example.test:99999/home/alice/y"])), "machine-local home path"),
             (json.dumps(sample_payload(steps=["Read https://example.test/home/ghp_1234567890abcdefghij"])), "secret"),
             (json.dumps(sample_payload(steps=["Export token ghp_1234567890abcdefghij"])), "secret"),
             (json.dumps(sample_payload(steps=["Export key sk-1234567890abcdefghij"])), "secret"),
@@ -359,30 +366,44 @@ class CapturePlaybookTests(unittest.TestCase):
         v1_payload = sample_payload(title="Release notes writer one")
         v2_payload = sample_payload(title="Release notes writer two")
         p1_at_replace = self.temp / "cap_p1_ready"
-        p2_launched = self.temp / "cap_p2_launched"
+        p2_at_flock = self.temp / "cap_p2_at_flock"
 
         p1_helper = (
             "import os, runpy, sys, time\n"
             "from pathlib import Path\n"
             "from unittest.mock import patch\n"
-            "cli, ready, launched = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+            "cli, ready, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
             "m = runpy.run_path(str(cli))\n"
             "real_replace = os.replace\n"
             "def slow_replace(src, dst):\n"
             "    ready.write_text('1', encoding='utf-8')\n"
             "    deadline = time.monotonic() + 5.0\n"
-            "    while not launched.exists() and time.monotonic() < deadline:\n"
-            "        time.sleep(0.01)\n"
-            "    time.sleep(0.25)\n"
+            "    while not p2_waiting.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.005)\n"
             "    return real_replace(src, dst)\n"
             "with patch('os.replace', side_effect=slow_replace):\n"
             "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
             "    sys.exit(m['cmd_write'](args))\n"
         )
+        p2_helper = (
+            "import fcntl, runpy, sys\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "cli, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2])\n"
+            "m = runpy.run_path(str(cli))\n"
+            "real_flock = fcntl.flock\n"
+            "def signal_flock(fd, op):\n"
+            "    if op == fcntl.LOCK_EX:\n"
+            "        p2_waiting.write_text('1', encoding='utf-8')\n"
+            "    return real_flock(fd, op)\n"
+            "with patch('fcntl.flock', side_effect=signal_flock):\n"
+            "    args = m['build_parser']().parse_args(sys.argv[3:])\n"
+            "    sys.exit(m['cmd_write'](args))\n"
+        )
         p1 = subprocess.Popen(
             [
                 sys.executable, "-I", "-c", p1_helper,
-                str(self.capture_script), str(p1_at_replace), str(p2_launched),
+                str(self.capture_script), str(p1_at_replace), str(p2_at_flock),
                 "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
             ],
             cwd=self.nested,
@@ -397,12 +418,13 @@ class CapturePlaybookTests(unittest.TestCase):
         import time
         deadline = time.monotonic() + 5.0
         while not p1_at_replace.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
+            time.sleep(0.005)
         self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
 
         p2 = subprocess.Popen(
             [
-                sys.executable, "-I", str(self.capture_script),
+                sys.executable, "-I", "-c", p2_helper,
+                str(self.capture_script), str(p2_at_flock),
                 "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
             ],
             cwd=self.nested,
@@ -413,10 +435,10 @@ class CapturePlaybookTests(unittest.TestCase):
         )
         p2.stdin.write(json.dumps(v2_payload))
         p2.stdin.close()
-        p2_launched.write_text("1", encoding="utf-8")
 
         p1_out, p1_err = p1.communicate(timeout=10)
         p2_out, p2_err = p2.communicate(timeout=10)
+        self.assertTrue(p2_at_flock.exists(), "Writer 2 did not reach flock")
 
         self.assertEqual(p1.returncode, 0, p1_err + p1_out)
         self.assertEqual(p2.returncode, 3, p2_err + p2_out)

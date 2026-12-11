@@ -30,7 +30,7 @@ Only after the user accepts (or invokes `capture-playbook` directly), build a JS
 - `use_when`: single-line routing trigger (10-200 chars; required for `playbooks`)
 - `prerequisites` (optional list), `steps` (1-15 items), `verification` (1-10 items), `guardrails` (optional list)
 
-Keep secrets, tokens, private keys, and machine-local home paths (`/home/...`, `/Users/...`, `C:\Users\...`) out of every field, and keep scalar strings single-line without `---`.
+Keep secrets, tokens, private keys, and machine-local home paths (`/home/...`, `/Users/...`, `C:\Users\...`) out of every field, and keep scalar strings single-line without `---`. Valid `http://` and `https://` URLs with a valid host, optional port `1..65535`, and unreserved path characters pass even when a path segment reads like `/home/...` or `/Users/...`; secrets inside URLs and home paths outside valid web URLs still fail.
 
 ## Preview, confirm, and write
 

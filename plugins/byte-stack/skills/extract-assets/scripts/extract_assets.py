@@ -43,16 +43,22 @@ _PEM_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 _BULLET_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
 _WS_RE = re.compile(r"[ \t\r\n]*")
 
+_LOCAL_PATH_PATTERNS = (
+    re.compile(r"/home/[A-Za-z0-9._-]+/"),
+    re.compile(r"/Users/[A-Za-z0-9._-]+/"),
+    re.compile(r"[A-Za-z]:\\Users\\"),
+)
 _WEB_URL_RE = re.compile(
     r"(?<![A-Za-z0-9+./\\-])"
     r"[Hh][Tt][Tt][Pp][Ss]?://"
-    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*|\[[0-9A-Fa-f:]+\])"
-    r"(?::[0-9]{1,5})?"
+    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
+    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
+    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
     r"(?:/[A-Za-z0-9._~-]+)*/?"
     r"(?=$|[\s)'\"`\]}>,;|&?#])"
 )
 _NON_REL_HOME_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|#))"
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
     r"[^\s'\"`<>|;,)\]}]+"
 )
 _HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
@@ -62,7 +68,7 @@ LINK_FALLBACK_ERRNOS = frozenset(
     for code in (getattr(errno, name, None),) if code is not None
 )
 LOCK_UNSUPPORTED_ERRNOS = frozenset(
-    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK")
+    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
     for code in (getattr(errno, name, None),) if code is not None
 )
 
@@ -165,7 +171,7 @@ def load_bmode(bmode_arg):
 
 
 def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=()):
-    """Build (root_pats, secret_pats) for whole-path prefix, secret, and home-path sanitization."""
+    """Build (root_pats, secret_pats, bmode_capture) for whole-path prefix, secret, and home-path sanitization."""
     root_pats, seen = [], set()
     for path_obj, token in ((repo, "<repo>"), (bmode_dir, "<bmode>"), *((p, "<cwd>") for p in extra_paths)):
         if path_obj is None:
@@ -180,38 +186,46 @@ def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=
     return root_pats, (bmode_capture.SECRET_PATTERNS if bmode_capture is not None else ()), bmode_capture
 
 
-def _segment_has_local_path(segment):
+def _segment_has_local_path(segment, allow_relative=False):
+    if not allow_relative and any(pat.search(segment) for pat in _LOCAL_PATH_PATTERNS):
+        return True
     return bool(_WIN_HOME_RE.search(segment)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(segment))
 
 
-def _has_local_path(text, bmode_capture=None):
+def _has_local_path(text, bmode_capture=None, *, allow_relative=False):
     """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
     if bmode_capture is not None:
         cap_fn = getattr(bmode_capture, "has_local_path", None)
         if callable(cap_fn):
-            return cap_fn(text)
+            try:
+                return cap_fn(text, allow_relative=allow_relative)
+            except TypeError:
+                return cap_fn(text)
     web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
-    return _segment_has_local_path(web_url_re.sub(" ", text))
+    return _segment_has_local_path(web_url_re.sub(" ", text), allow_relative=allow_relative)
 
 
-def _redact_local_paths_segment(segment):
-    out = _WIN_HOME_RE.sub("<local-path>", segment)
-    return _NON_REL_HOME_RE.sub(lambda m: "<local-path>" if _HOME_SEGMENT_RE.search(m.group()) else m.group(), out)
+def _redact_local_paths_segment(segment, bmode_capture=None):
+    win_home_re = getattr(bmode_capture, "_WIN_HOME_RE", _WIN_HOME_RE) if bmode_capture is not None else _WIN_HOME_RE
+    non_rel_re = getattr(bmode_capture, "_NON_REL_HOME_RE", _NON_REL_HOME_RE) if bmode_capture is not None else _NON_REL_HOME_RE
+    home_seg_re = getattr(bmode_capture, "_HOME_SEGMENT_RE", _HOME_SEGMENT_RE) if bmode_capture is not None else _HOME_SEGMENT_RE
+    out = win_home_re.sub("<local-path>", segment)
+    return non_rel_re.sub(lambda m: "<local-path>" if home_seg_re.search(m.group()) else m.group(), out)
 
 
-def _redact_local_paths(text, web_url_re=_WEB_URL_RE):
+def _redact_local_paths(text, web_url_re=_WEB_URL_RE, bmode_capture=None):
     parts, last = [], 0
     for m in web_url_re.finditer(text):
-        parts.append(_redact_local_paths_segment(text[last:m.start()]))
+        parts.append(_redact_local_paths_segment(text[last:m.start()], bmode_capture))
         parts.append(m.group())
         last = m.end()
-    parts.append(_redact_local_paths_segment(text[last:]))
+    parts.append(_redact_local_paths_segment(text[last:], bmode_capture))
     return "".join(parts)
 
 
 def _contains_sensitive(text, sanitizer):
     root_pats, secret_pats, bmode_capture = sanitizer
-    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in secret_pats) or _has_local_path(text, bmode_capture)
+    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in secret_pats) or _has_local_path(text, bmode_capture, allow_relative=True)
 
 
 def _sanitize_str(text, sanitizer):
@@ -222,7 +236,7 @@ def _sanitize_str(text, sanitizer):
     for pat in secret_pats:
         out = pat.sub("<redacted-secret>", out)
     web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
-    return _redact_local_paths(out, web_url_re)
+    return _redact_local_paths(out, web_url_re, bmode_capture)
 
 
 def _redact_diff(diff_text, sanitizer):
@@ -312,7 +326,7 @@ def _check_utf8(label, text, errors):
 
 def _check_safety_patterns(bmode_capture, label, text, errors, tracked_path=False):
     """Apply the single local-path and secret rule shared across inventory, output redaction, and write."""
-    if _has_local_path(text, bmode_capture):
+    if _has_local_path(text, bmode_capture, allow_relative=tracked_path):
         errors.append(f"{label} must not contain a machine-local home path")
     if bmode_capture is not None and any(p.search(text) for p in bmode_capture.SECRET_PATTERNS):
         errors.append(f"{label} appears to contain a secret or credential")
@@ -367,7 +381,7 @@ def exclusion_reason(rel_path, mode, bmode_capture=None):
     ):
         return "secret_file"
     if any(pat.search(part) for part in parts for pat in MACHINE_LOCAL_PATTERNS) or (
-        bmode_capture is not None and _has_local_path(rel_path, bmode_capture)
+        bmode_capture is not None and _has_local_path(rel_path, bmode_capture, allow_relative=True)
     ):
         return "machine_local"
     return None
@@ -1252,6 +1266,7 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_captu
     """Collect bundled entries, repo .byte-stack entries, and steering lines/tokens."""
     bundled_by_kind = read_bundled_catalog(bmode_assets, bmode_dir)
     catalog_entries = [entry for entries in bundled_by_kind.values() for entry in entries.values()]
+    skipped_catalog = []
 
     for kind in bmode_assets.KINDS:
         r_base = bmode_assets.checked(repo, [".byte-stack", kind])
@@ -1265,8 +1280,10 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_captu
                 try:
                     origin, _ = bmode_assets.resolve(repo, kind, key, bmode_dir)
                 except (OSError, ValueError, KeyError):
+                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
                     continue
                 if origin != "repo":
+                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
                     continue
             sha, trigger, title = None, "", ""
             if st.st_size <= MAX_CONTENT_BYTES:
@@ -1284,6 +1301,7 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_captu
                     try:
                         trigger = bmode_assets.inspect_file(path, kind)
                     except (OSError, ValueError):
+                        skipped_catalog.append(f".byte-stack/{kind}/{key}")
                         continue
             catalog_entries.append({"origin": "repo", "kind": kind, "key": key, "trigger": trigger, "title": title, "content_sha256": sha, "tokens": _catalog_tokens(kind, title, trigger)})
 
@@ -1318,6 +1336,7 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_captu
 
     return {
         "bundled": bundled_by_kind, "catalog_entries": catalog_entries,
+        "skipped_catalog": sorted(skipped_catalog),
         "skipped_steering": sorted(skipped_steering),
         "steering_lines": steering_lines, "steering_sources": steering_sources,
     }
@@ -1413,19 +1432,23 @@ def _dir_lock(directory):
         yield
         return
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(directory), flags)
     try:
+        fd = os.open(str(directory), flags)
+    except OSError as err:
+        raise OSError(err.errno, "cannot lock the target directory") from None
+    try:
+        locked = False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
         except OSError as err:
             if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
-                raise
-            yield
-            return
+                raise OSError(err.errno, "cannot lock the target directory") from None
         try:
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -1719,6 +1742,7 @@ def cmd_write(args):
 
     exit_code = 3 if had_conflict else 0
     skipped_steering = dedupe_ctx["skipped_steering"]
+    skipped_catalog = dedupe_ctx["skipped_catalog"]
     if args.json:
         payload = {
             "dry_run": args.dry_run, "results": results, "schema_version": SCHEMA_VERSION,
@@ -1726,6 +1750,8 @@ def cmd_write(args):
         }
         if skipped_steering:
             payload["skipped_steering_files"] = skipped_steering
+        if skipped_catalog:
+            payload["skipped_catalog_entries"] = skipped_catalog
         _emit(payload, sanitizer, as_json=True)
     else:
         clean_results, out_lines, prefix = _sanitize_value(results, sanitizer), [], ("dry-run " if args.dry_run else "")
@@ -1737,7 +1763,12 @@ def cmd_write(args):
                 out_lines.append(item["diff"].rstrip("\n"))
         if skipped_steering:
             label = "skipped steering file" if len(skipped_steering) == 1 else "skipped steering files"
-            out_lines.append(f"warning: {label}: " + ", ".join(skipped_steering))
+            safe_steering = [p.replace("\r", " ").replace("\n", " ") for p in skipped_steering]
+            out_lines.append(f"warning: {label}: " + ", ".join(safe_steering))
+        if skipped_catalog:
+            label = "skipped catalog entry" if len(skipped_catalog) == 1 else "skipped catalog entries"
+            safe_catalog = [p.replace("\r", " ").replace("\n", " ") for p in skipped_catalog]
+            out_lines.append(f"warning: {label}: " + ", ".join(safe_catalog))
         if out_lines:
             _emit("\n".join(out_lines), sanitizer)
     return exit_code
