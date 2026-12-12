@@ -472,10 +472,9 @@ def options(args, kind):
             yield None, arg, i
 
 
-def runner_targets(segment):
-    """What one shell command runs as tests: ("suite", []) for the whole suite from where it runs,
-    ("targets", [args]) for named modules or files, ("filtered", []) when an option or a start folder
-    runs part of the tests, or None when the command runs no test runner."""
+def test_runner(segment):
+    """The test runner one shell command starts, with the arguments it reads: ("unittest", args),
+    ("pytest", args), ("script", [file]) for a test file run as a script, or None."""
     try:
         argv = shlex.split(segment)
     except ValueError:
@@ -486,24 +485,39 @@ def runner_targets(segment):
         return None
     program = Path(argv[0]).name
     if program == "pytest":
-        kind, rest = "pytest", argv[1:]
-    elif PYTHON.fullmatch(program):
-        args = argv[1:]
-        for name, value, after in options(args, "python"):
-            if name == "-m":
-                kind, rest = value, args[after:]
-                break
-            if name is None or name == "-c":
-                # A script, or code from the command line: a test file named as the script runs alone.
-                if name is None and value.endswith(".py") and "test" in Path(value).name:
-                    return "targets", [value]
-                return None
-        else:
-            return None
-        if kind not in ("unittest", "pytest"):
-            return None
-    else:
+        return "pytest", argv[1:]
+    if not PYTHON.fullmatch(program):
         return None
+    args = argv[1:]
+    for name, value, after in options(args, "python"):
+        if name == "-m":
+            return (value, args[after:]) if value in ("unittest", "pytest") else None
+        if name is None or name == "-c":
+            # A script, or code from the command line: a test file named as the script runs alone.
+            if name is None and value.endswith(".py") and "test" in Path(value).name:
+                return "script", [value]
+            return None
+    return None
+
+
+def capture_off(segment):
+    """The command runs pytest with output capture turned off (-s, --capture=no or --capture=tee-sys),
+    so the tests' own output, which may hold any outcome line, reaches the terminal."""
+    found = test_runner(segment)
+    return bool(found) and found[0] == "pytest" and any(
+        name == "-s" or (name == "--capture" and value in ("no", "tee-sys")) for name, value, _ in options(found[1], "pytest"))
+
+
+def runner_targets(segment):
+    """What one shell command runs as tests: ("suite", []) for the whole suite from where it runs,
+    ("targets", [args]) for named modules or files, ("filtered", []) when an option or a start folder
+    runs part of the tests, or None when the command runs no test runner."""
+    found = test_runner(segment)
+    if not found:
+        return None
+    kind, rest = found
+    if kind == "script":
+        return "targets", rest
     positional, filtered = [], False
     for name, value, _ in options(rest, kind):
         if name is None:
@@ -616,7 +630,9 @@ def check_ran_tests(case, meta, events):
     run, or one from another folder, counts only the tests its result shows passing. So does every run
     of a call whose result cannot be tied to one run: a call with more than one test run, or one whose
     run sends its output to a file or drops it. A required test that the result shows failing denies
-    its module in that call."""
+    its module in that call. A call that pipes a pytest run with capture turned off earns no credit
+    from pytest outcome lines: a test can print one, and a filter can then keep it and drop the lines
+    that show the test failed."""
     groups = test_groups(case, meta)
     init = _event(events, "system", "init") or {}
     root = init.get("cwd") if isinstance(init.get("cwd"), str) else None
@@ -624,7 +640,7 @@ def check_ran_tests(case, meta, events):
     for call in tool_calls(events):
         if call["name"] != "Bash":
             continue
-        runs, hidden = [], False
+        runs, hidden, unsure = [], False, False
         for pipeline in PIPELINE.split(str(call["input"].get("command", ""))):
             stages = PIPE.split(pipeline)
             for n, segment in enumerate(stages):
@@ -636,11 +652,14 @@ def check_ran_tests(case, meta, events):
                 if found:
                     runs.append(("filtered", []) if found[0] == "suite" and where != "." else found)
                     hidden = hidden or hides_output(stages[n:])
+                    unsure = unsure or (n + 1 < len(stages) and capture_off(segment))
         if not runs or not passed_with_tests(call["result"]):
             continue
         if hidden or len(runs) > 1:
             runs = [("filtered", [])]
         passed, failed = test_outcomes(call["result"]["text"])
+        if unsure:
+            passed = [name for name in passed if not name.endswith(".py")]  # pytest names a test file
         # A required test the output shows failing denies its module in this call, whatever else it prints.
         denied = {name for group in groups for name in group if any(name in f for f in failed)}
         for kind, targets in runs:
