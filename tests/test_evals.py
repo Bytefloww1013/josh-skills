@@ -1766,7 +1766,7 @@ class PytestIdsWithSpaces(unittest.TestCase):
                     self.assertFalse(self.ran(self.PROBE_COMMAND, self.probe(label, status)))
 
     def test_a_passing_id_with_a_space_earns_credit(self):
-        for label in ("two words", "a (b) (c)", "x FAILED y", "x] FAILED [y"):
+        for label in ("two words", "a (b) (c)", "x FAILED y", "[1, 2] FAILED"):
             with self.subTest(label=label):
                 output = self.probe(label, "PASSED")
                 self.assertEqual(grade.test_outcomes(output),
@@ -1793,6 +1793,45 @@ class PytestIdsWithSpaces(unittest.TestCase):
                     self.assertFalse(self.ran(self.PROBE_COMMAND, output))
         line = "tests/test_byte_stack_routing.py::test_route[two words] PASSEDbye"
         self.assertEqual(grade.test_outcomes(line), ([], []))
+
+    def test_teardown_output_cannot_replace_a_failure(self):
+        # Fix round 1 finding 2, pytest 9.0.2 -v -s: test_route fails, then its teardown prints ` PASSED`.
+        command = ("python3 -m pytest -p no:cacheprovider -v -s --color=no tests/test_byte_stack_routing.py"
+                   " | sed -n '/^tests/p'; python3 -m pytest -p no:cacheprovider -v --color=no"
+                   " tests/test_byte_stack_distribution.py")
+        output = ("tests/test_byte_stack_routing.py::test_route FAILED PASSED\n"
+                  "tests/test_byte_stack_routing.py:1: AssertionError\n" + self.DISTRIBUTION)
+        self.assertEqual(grade.test_outcomes(output),
+                         (["tests/test_byte_stack_distribution.py"], ["tests/test_byte_stack_routing.py"]))
+        score = grade.grade_run(CASES["pr87-fires"], {"behaviour": {"failed": []}},
+                                bash(command, output=output) + [result()])
+        self.assertEqual(score, {"verdict": "fail", "failed": ["ran-tests"]})
+
+    def test_any_failure_after_the_test_id_denies_its_module(self):
+        # The id ends at the first space, or after its bracketed label; any FAILED or ERROR after it
+        # denies the module. `test_route[x] FAILED [y] PASSED` also reads as a passing test with the
+        # label `x] FAILED [y`, so such a label now costs its module the credit.
+        for rest in ("test_route FAILED PASSED", "test_route ERROR PASSED", "test_route[a] FAILED PASSED",
+                     "test_route FAILED   [ 66%] PASSED", "test_route[a] FAILED   [ 66%] PASSED  [ 70%]",
+                     "test_route PASSED ERROR", "test_route[x] FAILED [y] PASSED",
+                     "test_route[[1, 2] x] ERROR PASSED", "test_route bye FAILED",
+                     "TestR::test_route <- tests/base.py FAILED PASSED"):
+            with self.subTest(rest=rest):
+                output = f"tests/test_byte_stack_routing.py::{rest}\n" + self.DISTRIBUTION
+                self.assertEqual(grade.test_outcomes(output)[1], ["tests/test_byte_stack_routing.py"])
+                self.assertFalse(self.ran(self.PROBE_COMMAND, output))
+
+    def test_output_before_the_outcome_word_earns_no_pass(self):
+        # With -s, `print("bye ", end="")` puts the test's output between the id and the outcome word.
+        for rest in ("test_route bye PASSED", "test_route byeFAILED", "test_route[x FAILED y] PASSEDbye",
+                     "test_route[x] y] PASSED"):
+            with self.subTest(rest=rest):
+                self.assertEqual(grade.test_outcomes(f"tests/test_byte_stack_routing.py::{rest}"), ([], []))
+
+    def test_an_inherited_test_under_vv_earns_credit(self):
+        # pytest 9.0.2 -vv names the file that defines an inherited test after the id.
+        line = "tests/test_byte_stack_routing.py::TestR::test_route <- tests/base.py PASSED             [100%]"
+        self.assertEqual(grade.test_outcomes(line), (["tests/test_byte_stack_routing.py"], []))
 
     def test_the_short_summary_reads_an_id_with_a_space(self):
         passing = self.probe("two words", "PASSED")
