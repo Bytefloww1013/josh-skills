@@ -20,8 +20,9 @@ Hold every other variable constant between the baseline arm and the candidate ar
 - Pin the exact model identifier, host CLI version, and checkout SHA before you start.
 - Use any host runner that supports isolated baseline and candidate sessions. On Claude Code, `claude plugin eval` is one runner. On other hosts, run paired isolated CLI sessions with the same pinned settings.
 - Record the pinned versions, runner command, and checkout SHA with the results.
-- Run each arm where it cannot reach the answer. Your home folder, the plugin cache and other clones hold later versions of the fixed files. Confine each arm's commands to its own workspace, and allow network access only to the model host.
-- Give each arm its own copy of the sign-in, without the refresh token, so an arm cannot rotate your credentials.
+- Run each arm where it cannot reach the answer. Your home folder, the plugin cache and other clones hold later versions of the fixed files. Confine each arm's commands to its own workspace, and limit network access to the model host. Linux Landlock limits outgoing TCP by port number on any host and does not limit UDP, so a port rule alone is not a host rule.
+- Treat an arm that ran without confinement as a diagnostic, and leave it out of comparison scores.
+- Give each arm its own copy of the sign-in, without the refresh token, so an arm cannot rotate your credentials. The agent and its tools can still read that copy. Keep it out of every record you save.
 
 ## Grade the reply delta
 

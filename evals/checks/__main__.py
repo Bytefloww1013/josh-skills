@@ -3,8 +3,10 @@
   python3 -I evals/checks/__main__.py WORKSPACE [CASE_MODULE]
 
 Prints {"changed_files": [...], "diff": "...", "behaviour": {"failed": [...]}}. "behaviour" is
-present only when CASE_MODULE is given. A check that breaks prints {"error": "<fixed text>"} and
-exits 2: the run is then an evaluator error, never an agent failure.
+present only when CASE_MODULE is given. When the module defines judge_claims(ws), "behaviour" also
+holds "judge": the claims of meaning that code cannot check, listed for a judge and never scored.
+A check that breaks, or a command it cannot finish, prints {"error": "<fixed text>"} and exits 2:
+the run is then an evaluator error, never an agent failure.
 """
 import importlib
 import json

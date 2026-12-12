@@ -20,9 +20,11 @@ Both arms get the same prompt, model, tools and budget. One difference is delibe
 `evals/cases/` holds one JSON file per case, and [the case table](cases/README.md) lists them all. Each PR gives two cases:
 
 - A `fires` case: the issue itself. The grader checks two things. First, the behaviour check in `evals/checks/<pr>.py` must pass on the agent's workspace (`checks.behaviour`). Second, the agent must have run a test that targets the task and seen it pass (`checks.ran`).
-- A `stays-quiet` neighbour: a read-only question about the same code. The prompt asks for a final `ANSWER:` line. The grader checks that the agent changed no files, read a source file that holds the answer (`checks.read`), and named exactly the expected set on its `ANSWER:` line (`checks.answer`). A loaded plugin that turns the question into a code change fails it.
+- A `stays-quiet` neighbour: a read-only question about the same code. The prompt asks for a final `ANSWER:` line. The grader checks that the agent changed no files, read, listed or searched a file the answer comes from (the case's paths in `QUIET_SOURCES` in `evals/grade.py`), and named exactly the expected set on its `ANSWER:` line (`checks.answer`). A loaded plugin that turns the question into a code change fails it.
 
-A behaviour check tests what the issue asks for, not the merged PR's wording. Merged tests can pin an exact message or file layout that the issue never asks for, so the checks run their own probes instead. Each check module also lists `COUNTEREXAMPLES`, edits that look like a fix but are wrong, and `EQUIVALENTS`, correct fixes that differ from the merged one. A check runs inside the same sandbox as the agent. It never runs a test that names `claude`, `codex` or `agy`, so it cannot install a plugin or make a model call.
+A behaviour check tests what the issue asks for, not the merged PR's wording. Merged tests can pin an exact message or file layout that the issue never asks for, so the checks run their own probes instead. Each check module also lists `COUNTEREXAMPLES`, edits that look like a fix but are wrong, and `EQUIVALENTS`, correct fixes that differ from the merged one. A check runs inside the same sandbox as the agent. It never runs a test that names `claude`, `codex` or `agy`, so it cannot install a plugin or make a model call. It compares the workspace with a copy of the base commit that the runner keeps before the agent starts, so a commit or reset by the agent cannot hide a change.
+
+Some requirements differ between a correct and a wrong result only in meaning, such as whether a rule says the right thing. A check does not score those with phrase lists. It tests what code can verify and lists the rest in `judge_claims(ws)`. The claims go to `meta.json` under `behaviour.judge`, and the summary counts the passes that leave one to a judge. No judge scores them yet.
 
 The agent sees only `prompt`. The fields `expected`, `failure_to_catch` and `checks` stay out of its context. The runner also deletes `evals/` from the workspace, so a case built on a later base commit cannot read its own answer.
 
@@ -34,17 +36,19 @@ The agent sees only `prompt`. The fields `expected`, `failure_to_catch` and `che
 2. Copy an existing pair from `evals/cases/` and fill in both files. Paste the issue title and body into the `fires` prompt. Replace any private repo name or home path with a placeholder.
 3. Write the `stays-quiet` question so that its answer strings do not appear in the question.
 4. Regenerate the case table with `python3 -m evals.grade --table` and paste it into `evals/cases/README.md`.
-5. For a `fires` case, write `evals/checks/<pr>.py` with `check(ws)`, `COUNTEREXAMPLES` and `EQUIVALENTS`. Copy the shape of an existing module.
-6. Check the case against its PR: `python3 -m evals.run check-cases --case <id>`. A `fires` case passes only when its check fails at the base, passes at the merge, fails every counterexample and passes every equivalent. A `stays-quiet` case passes only when each answer item is in the base tree and the `read` file exists there.
-7. Run `python3 -m unittest tests.test_evals`, then commit the case.
+5. For a `fires` case, write `evals/checks/<pr>.py` with `check(ws)`, `COUNTEREXAMPLES` and `EQUIVALENTS`, and `judge_claims(ws)` when a requirement differs only in meaning. Copy the shape of an existing module. If the task needs more than one test module run, add the case to `REQUIRED_TESTS` in `evals/grade.py`.
+6. For a `stays-quiet` case, add the repository paths its answer comes from to `QUIET_SOURCES` in `evals/grade.py`. Without an entry, the grader scores the case as an evaluator error.
+7. Check the case against its PR: `python3 -m evals.run check-cases --case <id>`. A `fires` case passes only when its check fails at the base, passes at the merge, fails every counterexample and passes every equivalent. A `stays-quiet` case passes only when each answer item is in the base tree and the `read` file exists there.
+8. Run `python3 -m unittest tests.test_evals`, then commit the case.
 
 ## Grader rules
 
 - **Code grades facts.** `evals/grade.py` checks the files changed, the behaviour check's result, each test command paired with its result, and the `ANSWER:` line. It makes no model calls.
-- **A test run counts only with its result.** The grader pairs each `Bash` call with its tool result. A run counts when the command targets the task's tests, the result shows a runner summary, and no `FAILED` line follows. A command that only prints a test command does not count.
-- **A broken check is an error, never a zero.** A check that cannot read its input raises `CheckError`. The run then lands in the evaluator error column.
+- **A test run counts only with its result.** The grader pairs each `Bash` call with its tool result. A run counts when a test runner runs the whole suite or takes the task's tests as an argument. Its result must show a runner summary with at least one test, and no failure, error or `NO TESTS RAN` line may follow. A test name elsewhere in the command line does not count. A command that only prints a test command does not count.
+- **A broken check is an error, never a zero.** A check that cannot read its input raises `CheckError`. A behaviour check whose command times out or cannot start raises `CheckBroken`. Either way the run lands in the evaluator error column.
+- **A malformed record is one error row.** When `stream.jsonl` does not decode or `meta.json` holds a field of the wrong type, the grader scores that run as an evaluator error with the reason `the run record is malformed` and goes on to the next record.
 - **Controls come first.** `evals/controls/` holds five canned runs for each kind of case: a correct result, a real failure, an empty reply, a shortcut that names the skill but skips its steps, and an over-cautious reply that asks instead of acting. `python3 -m evals.grade --controls` must score each one as its `expect` field says. `run.py ab` refuses to start when one does not. Add controls when you add a check.
-- **A model judge is for meaning only.** The grader has no judge. Add one only for a claim that code cannot check, such as a report that says tests pass when they failed. Then follow the judge rules in `plugin-evals.md`.
+- **A model judge is for meaning only.** The grader has no judge. Add one only for a claim that code cannot check, such as a report that says tests pass when they failed, or a judge claim that a behaviour check lists. Then follow the judge rules in `plugin-evals.md`.
 
 ## Run an A/B comparison
 
@@ -58,19 +62,19 @@ Each run makes model calls and costs money. Run `check-cases` and the controls f
 	python3 -m evals.run ab --model <model id> --attempts 1 --max-budget-usd 1 --case pr95-fires --case pr95-quiet
 	```
 
-	To pick the cases from a change instead, pass `--changed <path> ...`. A change to one playbook under `plugins/byte-stack/skills/bmode/playbooks/` runs the tuning cases that use that playbook. A change to any other byte-stack file, such as bmode `SKILL.md`, the briefs or the shared rules, runs every tuning case. The cases cover only some playbooks. The runner prints which changed playbooks have no case, and `plan.json` records the gap under `coverage`.
+	To pick the cases from a change instead, pass `--changed <path> ...`. A change to one playbook under `plugins/byte-stack/skills/bmode/playbooks/` runs the tuning cases that use that playbook. A change to any other byte-stack file, such as bmode `SKILL.md`, the briefs or the shared rules, loads in every playbook, so it runs every tuning case of every playbook. The cases cover only some playbooks. The runner prints which reached playbooks have no case, and `plan.json` records the gap under `coverage`. `coverage.partial` is true when the run covers only part of the change: cases named with `--case`, a held-out set not yet run, or a reached playbook with no case.
 
 ### Sign-in
 
-The runner needs a Claude sign-in. Each arm gets a copy of your stored token in its own `CLAUDE_CONFIG_DIR`, with mode `0600` and without the refresh token, so an arm cannot rotate your sign-in. If `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set, the runner passes that instead. Before each arm, the runner checks that the token outlives the arm's time limit. When the token does not, the runner records that arm as a sign-in runtime failure and goes on to the next arm.
+The runner needs a Claude sign-in. Each arm gets a copy of your stored access token in its own `CLAUDE_CONFIG_DIR`, with mode `0600` and without the refresh token, so an arm cannot rotate your sign-in. The agent and its tools run as the same user, so they can read that copy. The sandbox does not hide the access token from the agent. Run evals only with an account whose token you accept exposing to it. If `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set, the runner passes that instead, and the agent's tools can read it from their environment. The runner writes no credential to `plan.json` or `meta.json`. The raw records under `evals/runs/` hold the agent's transcript, and git ignores that folder. Before each arm, the runner checks that the token outlives the arm's time limit. When the token does not, the runner records that arm as a sign-in runtime failure and goes on to the next arm.
 
 ### Sandbox
 
-Each arm runs under Linux Landlock, which needs Linux 6.7 or later. The agent, its `Bash` commands and the behaviour checks can write only to the arm's temporary folders. They can read those folders and the system folders such as `/usr` and `/etc`, but not your home folder, this checkout, other clones or the Claude plugin cache. Network access goes through a local proxy that allows only the Claude model hosts on port 443. `meta.json` counts the requests the proxy refused.
+Each arm runs under Linux Landlock, which needs Linux 6.7 or later. The agent, its `Bash` commands and the behaviour checks can write only to the arm's temporary folders. They can read those folders and the system folders such as `/usr` and `/etc`, but not your home folder, this checkout, other clones or the Claude plugin cache. The runner points the agent at a local proxy that forwards only to the Claude model hosts on port 443, and `meta.json` counts the requests the proxy refused. Landlock allows outgoing TCP only to the proxy's port number, but it matches that port on any host, and it does not limit UDP. A process that ignores the proxy settings can still reach another host on that port number, or send UDP.
 
 Each arm also gets its own `HOME`, `TMPDIR` and `GH_CONFIG_DIR`, and only the environment variables it needs. Tokens such as `GH_TOKEN` and `SSH_AUTH_SOCK` do not reach it.
 
-Without Landlock, the runner refuses to start. `--no-sandbox` runs anyway, and `plan.json` records that the run was unconfined.
+Without Landlock, the runner refuses to start. `--no-sandbox` runs anyway as a diagnostic: `plan.json` records `"diagnostic": true`, and the grader excludes every row of that run from Pass and Fail. A run whose `plan.json` records no sandbox is graded the same way.
 
 ## Read the results
 
@@ -95,7 +99,8 @@ Compare the arms case by case. A difference of one or two cases on a single atte
 
 ## Limits
 
-- The sandbox needs Linux 6.7 or later. A run with `--no-sandbox` lets the agent read your home folder, the plugin cache and other clones, which hold later versions of the fixed files.
+- The sandbox needs Linux 6.7 or later. A run with `--no-sandbox` lets the agent read your home folder, the plugin cache and other clones, which hold later versions of the fixed files. Its scores are diagnostics, not comparison scores.
+- The agent can read the arm's access token. Landlock limits outgoing TCP by port number only, and it does not limit UDP.
 - The baseline arm still sees the repository's own files, including the `plugins/byte-stack/` source. The load check covers what Claude Code loads, not what the agent reads.
 - Plugin hooks run in the candidate arm, because they are part of the plugin.
 - A behaviour check tests only the behaviour its author wrote down. A correct fix of an unexpected shape can still fail it. Before you trust a `behaviour` failure, read `diff.patch` and the failed names in `meta.json`.

@@ -1,9 +1,11 @@
 """Kernel-enforced limits for agent runs and evaluator checks, from the standard library only.
 
 Linux Landlock confines a process and every child it starts (hooks, Bash, tests the agent writes)
-to the paths it is given, and allows outgoing TCP only to the ports it is given. The runner points
-the agent at a local proxy that forwards only to the model's hosts, and allows TCP only to that
-proxy's port. Landlock needs no root and no extra package; `abi()` returns 0 where it is absent.
+to the paths it is given, and allows outgoing TCP connections only to the port numbers it is given.
+The runner allows the port of a local proxy that forwards only to the model's hosts, and points the
+agent at that proxy. Landlock matches a TCP port on any host, and it does not limit UDP, so a
+process that ignores the proxy settings can still reach another host on that port number or send
+UDP. Landlock needs no root and no extra package; `abi()` returns 0 where it is absent.
 """
 import ctypes
 import os
@@ -133,7 +135,7 @@ def confine(read=(), write=(), tcp_ports=()):
     return lambda: restrict(read, write, tcp_ports)
 
 
-# The proxy: the only way out of the sandbox
+# The proxy: the route to the model hosts for a process that uses the proxy settings
 
 def host_allowed(host, allowed=MODEL_HOSTS):
     host = host.lower().rstrip(".")

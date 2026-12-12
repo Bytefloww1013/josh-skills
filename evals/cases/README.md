@@ -34,6 +34,6 @@ One row per case file in `evals/cases/`. The agent never sees the last two colum
 | `failure_to_catch` | The wrong behaviour the case exists to catch. |
 | `checks` | For `fires`: `behaviour`, the module in `evals/checks/` that tests the issue's requirements on the agent's workspace, and `ran`, the names a test command must hold to count (the agent's own test files and the whole suite also count). For `stays-quiet`: `answer` and `read`. |
 | `checks.answer` | `items`, the exact set the reply's `ANSWER:` line must name; `normalize`, how to compare items (`plain`, `basename`, `last-dotted` or `choice`); and an optional `derive`, which tells `check-cases` to rebuild `items` from the base tree. |
-| `checks.read` | Strings one successful tool call must hold, such as the source file's name: the agent read the source instead of answering from memory. |
+| `checks.read` | The name of the file the answer comes from. `check-cases` checks that it exists in the base tree. The grader matches the agent's tool calls against the full paths in `QUIET_SOURCES` in `evals/grade.py`, so a new `stays-quiet` case needs an entry there. |
 
 A prompt may hold `{{RUNS}}`. The runner replaces it with the path of a small run-folder fixture that it builds outside the workspace, and the behaviour check fails the run if the agent changed that fixture.
