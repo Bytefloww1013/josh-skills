@@ -601,14 +601,22 @@ def grader_revision():
 
 
 def results_folder(path):
-    """The results folder: under evals/runs/, or outside every git worktree. Raw records hold the
-    agent's transcript and diffs, so a folder a plain `git add` could stage is refused."""
+    """The results folder, owner-only: outside every git repository, or under this checkout's
+    evals/runs/ where git confirms its ignore rule. Raw records hold the agent's transcript and
+    diffs, so a folder a plain `git add` could stage is refused, also inside a worktree nested under
+    evals/runs/, where the outer ignore rule does not apply."""
     path = (path or RUNS / time.strftime("%Y%m%d-%H%M%S")).resolve()
-    if not path.is_relative_to(RUNS):
-        probe = next(p for p in (path, *path.parents) if p.exists())
-        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=probe, capture_output=True, text=True)
-        if inside.stdout.strip() == "true":
-            raise SetupError("--out is inside a git worktree: use evals/runs/ or a folder outside any worktree")
+    probe = next(p for p in (path, *path.parents) if p.is_dir())
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # ask about the path, not the caller's repo
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=probe, env=env, capture_output=True).returncode == 0:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=probe, env=env, capture_output=True, text=True)
+        runs = RUNS.resolve()
+        ignored = top.returncode == 0 and Path(top.stdout.strip()).resolve() == ROOT.resolve() \
+            and path.is_relative_to(runs) and path != runs \
+            and subprocess.run(["git", "check-ignore", "-q", "--", str(path)], cwd=ROOT, env=env).returncode == 0
+        if not ignored:
+            raise SetupError("--out is inside a git repository: use a new folder under this checkout's evals/runs/, "
+                             "or a folder outside every repository")
     if path.exists():
         raise SetupError("--out already exists: give a new folder")
     path.mkdir(parents=True, mode=0o700)

@@ -80,7 +80,7 @@ Without Landlock, the runner refuses to start. `--no-sandbox` runs without Landl
 
 ## Read the results
 
-Results go to `evals/runs/<time>/`, which git ignores. `--out` takes another folder, but it must be new and outside every git worktree, because the records hold the agent's transcript and diffs. The runner creates results with mode `0700` for folders and `0600` for files. Each run gets a folder with the raw `stream.jsonl`, `stderr.txt`, `diff.patch` and `meta.json`, which holds the behaviour check's result. `results.json` holds every verdict. The runner prints a table like this one:
+Results go to `evals/runs/<time>/`, which git ignores. `--out` takes another folder, but it must be new, and either outside every git repository or under this checkout's `evals/runs/`, where git confirms that it ignores the folder. The runner refuses a folder inside any other worktree, also one nested under `evals/runs/`, because the records hold the agent's transcript and diffs. The runner creates results with mode `0700` for folders and `0600` for files. Each run gets a folder with the raw `stream.jsonl`, `stderr.txt`, `diff.patch` and `meta.json`, which holds the behaviour check's result. `results.json` holds every verdict. The runner prints a table like this one:
 
 | Arm | Pass | Fail | Evaluator error | Runtime failure |
 | --- | --- | --- | --- | --- |

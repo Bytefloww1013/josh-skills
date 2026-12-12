@@ -1918,5 +1918,38 @@ class ReplyField(unittest.TestCase):
                          {"verdict": grade.RUNTIME, "reason": "timeout"})
 
 
+class ResultsFolder(unittest.TestCase):
+    """--out stays out of every worktree but this checkout's ignored run folder."""
+
+    def setUp(self):
+        if not run.RUNS.exists():
+            self.addCleanup(lambda: run.RUNS.rmdir() if run.RUNS.exists() and not any(run.RUNS.iterdir()) else None)
+
+    def test_a_folder_inside_a_nested_worktree_under_the_run_folder_is_refused(self):
+        nested = run.RUNS / f"test-nested-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    def test_the_default_run_folder_is_still_accepted(self):
+        with mock.patch.object(run.time, "strftime", return_value=f"test-default-{os.getpid()}"):
+            out = run.results_folder(None)
+        self.addCleanup(shutil.rmtree, out, True)
+        self.assertEqual(out, (run.RUNS / f"test-default-{os.getpid()}").resolve())
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+
+    def test_a_run_folder_git_does_not_ignore_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            with mock.patch.object(run, "ROOT", repo), mock.patch.object(run, "RUNS", repo / "evals" / "runs"):
+                with self.assertRaises(run.SetupError):
+                    run.results_folder(repo / "evals" / "runs" / "results")
+            self.assertFalse((repo / "evals").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
