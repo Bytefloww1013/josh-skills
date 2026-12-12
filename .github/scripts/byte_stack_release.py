@@ -106,16 +106,17 @@ def footer_lines(body):
     """Return the footer lines: the lines of each trailing paragraph that opens with a footer token.
 
     The scan goes back from the end. A footer value can run over several paragraphs, so a paragraph without a
-    token does not end the scan. Its lines are value text and are not returned. A GitHub squash body lists each
-    squashed commit as a `* ` item and puts a dash rule before its Co-authored-by lines. The scan stops at
-    either, so a footer inside an earlier item is body text.
+    token does not end the scan. Its lines are value text and are not returned. A GitHub squash body opens with
+    a `* ` item for each squashed commit and puts a dash rule before its Co-authored-by lines. In such a body
+    the scan stops at either, so a footer inside an earlier item is body text. In any other body, a `* ` list
+    or a dash rule is value text.
     """
+    parts = [part.strip("\n") for part in re.split(r"\n[ \t]*\n", body or "") if part.strip("\n")]
+    squash_list = bool(parts) and SQUASH_ITEM_RE.match(parts[0])
     footer = []
-    for part in reversed(re.split(r"\n[ \t]*\n", body or "")):
-        lines = part.strip("\n").splitlines()
-        if not lines:
-            continue
-        if SQUASH_ITEM_RE.match(lines[0]) or DASH_RULE_RE.match(lines[0]):
+    for part in reversed(parts):
+        lines = part.splitlines()
+        if squash_list and (SQUASH_ITEM_RE.match(lines[0]) or DASH_RULE_RE.match(lines[0])):
             break
         if FOOTER_TOKEN_RE.match(lines[0]):
             footer = lines + footer

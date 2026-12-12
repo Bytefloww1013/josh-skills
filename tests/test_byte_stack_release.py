@@ -148,6 +148,8 @@ class BumpRuleTests(unittest.TestCase):
             "Explain the change.\n\nBREAKING CHANGE: Option names have changed.\n\nUpdate consumers to the new names.",
             "BREAKING CHANGE: Option names have changed.\n\nUpdate consumers.\n\nRefs: #12",
             "Body.\n\nBREAKING CHANGE: the flags are gone:\n\n- --foo\n- --bar\n\nCo-authored-by: A <a@example.invalid>",
+            "Body.\n\nBREAKING CHANGE: the flags are gone:\n\n* --foo\n* --bar\n\nCo-authored-by: A <a@example.invalid>",
+            "Body.\n\nBREAKING CHANGE: the flags are gone.\n\n---------\n\nCo-authored-by: A <a@example.invalid>",
         ]
         for body in cases:
             with self.subTest(body=body):
@@ -207,6 +209,12 @@ class PlanTests(RepoCase):
 
     def test_breaking_footer_gives_major(self):
         self.change("fix(bmode): repair (#2)", body="BREAKING CHANGE: the flag is gone.")
+        self.assertEqual(release.plan_release(self.repo, self.head())["next"], "2.0.0")
+
+    def test_breaking_footer_that_ends_in_an_asterisk_list_gives_major(self):
+        # Only a body that opens with a `* ` item is a GitHub squash list, so this list is footer value text.
+        body = "Explain the change.\n\nBREAKING CHANGE: Remove the legacy flags.\n\n* --old-name\n* --older-name"
+        self.change("fix(parser): drop legacy flags (#2)", body=body)
         self.assertEqual(release.plan_release(self.repo, self.head())["next"], "2.0.0")
 
     def test_path_filter_ignores_other_paths_and_neighbour_directories(self):
