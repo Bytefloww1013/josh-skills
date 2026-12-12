@@ -1974,6 +1974,56 @@ class ResultsFolder(unittest.TestCase):
             run.results_folder(nested / "results")
         self.assertFalse((nested / "results").exists())
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder with no permissions")
+    def test_a_nested_worktree_whose_git_folder_git_skips_is_refused(self):
+        # Fix round 1 finding 1: git skips an unreadable .git and names the outer checkout.
+        nested = run.RUNS / f"test-nested-locked-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / ".git").chmod(0)
+        self.addCleanup((nested / ".git").chmod, 0o700)  # runs before the rmtree
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    def test_a_nested_worktree_git_cannot_read_is_refused(self):
+        # A broken .git file makes discovery fail, which must not read as "outside every repository".
+        nested = run.RUNS / f"test-nested-broken-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        (nested / ".git").write_text("gitdir: missing-git-dir\n")
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    def test_a_folder_outside_every_repository_is_still_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = run.results_folder(Path(temp) / "results")
+            self.assertEqual(out, (Path(temp) / "results").resolve())
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+
+    def test_a_refused_path_in_a_submodule_prints_no_git_diagnostics(self):
+        # Fix round 1 finding 3: check-ignore prints the full path for a path inside a submodule.
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryFile() as err:
+            repo = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "evals" / "runs").mkdir(parents=True)
+            (repo / ".gitignore").write_text("/evals/runs/\n")
+            subprocess.run(["git", "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",evals/runs/sub"],
+                           cwd=repo, check=True)
+            saved = os.dup(2)
+            os.dup2(err.fileno(), 2)  # git writes to the inherited descriptor, not to sys.stderr
+            try:
+                with mock.patch.object(run, "ROOT", repo), mock.patch.object(run, "RUNS", repo / "evals" / "runs"):
+                    with self.assertRaises(run.SetupError):
+                        run.results_folder(repo / "evals" / "runs" / "sub" / "private-out-name")
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            err.seek(0)
+            self.assertNotIn(b"private-out-name", err.read())
+
     def test_the_default_run_folder_is_still_accepted(self):
         with mock.patch.object(run.time, "strftime", return_value=f"test-default-{os.getpid()}"):
             out = run.results_folder(None)
