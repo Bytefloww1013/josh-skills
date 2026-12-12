@@ -225,11 +225,11 @@ fi
 python3 - "${V2_OUT}" <<'PY'
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
-# The sleep can also raise INIT.U: on a host whose CPU clocks down while idle, the work after a
-# 50 ms sleep uses more CPU time. Only INIT.L must regress; INIT.U may follow; nothing else may.
-regressed = set(d["regressed"])
-assert "INIT.L" in regressed, f"expected INIT.L to regress, got {d['regressed']}"
-assert regressed <= {"INIT.L", "INIT.U"}, f"only INIT.L and INIT.U may regress, got {d['regressed']}"
+# INIT.L must regress. INIT.U may regress with it: on some hosts the work after the 50 ms sleep
+# uses more CPU time (a copy of the tree without the sleep does not regress). Nothing else may.
+assert sorted(d["regressed"]) in (["INIT.L"], ["INIT.L", "INIT.U"]), (
+    f"expected ['INIT.L'] or ['INIT.L', 'INIT.U'], got {d['regressed']}"
+)
 PY
 echo "  PASS V2 fault injection"
 
@@ -265,7 +265,7 @@ import json, sys
 before = json.loads(open(sys.argv[1]).read())["scores"]
 after = json.loads(open(sys.argv[2]).read())["scores"]
 assert after["INIT"]["L"] > before["INIT"]["L"], "expected INIT.L to be raised"
-# INIT.U may be raised too, for the same reason V2 allows it to regress. It must never go down.
+# INIT.U may be raised too, the mirror of V2 letting it regress. It must never go down.
 assert after["INIT"]["U"] >= before["INIT"]["U"], "INIT.U went down"
 for g, metrics in before.items():
     for m, val in metrics.items():
