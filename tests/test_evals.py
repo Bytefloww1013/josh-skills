@@ -193,6 +193,19 @@ class Workspace(unittest.TestCase):
             self.assertEqual(run.changed_files(dest, start), ["new.txt"])
 
 
+class CandidatePlugin(unittest.TestCase):
+    def test_the_candidate_loads_a_copy_outside_this_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            staged = run.stage_plugin(run.PLUGIN_DIR, temp)
+            self.assertFalse(staged.resolve().is_relative_to(ROOT))
+            self.assertTrue((staged / ".claude-plugin" / "plugin.json").is_file())
+            case = grade.load_cases()["pr95-fires"]
+            args = type("Args", (), {"model": "m", "max_budget_usd": 1})()
+            cmd = run.claude_command(case, "candidate", args, staged)
+            self.assertEqual(cmd[cmd.index("--plugin-dir") + 1], str(staged))
+            self.assertNotIn("--plugin-dir", run.claude_command(case, "baseline", args))
+
+
 class Boundaries(unittest.TestCase):
     def test_nothing_under_plugins_points_into_evals_but_plugin_evals(self):
         out = subprocess.run(["git", "grep", "-l", "-E", r"(^|[^.a-z_-])evals/", "--", "plugins"], cwd=ROOT,

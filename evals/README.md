@@ -11,7 +11,7 @@ Each case comes from a merged `josh-skills` PR and its linked issue. The agent g
 A run has two arms, and each arm gets its own `CLAUDE_CONFIG_DIR`:
 
 - The **baseline** arm loads no byte-stack.
-- The **candidate** arm loads the changed plugin from `plugins/byte-stack` in this checkout, through `--plugin-dir`.
+- The **candidate** arm loads the changed plugin through `--plugin-dir`. The runner copies `plugins/byte-stack` to a temporary folder first, because a path inside this checkout would lead the agent to `evals/cases/` and to the merged fix.
 
 Both arms get the same prompt, model, tools and budget. One difference is deliberate: on a `fires` case, the candidate prompt starts with the case's `candidate_prefix`, such as `/byte-stack:bmode feature.md`. `bmode` is user-only, so without the prefix the candidate would never reach a playbook. A `stays-quiet` case gives both arms the same prompt, word for word.
 
@@ -71,11 +71,11 @@ Results go to `evals/runs/<time>/`, which git ignores. Each run gets a folder wi
 - **Evaluator error** means the grader could not tell. It is never an agent failure.
 - **Runtime failure** means the run did not finish: sign-in, rate limit, timeout or the budget cap. It is never an agent failure.
 
-Before scoring, the load check reads each run's `init` event. The candidate must have loaded the plugin from `--candidate-plugin`, and the baseline must have loaded no byte-stack. When either arm fails, the grader drops the pair and lists it under the table. An arm that loaded the wrong setup cannot show what the change does.
+Before scoring, the load check reads each run's `init` event. The candidate must have loaded the staged copy of the plugin, and the baseline must have loaded no byte-stack. When either arm fails, the grader drops the pair and lists it under the table. An arm that loaded the wrong setup cannot show what the change does.
 
 Compare the arms case by case. A difference of one or two cases on a single attempt supports no claim. If you add attempts after you see results, say so in the record.
 
-`records/` holds the write-up of each manual run.
+`evals/records/` holds the write-up of each manual run.
 
 ## Limits
 

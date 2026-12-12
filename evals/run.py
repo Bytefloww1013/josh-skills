@@ -152,10 +152,21 @@ def arm_env(config, gh_config, source):
     return env
 
 
-def claude_command(case, arm, args):
+def stage_plugin(source, temp):
+    """Copy the candidate plugin out of this checkout.
+
+    The agent sees the plugin's path when a skill loads. A path inside this checkout would lead it
+    to evals/cases and to the history that holds the merged fix.
+    """
+    dest = Path(temp) / "plugin" / source.name
+    shutil.copytree(source, dest, symlinks=True)
+    return dest
+
+
+def claude_command(case, arm, args, plugin_dir=None):
     cmd = ["claude"]
     if arm == "candidate":
-        cmd += ["--plugin-dir", str(args.candidate_plugin)]
+        cmd += ["--plugin-dir", str(plugin_dir)]
     return cmd + [
         "--model", args.model, "--max-budget-usd", str(args.max_budget_usd),
         "--setting-sources", "project,local", "--no-session-persistence", "--strict-mcp-config",
@@ -167,18 +178,19 @@ def claude_command(case, arm, args):
 def run_arm(case, arm, attempt, args, out, source):
     record = out / f"{case['id']}.{attempt}.{arm}"
     record.mkdir(parents=True)
-    meta = {"case": case["id"], "arm": arm, "attempt": attempt, "timed_out": False,
-            "plugin_dir": str(args.candidate_plugin) if arm == "candidate" else None}
+    meta = {"case": case["id"], "arm": arm, "attempt": attempt, "timed_out": False, "plugin_dir": None}
     with tempfile.TemporaryDirectory(prefix="evals-") as temp:
         temp = Path(temp)
         workspace, config, gh_config = temp / "workspace", temp / "config", temp / "gh"
         for d in (workspace, config, gh_config):
             d.mkdir()
+        plugin_dir = stage_plugin(args.candidate_plugin, temp) if arm == "candidate" else None
+        meta["plugin_dir"] = str(plugin_dir) if plugin_dir else None
         start = export(case["base"], workspace)
         env = arm_env(config, gh_config, source)
         began = time.time()
         try:
-            proc = subprocess.run(claude_command(case, arm, args), cwd=workspace, env=env,
+            proc = subprocess.run(claude_command(case, arm, args, plugin_dir), cwd=workspace, env=env,
                                   capture_output=True, text=True, timeout=args.timeout)
             meta["exit_code"], stdout, stderr = proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as e:
@@ -215,11 +227,15 @@ def cmd_ab(args):
     out = args.out or RUNS / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    plugin = json.loads((args.candidate_plugin / ".claude-plugin" / "plugin.json").read_text())
+    plugin = None
+    if args.candidate_plugin == PLUGIN_DIR:
+        # The Claude manifest has no version: identify the plugin by its git tree and dirty state.
+        plugin = {"tree": git("rev-parse", "HEAD:plugins/byte-stack").decode().strip(),
+                  "dirty": bool(git("status", "--porcelain", "--", "plugins/byte-stack").strip())}
     plan = {"cases_commit": frozen_commit(), "head": git("rev-parse", "HEAD").decode().strip(),
             "cases": [c["id"] for c in selected], "held_out": args.held_out, "attempts": args.attempts,
             "model": args.model, "max_budget_usd": args.max_budget_usd, "timeout": args.timeout,
-            "claude_version": version, "plugin_version": plugin.get("version"), "tools": TOOLS,
+            "claude_version": version, "plugin": plugin, "tools": TOOLS,
             "run_rules": RUN_RULES}
     # The plan is written before any run, so the attempt count is fixed before results exist.
     (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
