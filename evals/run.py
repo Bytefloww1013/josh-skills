@@ -392,6 +392,14 @@ def fix_pieces(case, repo=ROOT):
     return [p for p in pieces if p and len(p.strip()) >= FIX_LINE_MIN]
 
 
+def plain_text(data):
+    """Text bytes with every line ending as LF (CRLF and CR included) and no spaces or tabs at the end
+    of a line, so a copy that differs only there still matches. Bytes with a NUL stay as they are."""
+    if b"\0" in data:
+        return data
+    return re.sub(rb"[ \t]+(?=\n|$)", b"", data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+
+
 def plugin_files(plugin):
     """Every regular file under plugin, as {path relative to the repository: bytes}."""
     root = plugin.parent.parent
@@ -405,7 +413,8 @@ def stage_candidate(case, patch, temp, repo=ROOT):
     Return {"plugin": path, "digest": d}, or {"unusable": fixed text, "files": [...]} when this case
     cannot measure the change: the change does not apply at the base, makes no difference there, or
     may carry part of the case's merged fix, which would hand the agent the answer: it edits the fix's
-    lines (carries_fix), or a file it adds or changes gains one of the fix_pieces, at any path. The
+    lines (carries_fix), or a file it adds or changes gains one of the fix_pieces, at any path, also
+    with other line endings or trailing whitespace (plain_text). The
     snapshot is also staged once more, as each arm will stage it, before any arm runs.
     """
     tree = Path(temp) / "tree"
@@ -434,10 +443,16 @@ def stage_candidate(case, patch, temp, repo=ROOT):
     if leaked:
         return {"unusable": "the change edits lines of this case's merged fix, so the candidate could hold the answer",
                 "files": leaked}
-    # At any path: a file the change adds or changes must not gain a whole merged file or a hunk of the fix.
+    # At any path: a file the change adds or changes must not gain a whole merged file or a hunk of the fix,
+    # as it is or after a change of line endings or of trailing whitespace.
     pieces = fix_pieces(case, repo)
+    plain = [p for p in (plain_text(p).rstrip(b"\n") for p in pieces) if p]
+
+    def gains(body, base):
+        return (any(p in body and p not in base for p in pieces)
+                or any(p in plain_text(body) and p not in plain_text(base) for p in plain))
     copied = [name for name, body in plugin_files(plugin).items() if body != base_files.get(name)
-              and any(p in body and p not in base_files.get(name, b"") for p in pieces)]
+              and gains(body, base_files.get(name, b""))]
     if copied:
         return {"unusable": "the change copies text of this case's merged fix into a plugin file, "
                             "so the candidate could hold the answer", "files": copied}

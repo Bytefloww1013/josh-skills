@@ -1712,5 +1712,45 @@ class PassEvidenceForEachTest(unittest.TestCase):
         self.assertTrue(self.ran(self.TWO_RUNS, FilteredTestRuns.NAMED, *failed))
 
 
+@NEEDS_CASE_COMMITS
+class CopiedFixLineEndings(unittest.TestCase):
+    """Round 6 finding 2: a copy of the merged fix is refused after a change of line endings or of
+    trailing whitespace, at any path."""
+
+    CHECKER = FixAtAnotherPath.CHECKER
+    COPY = FixAtAnotherPath.COPY
+
+    def stage(self, patch):
+        return FixAtAnotherPath.stage(self, patch)
+
+    def variants(self, text):
+        return {"crlf": text.replace(b"\n", b"\r\n"), "cr": text.replace(b"\n", b"\r"),
+                "trailing spaces": text.replace(b"\n", b"  \n"), "no final newline": text.rstrip(b"\n"),
+                "crlf and tabs": text.replace(b"\n", b"\t\r\n")}
+
+    def test_the_merged_checker_with_crlf_beside_the_original_is_unusable(self):
+        merged = run.show(CASES["pr95-fires"]["merge"], self.CHECKER)
+        patch = file_patch(self.COPY, None, merged.replace(b"\n", b"\r\n"))
+        self.assertIn(b"\r\n", patch)  # the patch carries the CR to the staged file
+        self.assertEqual(self.stage(patch).get("files"), [self.COPY])
+
+    def test_each_whitespace_variant_of_the_merged_checker_is_unusable(self):
+        merged = run.show(CASES["pr95-fires"]["merge"], self.CHECKER)
+        for name, text in self.variants(merged).items():
+            with self.subTest(variant=name):
+                self.assertEqual(self.stage(file_patch(self.COPY, None, text)).get("files"), [self.COPY])
+
+    def test_the_merged_checker_with_crlf_at_its_own_path_is_unusable(self):
+        case = CASES["pr95-fires"]
+        base, merged = run.show(case["base"], self.CHECKER), run.show(case["merge"], self.CHECKER)
+        self.assertIn("unusable", self.stage(file_patch(self.CHECKER, base, merged.replace(b"\n", b"\r\n"))))
+
+    def test_whitespace_variants_of_the_base_checker_stay_usable(self):
+        base = run.show(CASES["pr95-fires"]["base"], self.CHECKER)
+        for name, text in self.variants(base).items():
+            with self.subTest(variant=name):
+                self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, text)))
+
+
 if __name__ == "__main__":
     unittest.main()

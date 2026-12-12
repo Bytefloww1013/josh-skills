@@ -17,7 +17,7 @@ Every evaluation case pairs two prompts that share vocabulary but have different
 Hold every other variable constant between the baseline arm and the candidate arm.
 
 - Run the baseline arm without the candidate change and the candidate arm with it against the same prompt pairs.
-- Build the candidate for each case from the case's base commit plus only the change you measure. A plugin copied from a later checkout can hold the case's merged fix. When the change does not apply at a case's base, or would put part of the merged fix into the candidate at any path, leave that case out and report the file.
+- Build the candidate for each case from the case's base commit plus only the change you measure. A plugin copied from a later checkout can hold the case's merged fix. When the change does not apply at a case's base, or would put part of the merged fix into the candidate at any path, also with other line endings or trailing whitespace, leave that case out and report the file.
 - Pin the exact model identifier, host CLI version, and checkout SHA before you start.
 - Use any host runner that supports isolated baseline and candidate sessions. On Claude Code, `claude plugin eval` is one runner. On other hosts, run paired isolated CLI sessions with the same pinned settings.
 - Record the pinned versions, runner command, and checkout SHA with the results.
