@@ -592,7 +592,8 @@ class PrepareTests(RepoCase):
         code, out, err = self.run_cli("prepare", "--base", base)
         self.assertEqual(code, 0, err)
         self.assertIn("version=1.1.0", out)
-        self.assertIn("<!-- #2 -->", (self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.assertIn("- Include the legacy notes. <!-- #2 -->", changelog)
 
     def test_pr_already_recorded_elsewhere_is_not_dropped_silently(self):
         self.change("fix: repair (#1)")
@@ -623,7 +624,8 @@ class PrepareTests(RepoCase):
         code, out, err = self.run_cli("prepare", "--base", self.head())
         self.assertEqual(code, 0, err)
         self.assertIn("version=1.1.0", out)
-        self.assertIn("<!-- #2 -->", (self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.assertIn("- Add the café notes. <!-- #2 -->", changelog)
 
     def test_prepare_keeps_manifest_line_endings(self):
         crlf = {path: manifest("1.0.0").replace("\n", "\r\n") for path in release.MANIFESTS}
