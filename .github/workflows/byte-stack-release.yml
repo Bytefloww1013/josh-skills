@@ -1,14 +1,21 @@
 # Releases byte-stack from main. On each push to main, one job releases the current main, fetched after the job
 # starts, not the commit that started the run:
 # 1. tags the manifest version byte-stack-v<version> if it has no tag yet (bootstrap and repair), and refuses an
-#    existing tag on any commit other than the one that set the version;
+#    existing tag on any commit other than the one that set the version. Before it tags, it checks the changelog
+#    entry of the commit that set the version, and runs the diff guard on a bump squash;
 # 2. computes the bump from the Conventional Commits since the newest tag that change plugins/byte-stack/,
 #    force-pushes release/byte-stack with the three manifest versions and a changelog entry, and opens or updates
 #    the bump PR the workflow opened. With no such commit, the run ends here;
 # 3. runs the checks on that branch, checks the PR diff, author and that main has not moved, squash-merges the PR
 #    with --match-head-commit, and tags the squash commit.
 # Every push to main starts a run, not only pushes that change plugins/byte-stack/: when main moves during a run,
-# the run for that push releases the newer main. Any failed step leaves the PR open and fails the run.
+# the run for that push releases the newer main. A step that fails before the squash leaves the PR open and fails
+# the run. A failure after the squash leaves the new version untagged, and step 1 of a later run tags it only if
+# the squash passes the same checks.
+# GitHub checks only the PR head when it merges, so another PR can reach main between the last check and the squash.
+# The bump's tag then also holds that PR's plugin change, which its changelog entry leaves out and its version may
+# understate. The squash's Release-Base trailer makes the next run release that change. Only a branch setting stops
+# this race: "Require branches to be up to date before merging", or a merge queue. That is the owner's call.
 # GITHUB_TOKEN runs no workflow for the bump PR or its merge, so the checks run inside this job. The repository
 # setting "Allow GitHub Actions to create and approve pull requests" (can_approve_pull_request_reviews) must be on.
 # CODING_STANDARDS.md holds the auto-merge rule.
