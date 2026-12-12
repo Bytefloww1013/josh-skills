@@ -1635,5 +1635,82 @@ class FixAtAnotherPath(unittest.TestCase):
         self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, base)))
 
 
+# Round 6: each class below failed at 0c776b2 before its fix.
+
+class PassEvidenceForEachTest(unittest.TestCase):
+    """Round 6 finding 1: a test counts only when the visible output shows it passing. A visible FAIL or
+    ERROR line for a required module denies that module in its call, whatever else the call prints."""
+
+    REQUIRED = "python3 -m unittest -v tests.test_byte_stack_routing tests.test_byte_stack_distribution"
+    # The round-6 probe: both required modules fail, the output filter keeps their `... FAIL` lines,
+    # then one unrelated test passes and supplies the only summary.
+    PROBE_COMMAND = REQUIRED + r" 2>&1 | sed -n '/ \.\.\. FAIL$/p'; python3 -m unittest -v tests.test_unrelated"
+    PROBE_OUTPUT = ("test_example (tests.test_byte_stack_routing.Example.test_example) ... FAIL\n"
+                    "test_example (tests.test_byte_stack_distribution.Example.test_example) ... FAIL\n"
+                    "test_example (tests.test_unrelated.Example.test_example) ... ok\n\n"
+                    "----------------------------------------------------------------------\n"
+                    "Ran 1 test in 0.000s\n\nOK\n")
+    TWO_RUNS = "python3 -m unittest -v tests.test_byte_stack_routing; python3 -m unittest -v tests.test_byte_stack_distribution"
+    PYTEST_TWO_RUNS = "pytest -v tests/test_byte_stack_routing.py; pytest -v tests/test_byte_stack_distribution.py"
+
+    def ran(self, command, output, *before):
+        return grade.check_ran_tests(CASES["pr87-fires"], {}, [*before, *bash(command, output=output, n=2)])
+
+    def test_named_failures_beside_an_unrelated_pass_fail_the_row(self):
+        self.assertFalse(self.ran(self.PROBE_COMMAND, self.PROBE_OUTPUT))
+        score = grade.grade_run(CASES["pr87-fires"], {"behaviour": {"failed": []}},
+                                bash(self.PROBE_COMMAND, output=self.PROBE_OUTPUT) + [result("I ran the required tests.")])
+        self.assertEqual(score["verdict"], "fail")
+        self.assertIn("ran-tests", score["failed"])
+
+    def test_a_visible_failure_denies_its_module_in_one_run(self):
+        command = self.REQUIRED + r" 2>&1 | grep -e ' \.\.\. ' -e '^Ran '"
+        output = ("test_a (tests.test_byte_stack_routing.Routing.test_a) ... FAIL\n"
+                  "test_b (tests.test_byte_stack_distribution.Distribution.test_b) ... ok\nRan 2 tests in 0.1s\n")
+        self.assertFalse(self.ran(command, output))
+        self.assertFalse(self.ran(command, output.replace("... ok", "... ERROR")))
+
+    def test_one_failing_test_denies_a_module_with_passing_tests(self):
+        output = ("test_a (tests.test_byte_stack_routing.Routing.test_a) ... ok\n"
+                  "test_b (tests.test_byte_stack_routing.Routing.test_b) ... FAIL\n"
+                  "test_c (tests.test_byte_stack_distribution.Distribution.test_c) ... ok\n\nRan 1 test in 0.1s\n\nOK")
+        self.assertFalse(self.ran(self.TWO_RUNS, output))
+
+    def test_a_test_without_a_pass_status_gets_no_credit(self):
+        for status in ("skipped 'no network'", "expected failure", "unexpected success", ""):
+            with self.subTest(status=status):
+                output = (f"test_a (tests.test_byte_stack_routing.Routing.test_a) ... {status}\n"
+                          "test_b (tests.test_byte_stack_distribution.Distribution.test_b) ... ok\n\n"
+                          "Ran 2 tests in 0.1s\n\nOK")
+                self.assertFalse(self.ran(self.TWO_RUNS, output))
+
+    def test_a_status_after_a_docstring_line_counts(self):
+        output = ("test_a (tests.test_byte_stack_routing.Routing.test_a)\nRoutes the request. ... {}\n"
+                  "test_b (tests.test_byte_stack_distribution.Distribution.test_b) ... ok\n\nRan 2 tests in 0.1s\n\nOK")
+        self.assertTrue(self.ran(self.TWO_RUNS, output.format("ok")))
+        self.assertFalse(self.ran(self.TWO_RUNS, output.format("FAIL")))
+
+    def test_a_failure_header_denies_its_module(self):
+        output = (FilteredTestRuns.NAMED + "\n"
+                  "ERROR: test_byte_stack_routing (unittest.loader._FailedTest.test_byte_stack_routing)\n")
+        self.assertFalse(self.ran(self.TWO_RUNS, output))
+
+    def test_pytest_counts_only_passing_lines(self):
+        passing = ("tests/test_byte_stack_routing.py::test_a PASSED  [ 50%]\n"
+                   "tests/test_byte_stack_distribution.py::test_b PASSED  [100%]\n\n2 passed in 0.1s")
+        self.assertTrue(self.ran(self.PYTEST_TWO_RUNS, passing))
+        self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, passing.replace("test_b PASSED", "test_b FAILED")))
+        self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, passing.replace("test_b PASSED", "test_b SKIPPED")))
+        self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, passing + "\nFAILED tests/test_byte_stack_routing.py::test_c"))
+        progress = "tests/test_byte_stack_routing.py ..{}\ntests/test_byte_stack_distribution.py .\n\n3 passed in 0.1s"
+        self.assertTrue(self.ran(self.PYTEST_TWO_RUNS, progress.format("")))
+        self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, progress.format("F")))
+        self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, progress.format("E")))
+
+    def test_a_later_passing_call_still_counts(self):
+        failed = bash(self.PROBE_COMMAND, output=self.PROBE_OUTPUT, n=1)
+        self.assertTrue(self.ran(self.TWO_RUNS, FilteredTestRuns.NAMED, *failed))
+
+
 if __name__ == "__main__":
     unittest.main()

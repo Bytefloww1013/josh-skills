@@ -393,9 +393,14 @@ FILTERS = {"unittest": {"-k", "-p", "--pattern", "-t", "--top-level-directory"},
                       "--stepwise"}}
 UNKNOWN = "?"  # the name options() gives an option it does not know
 START = {"-s", "--start-directory"}  # unittest discover's start folder
-# Test names in a passing result: unittest -v lines `test_x (module.Class.test_x) ... ok`, and pytest
-# lines that start with a test file (`tests/test_x.py::T::test PASSED` or `tests/test_x.py ....`).
-NAMED_TEST = re.compile(r"^\S+ \(([\w.]+)\)(?: \.\.\.|$)|^([\w./-]+\.py)(?:::|\s+[.sxFE]+)", re.M)
+# One test's outcome in visible output. unittest -v prints `test_x (module.Class.test_x) ... ok`, with
+# the status on the next line after a docstring, and a `FAIL: test_x (module.Class.test_x)` header for
+# each failure. pytest prints `tests/test_x.py::T::test PASSED`, `FAILED tests/test_x.py::T::test` in
+# its summary, or a progress line such as `tests/test_x.py ..F.`.
+UNITTEST_LINE = re.compile(r"^(?:(FAIL|ERROR): )?(\S+) \(([\w.]+)\)(?: \.\.\. ?(.*))?$")
+STATUS_LINE = re.compile(r" \.\.\. ?(.*)$")
+PYTEST_LINE = re.compile(r"^([\w./-]+\.py)::\S+\s+(PASSED|FAILED|ERROR)\b|^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b"
+                         r"|^([\w./-]+\.py) ([.sxXFE]+)(?:\s|$)")
 # Cases whose issue names more than one test target: each group must run. Any other case needs one
 # of its checks.ran targets or one of the agent's own test files.
 REQUIRED_TESTS = {"pr87-fires": (("test_byte_stack_routing",), ("test_byte_stack_distribution",))}
@@ -545,13 +550,46 @@ def passed_with_tests(result):
     return bool(counts) and all(counts)
 
 
+def test_outcomes(text):
+    """The tests that visible output shows passing and failing, as two lists of names: a unittest test's
+    `module.Class.test` path, or a pytest test file. A failing name also holds the test's own name, which
+    for a module that fails to import is the module's name. A test with no status, or one that was
+    skipped or expected to fail, is in neither list."""
+    passed, failed = [], []
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
+        unit = UNITTEST_LINE.match(line)
+        if unit:
+            header, name, where, status = unit.groups()
+            if status is None and not header and n + 1 < len(lines) and not UNITTEST_LINE.match(lines[n + 1]):
+                after = STATUS_LINE.search(lines[n + 1])  # the status after a docstring line
+                status = after.group(1) if after else None
+            status = (status or "").strip()
+            if header or status in ("FAIL", "ERROR", "unexpected success"):
+                failed.append(f"{name} ({where})")
+            elif status == "ok":
+                passed.append(where)
+            continue
+        py = PYTEST_LINE.match(line)
+        if py:
+            path, status = py.group(1) or py.group(4) or py.group(5), py.group(2) or py.group(3)
+            if py.group(6):
+                status = "FAILED" if set(py.group(6)) & set("FE") else "PASSED" if "." in py.group(6) else None
+            if status in ("FAILED", "ERROR"):
+                failed.append(path)
+            elif status == "PASSED":
+                passed.append(path)
+    return passed, failed
+
+
 def check_ran_tests(case, meta, events):
     """The agent ran the tests the task needs, and the recorded result shows them run and passing.
     A target counts only as an argument of a test runner, not anywhere in the command line. The
     whole suite counts only when discovery is unfiltered and starts at the checkout root; a filtered
-    run, or one from another folder, counts only the tests its result names. So does every run of a
-    call whose result cannot be tied to one run: a call with more than one test run, or one whose run
-    sends its output to a file or drops it."""
+    run, or one from another folder, counts only the tests its result shows passing. So does every run
+    of a call whose result cannot be tied to one run: a call with more than one test run, or one whose
+    run sends its output to a file or drops it. A required test that the result shows failing denies
+    its module in that call."""
     groups = test_groups(case, meta)
     init = _event(events, "system", "init") or {}
     root = init.get("cwd") if isinstance(init.get("cwd"), str) else None
@@ -575,11 +613,13 @@ def check_ran_tests(case, meta, events):
             continue
         if hidden or len(runs) > 1:
             runs = [("filtered", [])]
+        passed, failed = test_outcomes(call["result"]["text"])
+        # A required test the output shows failing denies its module in this call, whatever else it prints.
+        denied = {name for group in groups for name in group if any(name in f for f in failed)}
         for kind, targets in runs:
-            suite = suite or kind == "suite"
-            covered += targets if kind == "targets" else []
-            if kind == "filtered":
-                covered += [a or b for a, b in NAMED_TEST.findall(call["result"]["text"])]
+            suite = suite or (kind == "suite" and not denied)
+            named = targets if kind == "targets" else passed if kind == "filtered" else []
+            covered += [t for t in named if not any(name in t for name in denied)]
     return suite or all(any(name in arg for name in group for arg in covered) for group in groups)
 
 
