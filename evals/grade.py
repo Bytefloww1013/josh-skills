@@ -359,15 +359,26 @@ FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ (failed|errors?)\b|^NO TE
 # Shell operators that end one command: &&, ||, ;, |, a newline, and & that is not part of a redirect.
 SEGMENT = re.compile(r"&&|\|\||;|\||\n|(?<![<>&])&(?!>)")
 PYTHON = re.compile(r"python3?(\.\d+)?")
-# Options that take a value, for python itself and for each test runner.
-VALUE_OPTIONS = {"python": {"-c", "-W", "-X"},
-                 "unittest": {"-k", "-p", "-s", "-t", "--pattern", "--start-directory", "--top-level-directory"},
-                 "pytest": {"-k", "-m", "-p", "-c", "-o", "--rootdir", "-W", "--deselect", "--ignore", "--ignore-glob"}}
+# Options of python itself and of each test runner: those that take a value, and the flags that leave
+# the set of tests as it is. Any other option of a test runner counts as a filter, so an option the
+# grader does not know never turns a partial run into the whole suite.
+VALUE_OPTIONS = {"python": {"-c", "-m", "-W", "-X"},
+                 "unittest": {"-k", "-p", "-s", "-t", "--pattern", "--start-directory", "--top-level-directory",
+                              "--durations"},
+                 "pytest": {"-k", "-m", "-p", "-c", "-o", "-r", "-n", "-W", "--rootdir", "--deselect", "--ignore",
+                            "--ignore-glob", "--tb", "--color", "--capture", "--maxfail", "--durations"}}
+FLAGS = {"python": {"-b", "-B", "-d", "-E", "-i", "-I", "-O", "-P", "-q", "-R", "-s", "-S", "-u", "-v", "-x"},
+         "unittest": {"-v", "-q", "-f", "-c", "-b", "--verbose", "--quiet", "--failfast", "--catch", "--buffer",
+                      "--locals"},
+         "pytest": {"-q", "-v", "-x", "-s", "-l", "--verbose", "--quiet", "--exitfirst", "--showlocals",
+                    "--no-header", "--disable-warnings", "--strict-markers"}}
+ABBREVIATE = {"unittest"}  # argparse accepts a unique prefix of a long option here
 SUITE_PATHS = {"tests", "tests/", "./tests", "./tests/", "."}
 # Options that run part of the tests: a command with one counts only the tests its output names.
 FILTERS = {"unittest": {"-k", "-p", "--pattern", "-t", "--top-level-directory"},
            "pytest": {"-k", "-m", "--deselect", "--ignore", "--ignore-glob", "--lf", "--last-failed", "--sw",
                       "--stepwise"}}
+UNKNOWN = "?"  # the name options() gives an option it does not know
 START = {"-s", "--start-directory"}  # unittest discover's start folder
 # Test names in a passing result: unittest -v lines `test_x (module.Class.test_x) ... ok`, and pytest
 # lines that start with a test file (`tests/test_x.py::T::test PASSED` or `tests/test_x.py ....`).
@@ -384,6 +395,48 @@ def test_groups(case, meta):
     if case["id"] in REQUIRED_TESTS:
         return [list(group) for group in REQUIRED_TESTS[case["id"]]]
     return [[*case["checks"]["ran"], *stems]]
+
+
+def options(args, kind):
+    """Read args as the program's own parser does. Yield (name, value, next index) for each option and
+    (None, arg, next index) for each other argument. Short flags may be clustered (-vb), a short
+    option's value may be attached (-ptest_x.py) and a long one's may follow = (--pattern=x). Where
+    the parser accepts it, a long option may be a unique prefix (--pat). An option this table does not
+    know comes back named UNKNOWN."""
+    known, valued = VALUE_OPTIONS[kind] | FLAGS[kind], VALUE_OPTIONS[kind]
+    i = 0
+    while i < len(args):
+        arg, i = args[i], i + 1
+        if arg == "--":
+            for n, rest in enumerate(args[i:], i + 1):
+                yield None, rest, n
+            return
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            if name not in known and kind in ABBREVIATE:
+                found = [o for o in known if o.startswith(name)]
+                name = found[0] if len(found) == 1 else name
+            if name not in known:
+                yield UNKNOWN, arg, i
+            elif name in valued and not equals:
+                yield name, (args[i] if i < len(args) else None), i + 1
+                i += 1
+            else:
+                yield name, value if equals else None, i
+        elif arg.startswith("-") and len(arg) > 1:
+            for n, letter in enumerate(arg[1:], 2):
+                name = "-" + letter
+                if name not in known:
+                    yield UNKNOWN, arg, i
+                    break
+                if name in valued:
+                    attached = arg[n:]
+                    yield name, attached or (args[i] if i < len(args) else None), i + (not attached)
+                    i += not attached
+                    break
+                yield name, None, i
+        else:
+            yield None, arg, i
 
 
 def runner_targets(segment):
@@ -403,33 +456,29 @@ def runner_targets(segment):
         kind, rest = "pytest", argv[1:]
     elif PYTHON.fullmatch(program):
         args = argv[1:]
-        while args and args[0].startswith("-") and args[0] != "-m":
-            args = args[2:] if args[0] in VALUE_OPTIONS["python"] else args[1:]
-        if len(args) >= 2 and args[0] == "-m" and args[1] in ("unittest", "pytest"):
-            kind, rest = args[1], args[2:]
-        elif args and args[0].endswith(".py") and "test" in Path(args[0]).name:
-            return "targets", [args[0]]
+        for name, value, after in options(args, "python"):
+            if name == "-m":
+                kind, rest = value, args[after:]
+                break
+            if name is None or name == "-c":
+                # A script, or code from the command line: a test file named as the script runs alone.
+                if name is None and value.endswith(".py") and "test" in Path(value).name:
+                    return "targets", [value]
+                return None
         else:
+            return None
+        if kind not in ("unittest", "pytest"):
             return None
     else:
         return None
-    def narrows(name, value=None):
-        return name in FILTERS[kind] or (kind == "unittest" and name in START and value not in SUITE_PATHS)
-
-    positional, filtered, skip = [], False, None
-    for arg in rest:
-        if skip:
-            filtered, skip = filtered or narrows(skip, arg), None
-        elif arg.startswith("-"):
-            name, equals, value = arg.partition("=")
-            if equals:
-                filtered = filtered or narrows(name, value)
-            elif name in VALUE_OPTIONS[kind]:
-                skip = name
-            else:
-                filtered = filtered or narrows(name, ".")
-        elif not re.match(r"\d*[<>]", arg):
-            positional.append(arg)
+    positional, filtered = [], False
+    for name, value, _ in options(rest, kind):
+        if name is None:
+            if not re.match(r"\d*[<>]", value):
+                positional.append(value)
+        elif name == UNKNOWN or name in FILTERS[kind] or (kind == "unittest" and name in START
+                                                          and value not in SUITE_PATHS):
+            filtered = True
     if kind == "unittest" and (not positional or positional[0] == "discover"):
         start, *more = positional[1:] or ["."]
         return ("filtered", []) if filtered or more or start not in SUITE_PATHS else ("suite", [])
