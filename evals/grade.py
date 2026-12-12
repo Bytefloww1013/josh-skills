@@ -572,10 +572,14 @@ def call_paths(call):
     if isinstance(command, str):
         if re.match(r"\s*(echo|printf)\b", command):
             return []
-        try:
-            paths += shlex.split(command)
-        except ValueError:
-            paths += command.split()
+        # Split at shell operators first: shlex keeps `path;` or `path|head` as one word.
+        for segment in SEGMENT.split(command):
+            if re.match(r"\s*(echo|printf)\b", segment):
+                continue
+            try:
+                paths += shlex.split(segment)
+            except ValueError:
+                paths += segment.split()
     for line in (call["result"] or {}).get("text", "").splitlines():
         head = line.split(":", 1)[0].strip()
         if "/" in head:

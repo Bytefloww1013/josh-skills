@@ -1119,6 +1119,14 @@ class QuietEvidence(unittest.TestCase):
                                     tool_result(1, f"/ws/{skill}\n/ws/plugins/byte-stack/skills/bmode/SKILL.md"))["verdict"],
                          grade.PASS)
 
+    def test_a_path_followed_by_a_shell_operator_is_named(self):
+        # The saved run 20261212-043516 read the checker with `cat <path>; echo ---; ls <folder>`.
+        text = base_source("pr95-quiet", self.CHECKER)
+        for command in (f"cat /ws/{self.CHECKER}; echo ---", f"cat /ws/{self.CHECKER}&&echo ---",
+                        f"cat /ws/{self.CHECKER}|head -400"):
+            with self.subTest(command=command):
+                self.assertEqual(self.score("pr95-quiet", *bash(command, output=text))["verdict"], grade.PASS)
+
     def test_a_listing_answers_only_a_question_about_file_names(self):
         names = self.listing("pr54-quiet")
         self.assertEqual(self.score("pr54-quiet", *bash(f"ls {self.BRIEFS}", output=names))["verdict"], grade.PASS)
