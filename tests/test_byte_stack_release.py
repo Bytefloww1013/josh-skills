@@ -2,7 +2,8 @@
 
 Covers .github/scripts/byte_stack_release.py in temporary git repositories with no network and no gh: the bump
 rules, the plugins/byte-stack/ path filter, the PR number rule, tag repair and bootstrap, the release branch the
-prepare step builds, the changelog exit codes, and the diff guard with hostile neighbours of the allowed diff.
+prepare step builds, the changelog entry for a refused title and for more than ten PRs, and the diff guard with
+hostile neighbours of the allowed diff.
 """
 import contextlib
 import importlib.util
@@ -430,19 +431,74 @@ class PrepareTests(RepoCase):
         self.assertEqual(code, 0)
         self.assertIn("release=false", out)
 
-    def test_refused_title_fails_with_exit_2_message(self):
-        self.change("fix: see https://example.invalid/x (#2)")
-        code, _, err = self.run_cli("prepare", "--base", self.head())
-        self.assertEqual(code, 1)
-        self.assertIn("exit 2 for PR #2", err)
-        self.assertNotIn("example.invalid", err)
+    def test_title_the_changelog_refuses_gets_a_bullet_that_names_the_pr(self):
+        # Valid Conventional Commit titles that are not one plain sentence with no links.
+        self.change("feat(parser): handle aliases. Preserve case (#2)")
+        base = self.change("fix: see https://example.invalid/x (#3)")
+        code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)  # the bump still comes from the original feat subject
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.assertIn(
+            "## 1.1.0\n\n- See PR #3 for this change. <!-- #3 -->\n- See PR #2 for this change. <!-- #2 -->\n\n",
+            changelog,
+        )
+        for text in (out, err, changelog):
+            self.assertNotIn("aliases", text)
+            self.assertNotIn("example.invalid", text)
+        release.guard_diff(self.repo, base, self.head(), "1.1.0")
 
-    def test_full_version_fails_with_exit_1_message(self):
-        for number in range(2, 13):
-            self.change(f"fix: repair part {number} (#{number})")
+    def test_malformed_changelog_on_main_fails(self):
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.commit("docs: break the changelog (#2)", {release.CHANGELOG: changelog + "stray text\n"})
         code, _, err = self.run_cli("prepare", "--base", self.head())
         self.assertEqual(code, 1)
-        self.assertIn("exit 1 for PR #12", err)
+        self.assertIn("is not a valid changelog", err)
+
+    def test_updater_exit_2_fails_with_its_message(self):
+        # A valid changelog whose newest entry is above the next version: the updater refuses it with exit 2.
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        entry = "## 1.5.0\n\n- Jump ahead. <!-- #2 -->\n\n"
+        later = changelog.replace("## 1.0.0", entry + "## 1.0.0")
+        self.commit("docs: add a later entry (#2)", {release.CHANGELOG: later})
+        code, _, err = self.run_cli("prepare", "--base", self.change("fix: repair (#3)"))
+        self.assertEqual(code, 1)
+        self.assertIn("update_changelog.py exit 2 for PR #3: it refused its arguments or the changelog", err)
+
+    def test_updater_exit_1_fails_with_its_message(self):
+        # The release never asks for more than MAX_BULLETS bullets, so only a stub updater returns exit 1.
+        run = subprocess.run
+
+        def stub(cmd, *args, **kwargs):
+            if str(self.repo / release.UPDATER) in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            return run(cmd, *args, **kwargs)
+
+        base = self.change("fix: repair (#2)")
+        with mock.patch.object(release.subprocess, "run", stub):
+            code, _, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 1)
+        self.assertIn("update_changelog.py exit 1 for PR #2: the 1.0.1 entry already has 10 bullets", err)
+
+    def test_more_than_ten_prs_release_with_one_shared_bullet(self):
+        for number in range(2, 12):
+            self.change(f"fix: repair part {number} (#{number})")
+        base = self.change("feat: add part 12 (#12)")
+        old = (self.repo / release.CHANGELOG).read_bytes()
+        code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)  # the feat in the shared bullet still counts
+        new = (self.repo / release.CHANGELOG).read_bytes()
+        updater = release.load_updater(self.repo)
+        _, sections = updater.parse_changelog(new.decode("utf-8"))
+        self.assertEqual(sections[0][0], "1.1.0")
+        self.assertEqual(len(sections[0][1]), 10)
+        self.assertEqual(
+            sections[0][1][:2], ["- Add part 12; repair part 11. <!-- #12 #11 -->", "- Repair part 10. <!-- #10 -->"]
+        )
+        self.assertEqual([updater.find_recorded_pr(sections, number) for number in range(2, 13)], ["1.1.0"] * 11)
+        self.assertTrue(new.endswith(old[old.index(b"## 1.0.0"):]))
+        release.guard_diff(self.repo, base, self.head(), "1.1.0")
 
     def test_pr_already_recorded_elsewhere_is_not_dropped_silently(self):
         self.change("fix: repair (#1)")

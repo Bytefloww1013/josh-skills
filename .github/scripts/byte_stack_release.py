@@ -393,12 +393,32 @@ def changed_plugin_files(repo, sha):
     return [path for path in out.split("\0") if path.startswith(PLUGIN_DIR)]
 
 
+def bullet_sentence(updater, entry):
+    """Return the changelog sentence for one PR: its title as update_changelog.py writes it, or a sentence
+    that names the PR when the updater refuses the title, such as a title with a link or two sentences."""
+    try:
+        return updater.title_to_sentence(entry["subject"])
+    except updater.InputError:
+        print(f"PR #{entry['pr']}: the changelog takes only a one-sentence title with no links, "
+              "so its bullet names the PR.")
+        return f"See PR #{entry['pr']} for this change."
+
+
+def lower_first(text):
+    """Lowercase the first letter of a sentence that follows a semicolon, unless its first word looks like PR or
+    an acronym."""
+    word = text.split(" ", 1)[0]
+    return text if word[1:] != word[1:].lower() else text[0].lower() + text[1:]
+
+
 def add_changelog_entries(repo, version, commits):
     """Add one entry for version holding a bullet per PR, and keep every byte of the old changelog.
 
     update_changelog.py writes each bullet, oldest PR first, and proves the PR is recorded. It renders the
     whole file in its own form, so only the new entry's bullets are taken from its output, and the entry is
-    inserted into the old bytes before the first version heading.
+    inserted into the old bytes before the first version heading. An entry holds at most MAX_BULLETS
+    bullets. Past that, the newest PRs share the top bullet. It joins their sentences with semicolons and
+    lists every PR number in its comment.
     """
     updater = load_updater(repo)
     path = Path(repo) / CHANGELOG
@@ -406,32 +426,52 @@ def add_changelog_entries(repo, version, commits):
     _, old_sections = parse_changelog_bytes(updater, old, "the bump base")
     if old_sections[0][0] == version:
         raise ReleaseError(f"the changelog already has a {version} entry")
+    pending, seen = [], set()
     for entry in commits:
+        if entry["pr"] not in seen and updater.find_recorded_pr(old_sections, entry["pr"]) is None:
+            seen.add(entry["pr"])
+            pending.append(entry)
+    if not pending:
+        raise ReleaseError(f"the changelog has no {version} entry: every PR in the release was already recorded")
+    if len(pending) > updater.MAX_BULLETS:
+        own, shared = pending[:updater.MAX_BULLETS - 1], pending[updater.MAX_BULLETS - 1:]
+    else:
+        own, shared = pending, []
+    for entry in own:
         files = changed_plugin_files(repo, entry["sha"])
-        cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={entry['subject']}"]
+        title = bullet_sentence(updater, entry)
+        cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={title}"]
         cmd += ["--changelog", str(Path(repo) / CHANGELOG), "--files", *files]
         result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
         if result.returncode == 1:
             raise ReleaseError(
-                f"update_changelog.py exit 1 for PR #{entry['pr']}: version {version} already has 10 bullets. "
-                "Release this version by hand with one bump PR whose entry combines bullets and keeps every PR number"
+                f"update_changelog.py exit 1 for PR #{entry['pr']}: the {version} entry already has "
+                f"{updater.MAX_BULLETS} bullets"
             )
         if result.returncode == 2:
             raise ReleaseError(
-                f"update_changelog.py exit 2 for PR #{entry['pr']}: it refused the PR title or the changelog. "
-                "Fix the changelog on main and rerun, or release this version by hand with one bump PR "
-                "that holds a bullet for the PR"
+                f"update_changelog.py exit 2 for PR #{entry['pr']}: it refused its arguments or the changelog. "
+                "Fix the changelog on main and rerun"
             )
         if result.returncode != 0:
             raise ReleaseError(f"update_changelog.py exit {result.returncode} for PR #{entry['pr']}")
-        _, sections = updater.parse_changelog((Path(repo) / CHANGELOG).read_text(encoding="utf-8"))
-        if updater.find_recorded_pr(sections, entry["pr"]) is None:
-            raise ReleaseError(f"PR #{entry['pr']} is not in the changelog after update_changelog.py ran")
     _, sections = updater.parse_changelog((Path(repo) / CHANGELOG).read_text(encoding="utf-8"))
     if sections[0][0] != version:
-        raise ReleaseError(f"the changelog has no {version} entry: every PR in the release was already recorded")
+        raise ReleaseError(f"the changelog has no {version} entry after update_changelog.py ran")
+    bullets = sections[0][1]
+    if shared:
+        newest_first = shared[::-1]
+        parts = [bullet_sentence(updater, entry)[:-1] for entry in newest_first]
+        sentence = "; ".join([parts[0], *(lower_first(part) for part in parts[1:])]) + "."
+        numbers = " ".join(f"#{entry['pr']}" for entry in newest_first)
+        bullets = [f"- {sentence} <!-- {numbers} -->", *bullets]
     cut = first_entry_offset(old)
-    path.write_bytes(old[:cut] + entry_bytes(version, sections[0][1]) + old[cut:])
+    new = old[:cut] + entry_bytes(version, bullets) + old[cut:]
+    _, sections = parse_changelog_bytes(updater, new, "the release branch")
+    for entry in pending:
+        if updater.find_recorded_pr(sections[:1], entry["pr"]) is None:
+            raise ReleaseError(f"the {version} entry does not record PR #{entry['pr']}")
+    path.write_bytes(new)
 
 
 def guard_diff(repo, base, head, version):
