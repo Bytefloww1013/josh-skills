@@ -72,7 +72,7 @@ The runner needs a Claude sign-in. Each arm gets a copy of your stored access to
 
 ### Sandbox
 
-Each arm runs under Linux Landlock, which needs Linux 6.7 or later. The agent, its `Bash` commands and the behaviour checks can write only to the arm's temporary folders. They can read those folders and the system folders such as `/usr` and `/etc`, but not your home folder, this checkout, other clones or the Claude plugin cache. The runner points the agent at a local proxy that forwards only to the Claude model hosts on port 443, and `meta.json` counts the requests the proxy refused. Landlock allows outgoing TCP only to the proxy's port number, but it matches that port on any host, and it does not limit UDP. A process that ignores the proxy settings can still reach another host on that port number, or send UDP.
+Each arm runs under Linux Landlock, which needs Linux 6.7 or later. The agent, its `Bash` commands and the behaviour checks can write to the arm's temporary folders. Landlock also lets them write under `/dev` wherever the host's file permissions allow it, which includes shared memory under `/dev/shm`. Files there are not private to the arm: other processes of your user can read them. The arm's processes can read its folders and the system folders such as `/usr` and `/etc`, but not your home folder, this checkout, other clones or the Claude plugin cache. The runner points the agent at a local proxy that forwards only to the Claude model hosts on port 443, and `meta.json` counts the requests the proxy refused. Landlock allows outgoing TCP only to the proxy's port number, but it matches that port on any host, and it does not limit UDP. A process that ignores the proxy settings can still reach another host on that port number, or send UDP.
 
 Each arm also gets its own `HOME`, `TMPDIR` and `GH_CONFIG_DIR`, and only the environment variables it needs. Tokens such as `GH_TOKEN` and `SSH_AUTH_SOCK` do not reach it.
 
@@ -103,6 +103,7 @@ Compare the arms case by case. A difference of one or two cases on a single atte
 
 - The sandbox needs Linux 6.7 or later. A run with `--no-sandbox` lets the agent read your home folder, the plugin cache and other clones, which hold later versions of the fixed files. Its scores are diagnostics, not comparison scores.
 - The agent can read the arm's access token. Landlock limits outgoing TCP by port number only, and it does not limit UDP.
+- An arm can write under `/dev` where the host allows it, including `/dev/shm`, so its writes do not all stay in its temporary folders.
 - The baseline arm still sees the repository's own files, including the `plugins/byte-stack/` source. The load check covers what Claude Code loads, not what the agent reads.
 - Plugin hooks run in the candidate arm, because they are part of the plugin.
 - A behaviour check tests only the behaviour its author wrote down. A correct fix of an unexpected shape can still fail it. Before you trust a `behaviour` failure, read `diff.patch` and the failed names in `meta.json`.

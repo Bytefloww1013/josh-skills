@@ -31,6 +31,8 @@ READ = EXECUTE | READ_FILE | READ_DIR
 # Paths every confined process may read: the system's programs, libraries and configuration.
 SYSTEM_READ = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/proc", "/sys",
                "/run/systemd/resolve")
+# Paths every confined process may write, where the host's file permissions allow it. /dev holds
+# /dev/null and the terminals, and also /dev/shm, which other processes of the same user can read.
 SYSTEM_WRITE = ("/dev",)
 # The model connection: a confined process reaches these hosts through the proxy only.
 MODEL_HOSTS = ("anthropic.com", "claude.ai", "claude.com")
