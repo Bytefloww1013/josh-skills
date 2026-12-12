@@ -370,13 +370,13 @@ def carries_fix(base, merged, staged):
 
 
 def fix_pieces(case, repo=ROOT):
-    """The text the case's merged fix put under the plugin: each file it changed, whole as merged, and
+    """The text of the case's merged fix, in any folder: each file it changed, whole as merged, and
     each block of lines one of its hunks added, without blank lines at the block's edges. A piece
     shorter than FIX_LINE_MIN is left out, as it could match unrelated text."""
-    names = git("diff", "--name-only", "-z", case["base"], case["merge"], "--", PLUGIN_PATH, cwd=repo).split(b"\0")
+    names = git("diff", "--name-only", "-z", "--no-renames", case["base"], case["merge"], cwd=repo).split(b"\0")
     pieces = [show(case["merge"], name.decode(), repo) for name in names if name]
     diff = git("diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", case["base"],
-               case["merge"], "--", PLUGIN_PATH, cwd=repo)
+               case["merge"], cwd=repo)
     block, header = [], True
     for line in diff.split(b"\n") + [b"diff --git"]:
         if header or not line.startswith(b"+"):

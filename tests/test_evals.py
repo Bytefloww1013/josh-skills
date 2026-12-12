@@ -1623,6 +1623,13 @@ class FixAtAnotherPath(unittest.TestCase):
         staged = self.stage(file_patch(self.HELPER, None, f"import re\n\n\n{hunk}".encode()))
         self.assertEqual(staged.get("files"), [self.HELPER])
 
+    def test_the_merged_test_file_copied_into_the_plugin_is_unusable(self):
+        tests = "tests/test_byte_stack_report_principles.py"
+        merged = run.show(CASES["pr95-fires"]["merge"], tests)
+        self.assertIsNotNone(merged)
+        inside = "plugins/byte-stack/skills/bmode/references/briefs/test_principles.py"
+        self.assertEqual(self.stage(file_patch(inside, None, merged)).get("files"), [inside])
+
     def test_the_base_checker_at_a_new_path_stays_usable(self):
         base = run.show(CASES["pr95-fires"]["base"], self.CHECKER)
         self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, base)))
