@@ -1,7 +1,7 @@
 {
   "benchmarks": {
     "assets_check": {
-      "stdout_sha256": "a32158a18346db50477c651e2327d27f78d4af9aa40d2a6063e9d35374f5a9c3"
+      "stdout_sha256": "bb14f935e77c9e0308324342fecfb63c27b9e377c19539aecedbf31eeda7c691"
     },
     "assets_list_playbooks": {
       "stdout_sha256": "e62c7186a5059ad7a493ccf128eff3fe6ec5519f571f2f8b27f9de5e333eda0d"
