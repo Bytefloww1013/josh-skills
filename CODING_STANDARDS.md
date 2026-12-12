@@ -26,7 +26,7 @@ Why: in #29 an `argparse` error was filtered for argument values, and a value en
 
 The byte-stack release workflow (`.github/workflows/byte-stack-release.yml`) opens a version-bump PR after each byte-stack change reaches `main`, runs the checks inside its own job, and merges the PR when they pass. That PR needs no approval from the user.
 
-The rule covers only a bump PR whose diff changes the top-level `version` field of the three byte-stack manifests (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin` `plugin.json`) and adds one entry at the top of `plugins/byte-stack/CHANGELOG.md`, and nothing else. The workflow checks that diff in code before it merges. Every other PR needs the user's approval, including a version bump made by hand.
+The rule covers only a bump PR that the release workflow opened from `release/byte-stack` in this repository, and whose diff changes the top-level `version` field of the three byte-stack manifests (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin` `plugin.json`) and adds one entry at the top of `plugins/byte-stack/CHANGELOG.md`, keeping every other byte of those files. The workflow checks the PR's author, head repository and diff in code before it merges. Every other PR needs the user's approval, including a version bump made by hand.
 
 The workflow needs one repository setting: Actions may create pull requests (`can_approve_pull_request_reviews` in the Actions workflow permissions).
 
