@@ -12,19 +12,22 @@ and may define:
 
 A check measures the workspace against its base commit. The runner passes a copy of that commit
 the agent never had (EVALS_BASE_GIT and EVALS_BASE); without one, a check uses the workspace's
-own first commit. A command a check cannot finish (a timeout, a program that will not start)
-raises CheckBroken: the run is then an evaluator error, never an agent failure.
+own first commit. A command a check cannot finish (a timeout, a program that will not start), or a
+workspace file that is there but cannot be read, raises CheckBroken: the run is then an evaluator
+error, never an agent failure.
 
 `show(sha, path)` returns a file's bytes at a commit. The merged PR's own tests stay evidence for
 designing a check; a check never runs them, because they pin wording the issue never asked for and
 some of them call the claude, codex or agy CLIs. The runner calls a check through __main__.py
 inside the sandbox, because a check runs code the agent wrote.
 """
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,7 +41,7 @@ GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
 
 class CheckBroken(Exception):
-    """A check could not finish a command. Its message is fixed text."""
+    """A check could not finish a command or read its input. Its message is fixed text."""
 
 
 def run(argv, cwd, **kw):
@@ -143,11 +146,23 @@ def base_bytes(ws, rel):
 
 
 def read(ws, rel):
+    """A workspace file's text, or "" when no regular file in the workspace is at the path: it is
+    missing, a folder, a broken or looping link, a special file, or a link out of the workspace that
+    the sandbox does not let the check read. A file in the workspace that is there but cannot be
+    read raises CheckBroken: the check cannot tell what the agent left, so the run is an evaluator
+    error."""
     path = Path(ws) / rel
     try:
-        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-    except OSError:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, NotADirectoryError):
         return ""
+    except OSError as e:
+        outside = not Path(os.path.realpath(path)).is_relative_to(os.path.realpath(ws))
+        if e.errno == errno.ELOOP or outside:
+            return ""
+        raise CheckBroken("a workspace file could not be read") from None
 
 
 def yaml_mapping(text):

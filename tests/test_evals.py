@@ -1951,5 +1951,38 @@ class ResultsFolder(unittest.TestCase):
             self.assertFalse((repo / "evals").exists())
 
 
+class UnreadableWorkspaceFiles(unittest.TestCase):
+    """A workspace file a check cannot read is an evaluator error; a missing one reads as empty."""
+
+    def test_a_missing_file_or_a_folder_reads_as_empty(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "folder").mkdir()
+            (Path(temp) / "kept.md").write_text("kept\n")
+            self.assertEqual([checks.read(temp, p) for p in ("missing.md", "folder", "kept.md")], ["", "", "kept\n"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file with no read permission")
+    def test_an_unreadable_file_raises_check_broken(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "locked.md"
+            path.write_text("text\n")
+            path.chmod(0)
+            try:
+                with self.assertRaises(checks.CheckBroken):
+                    checks.read(temp, "locked.md")
+            finally:
+                path.chmod(0o600)
+
+    @unittest.skipUnless(LANDLOCK, "needs Landlock ABI 4")
+    def test_a_link_out_of_the_workspace_the_sandbox_hides_reads_as_empty(self):
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as away:
+            (Path(away) / "notes.md").write_text("outside\n")
+            (Path(ws) / "notes.md").symlink_to(Path(away) / "notes.md")
+            code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from evals import checks; "
+                    f"print(repr(checks.read({ws!r}, 'notes.md')))")
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                 preexec_fn=sandbox.confine(read=[ROOT, Path(sys.prefix), Path("/usr")], write=[Path(ws)]))
+        self.assertEqual(out.stdout.strip(), "''", out.stderr[-500:])
+
+
 if __name__ == "__main__":
     unittest.main()
