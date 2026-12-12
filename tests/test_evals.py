@@ -1,6 +1,7 @@
 """Offline tests for evals/: no model calls, and nothing reaches the network but a local socket."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -1982,6 +1983,34 @@ class UnreadableWorkspaceFiles(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                                  preexec_fn=sandbox.confine(read=[ROOT, Path(sys.prefix), Path("/usr")], write=[Path(ws)]))
         self.assertEqual(out.stdout.strip(), "''", out.stderr[-500:])
+
+
+PAID_RECORD = ROOT / "evals/records/2026-12-12-paid-ab.md"
+
+
+def rebuild_patch(record_text):
+    """The change-under-evaluation patch from a record: its diff block, where an empty line stands for
+    a context line that holds one space."""
+    block = record_text.split("```diff\n", 1)[1].split("```", 1)[0]
+    return "".join(" \n" if line == "\n" else line for line in block.splitlines(keepends=True)).encode()
+
+
+class PaidRecord(unittest.TestCase):
+    """The paid record gives its full command, passes git diff --check and keeps its patch hash."""
+
+    def test_the_command_names_the_out_folder(self):
+        command = next(l for l in PAID_RECORD.read_text().splitlines() if l.startswith("python3 -m evals.run ab"))
+        self.assertIn(" --out evals/runs/paid-20261212T084326Z", command)
+
+    def test_the_rebuilt_patch_matches_the_recorded_hash(self):
+        text = PAID_RECORD.read_text()
+        recorded = text.split("`change-under-evaluation.patch`, SHA-256 `", 1)[1][:64]
+        self.assertEqual(hashlib.sha256(rebuild_patch(text)).hexdigest(), recorded)
+
+    def test_the_record_passes_git_diff_check(self):
+        out = subprocess.run(["git", "diff", "--no-index", "--check", "/dev/null", str(PAID_RECORD)],
+                             capture_output=True, text=True)
+        self.assertEqual(out.stdout, "")
 
 
 if __name__ == "__main__":
