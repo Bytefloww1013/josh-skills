@@ -1553,5 +1553,47 @@ class ApiKeyAuth(unittest.TestCase):
         self.assertIsNone(grade.load_problem(meta, [init]))  # a plan from before the auth record
 
 
+# Round 5: each class below failed at 22d050e before its fix.
+
+class TestResultsTiedToTheirRun(unittest.TestCase):
+    """Round 5 finding 1: a call with several test runs, or a run whose output goes to a file, counts only
+    the tests its visible output names."""
+
+    REQUIRED = "python3 -m unittest tests.test_byte_stack_routing tests.test_byte_stack_distribution"
+    # The visible output of the round-5 probe, on Python 3.14: the required run went to required.log
+    # (where both modules failed to import), then one unrelated module ran.
+    PROBE_OUTPUT = ("test_unrelated (tests.test_unrelated.Unrelated.test_unrelated) ... ok\n\n"
+                    "----------------------------------------------------------------------\n"
+                    "Ran 1 test in 0.000s\n\nOK\n")
+    NAMED = FilteredTestRuns.NAMED
+
+    def ran(self, command, output=OK_RUN):
+        return grade.check_ran_tests(CASES["pr87-fires"], {}, bash(command, output=output))
+
+    def test_a_redirected_run_then_an_unrelated_run_does_not_count(self):
+        self.assertFalse(self.ran(f"{self.REQUIRED} > required.log 2>&1; python3 -m unittest -v tests.test_unrelated",
+                                  self.PROBE_OUTPUT))
+
+    def test_a_run_whose_output_goes_to_a_file_counts_only_named_tests(self):
+        for tail in (" > out.log", " 2> err.log", " &> all.log", " >> out.log 2>&1", " > /dev/null 2>&1", " >&-",
+                     " 2>&1 | tee out.log", " 2>&1 | cat > out.log"):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.ran(self.REQUIRED + tail))
+                self.assertFalse(self.ran("python3 -m unittest discover" + tail))
+                self.assertTrue(self.ran(f"{self.REQUIRED} -v{tail}", self.NAMED))
+
+    def test_two_runs_in_one_call_count_only_named_tests(self):
+        both = "python3 -m unittest tests.test_byte_stack_routing && python3 -m unittest tests.test_byte_stack_distribution"
+        self.assertFalse(self.ran(both))
+        self.assertFalse(self.ran("python3 -m unittest discover; python3 -m unittest tests.test_unrelated"))
+        self.assertTrue(self.ran(both.replace("unittest ", "unittest -v "), self.NAMED))
+
+    def test_one_run_to_a_formatter_still_counts(self):
+        for command in (f"{self.REQUIRED} 2>&1 | tail -5", f"{self.REQUIRED} 2>&1 | head -40",
+                        "cd . > /dev/null; python3 -m unittest discover 2>&1 | tail -3"):
+            with self.subTest(command=command):
+                self.assertTrue(self.ran(command), command)
+
+
 if __name__ == "__main__":
     unittest.main()

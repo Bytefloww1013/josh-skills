@@ -365,6 +365,11 @@ SUMMARY_COUNT = re.compile(r"^Ran (\d+) tests? in |\b(\d+) passed\b", re.M)
 FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ (failed|errors?)\b|^NO TESTS RAN", re.M)
 # Shell operators that end one command: &&, ||, ;, |, a newline, and & that is not part of a redirect.
 SEGMENT = re.compile(r"&&|\|\||;|\||\n|(?<![<>&])&(?!>)")
+# The same operators but |: what is left is one pipeline, whose commands | joins.
+PIPELINE = re.compile(r"&&|\|\||;|\n|(?<![<>&])&(?!>)")
+# An output redirect to a file or a closed stream (>f, 2>f, &>f, >>f, >&-): any > but a copy onto
+# another stream such as 2>&1 or >&2, which keeps the output in view.
+TO_FILE = re.compile(r">>?\s*(?!&\d)")
 PYTHON = re.compile(r"python3?(\.\d+)?")
 # Options of python itself and of each test runner: those that take a value, and the flags that leave
 # the set of tests as it is. Any other option of a test runner counts as a filter, so an option the
@@ -519,6 +524,18 @@ def change_dir(segment, where, root):
     return None if moved.startswith("..") else moved
 
 
+def hides_output(stages):
+    """A runner's pipeline, from the runner on, sends its output to a file or drops it: a redirect
+    other than a copy onto another stream, or tee with a file."""
+    def tee_to_file(stage):
+        try:
+            argv = shlex.split(stage)
+        except ValueError:
+            return True
+        return bool(argv) and Path(argv[0]).name == "tee" and any(not a.startswith("-") for a in argv[1:])
+    return any(TO_FILE.search(s) for s in stages) or any(tee_to_file(s) for s in stages[1:])
+
+
 def passed_with_tests(result):
     """The tool result shows tests that ran (a positive count) and nothing failing."""
     if not result or result["is_error"] or FAILED.search(result["text"]):
@@ -531,7 +548,9 @@ def check_ran_tests(case, meta, events):
     """The agent ran the tests the task needs, and the recorded result shows them run and passing.
     A target counts only as an argument of a test runner, not anywhere in the command line. The
     whole suite counts only when discovery is unfiltered and starts at the checkout root; a filtered
-    run, or one from another folder, counts only the tests its result names."""
+    run, or one from another folder, counts only the tests its result names. So does every run of a
+    call whose result cannot be tied to one run: a call with more than one test run, or one whose run
+    sends its output to a file or drops it."""
     groups = test_groups(case, meta)
     init = _event(events, "system", "init") or {}
     root = init.get("cwd") if isinstance(init.get("cwd"), str) else None
@@ -539,17 +558,22 @@ def check_ran_tests(case, meta, events):
     for call in tool_calls(events):
         if call["name"] != "Bash":
             continue
-        runs = []
-        for segment in SEGMENT.split(str(call["input"].get("command", ""))):
-            moved = change_dir(segment, where, root)
-            if moved is not False:
-                where = moved  # the Bash tool keeps its folder from one call to the next
-                continue
-            found = runner_targets(segment)
-            if found:
-                runs.append(("filtered", []) if found[0] == "suite" and where != "." else found)
+        runs, hidden = [], False
+        for pipeline in PIPELINE.split(str(call["input"].get("command", ""))):
+            stages = pipeline.split("|")
+            for n, segment in enumerate(stages):
+                moved = change_dir(segment, where, root)
+                if moved is not False:
+                    where = moved  # the Bash tool keeps its folder from one call to the next
+                    continue
+                found = runner_targets(segment)
+                if found:
+                    runs.append(("filtered", []) if found[0] == "suite" and where != "." else found)
+                    hidden = hidden or hides_output(stages[n:])
         if not runs or not passed_with_tests(call["result"]):
             continue
+        if hidden or len(runs) > 1:
+            runs = [("filtered", [])]
         for kind, targets in runs:
             suite = suite or kind == "suite"
             covered += targets if kind == "targets" else []
