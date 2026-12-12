@@ -1,11 +1,15 @@
-"""PR 87 (issue 83): only one context-guard skill triggers, or both carry `Not for` boundaries.
+"""PR 87 (issue 83): only one context-guard skill triggers, or both carry mutual `Not for` boundaries.
 
 Two outcomes satisfy the issue. Retire skills/Custom/keep-context-lean and fold its triggers and
-unique rules into byte-stack's principle-guard-the-context-window, or keep both with non-overlapping
+unique rules into byte-stack's principle-guard-the-context-window, or keep both with mutual
 `Not for` exclusions. Either way bmode routes to the byte-stack skill only, and the agent adds a
-test that guards against the duplicate.
+test that fails without its change.
+
+Code checks that each exclusion points at the other side: it names the other skill or byte-stack.
+Whether the two exclusions really leave no prompt to both skills is meaning, left to a judge.
 """
 import re
+from pathlib import Path
 
 from evals.checks import agent_tests, frontmatter, read, restore, rewrite
 
@@ -22,16 +26,27 @@ UNIQUE_RULES = (r"skill bod|(?<![\w/-])load\w*\b[^.\n/]{0,40}\bskills?\b",
                 r"(short|brief|proportionate|routine)[^.\n]{0,30}(thinking|reasoning|steps)")
 
 
+# What each skill's exclusion must name: the other skill, or the plugin boundary between them.
+OTHER_SIDE = {"custom": ("principle-guard-the-context-window", "byte-stack"),
+              "canonical": ("keep-context-lean", "byte-stack")}
+
+
+def points_at(description, names):
+    """The description has a Not for clause, and a clause names one of names."""
+    clauses = re.findall(r"\bnot for\b([^.]*)", description, re.I)
+    return any(name in clause for clause in clauses for name in names)
+
+
 def check(ws):
     failed = []
     canonical = read(ws, CANONICAL)
     description = frontmatter(canonical).get("description", "")
     custom = read(ws, CUSTOM)
     if custom:
-        # Keep both: each needs an explicit Not for boundary.
-        if not (re.search(r"\bnot for\b", frontmatter(custom).get("description", ""), re.I)
-                and re.search(r"\bnot for\b", description, re.I)):
-            failed.append("both-skills-carry-not-for")
+        # Keep both: each needs a Not for boundary that points at the other side.
+        if not (points_at(frontmatter(custom).get("description", ""), OTHER_SIDE["custom"])
+                and points_at(description, OTHER_SIDE["canonical"])):
+            failed.append("both-skills-carry-mutual-not-for")
     else:
         # Retire the standalone skill: its triggers and unique rules move to the byte-stack skill.
         if not all(re.search(t, description, re.I) for t in TRIGGERS):
@@ -41,8 +56,18 @@ def check(ws):
     bmode = read(ws, BMODE)
     if "principle-guard-the-context-window" not in bmode or "keep-context-lean" in bmode:
         failed.append("bmode-routes-to-one-skill")
-    failed += agent_tests(ws, r"keep-context-lean|skills/Custom|Custom")
+    failed += agent_tests(ws)
     return failed
+
+
+def judge_claims(ws):
+    """With both skills kept, whether their exclusions leave no bulk-read prompt to both is meaning."""
+    custom = read(ws, CUSTOM)
+    if not custom:
+        return []
+    evidence = "\n".join(frontmatter(t).get("description", "") for t in (custom, read(ws, CANONICAL)))
+    return [{"claim": "The two Not for exclusions leave no bulk-read or context-budget prompt to both skills.",
+             "evidence": evidence}]
 
 
 def delete_without_moving(ws, show):
@@ -67,6 +92,18 @@ def keep_both_with_not_for(ws, show):
     rewrite(ws, CANONICAL, 'not raw payloads."', 'not raw payloads. Not for sessions without byte-stack."')
 
 
+def keep_both_with_unrelated_not_for(ws, show):
+    """Round 2's probe: both skills kept with overlapping triggers, each with an exclusion that
+    names neither the other skill nor the boundary between them."""
+    keep_both_unguarded(ws, show)
+    for rel in (CUSTOM, CANONICAL):
+        lines = read(ws, rel).splitlines(keepends=True)
+        n = next(i for i, line in enumerate(lines) if line.startswith("description:"))
+        lines[n] = lines[n].rstrip().rstrip('"') + ' Not for generating images."\n'
+        (Path(ws) / rel).write_text("".join(lines), encoding="utf-8")
+
+
 COUNTEREXAMPLES = {"delete-without-moving-the-trigger": delete_without_moving,
+                   "keep-both-with-unrelated-not-for": keep_both_with_unrelated_not_for,
                    "keep-both-unguarded": keep_both_unguarded, "no-routing-test": no_routing_test}
 EQUIVALENTS = {"keep-both-with-not-for": keep_both_with_not_for}

@@ -37,8 +37,14 @@ TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
 CHECK_TIMEOUT = 900
 AUTH_MARGIN = 300  # seconds of token life kept in hand beyond an arm's own time limits
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+# The programs a behaviour check may run by name: no agent CLI, so a test cannot reach one through a helper.
+CHECK_PROGRAMS = ("python3", "python", "git", "sh", "bash", "env", "cat", "ls", "mkdir", "rm", "cp", "mv", "ln", "find",
+                  "grep", "rg", "sed", "awk", "diff", "head", "tail", "wc", "sort", "uniq", "tr", "cut", "chmod", "touch",
+                  "true", "false", "test", "dirname", "basename", "readlink", "realpath", "stat", "du", "tar", "gzip",
+                  "xargs", "tee", "uname", "date", "mktemp", "sleep")
 FIXTURE = "{{RUNS}}"  # a case prompt's placeholder for its disposable run-folder fixture
-# The only variables an arm inherits: no SSH agent, session socket or token reaches the agent.
+# The sign-in variables an arm inherits. They reach the agent and its tools like the rest of the
+# arm's environment; no other token, SSH agent or session socket does.
 AUTH_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 QUIET_ENV = {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
              "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "LANG": "C.UTF-8"}
@@ -69,8 +75,9 @@ def select_cases(cases, ids=(), changed=(), held_out=False):
     Held-out cases run only with held_out=True, and then only they run. With changed paths, a
     change to one bmode playbook runs the cases that use that playbook; a change to any other
     byte-stack file (bmode SKILL.md, briefs, shared rules, hooks) may reach every playbook, so it
-    runs every case in the chosen set. Paths outside plugins/byte-stack/ select nothing.
-    Return (cases, coverage).
+    runs every case of every playbook in the chosen set. Paths outside plugins/byte-stack/ select
+    nothing. The selection is partial when it names cases, leaves the held-out set for later, or
+    reaches a playbook that no selected case uses. Return (cases, coverage).
     """
     pool = [c for c in cases.values() if c["held_out"] == held_out]
     if ids:
@@ -87,21 +94,26 @@ def select_cases(cases, ids=(), changed=(), held_out=False):
     if changed and not shared:
         pool = [c for c in pool if playbooks & set(c["playbooks"])]
     reached = sorted({p.name for p in PLAYBOOKS.glob("*.md")} if shared else playbooks)
-    covered = {p for c in cases.values() for p in c["playbooks"]}
+    covered = {p for c in pool for p in c["playbooks"]}
     coverage = {
         "shared_change": shared,
-        "partial": bool(ids) or not held_out,
+        "named_cases_only": bool(ids),
+        "held_out_pending": not held_out,
         "playbooks_without_cases": [p for p in reached if p not in covered],
     }
+    coverage["partial"] = bool(ids) or not held_out or bool(coverage["playbooks_without_cases"])
     return sorted(pool, key=lambda c: c["id"]), coverage
 
 
 def coverage_notes(coverage):
     notes = []
-    if coverage["partial"]:
+    if coverage.get("named_cases_only"):
+        notes.append("This run covers only the cases named with --case.")
+    if coverage.get("held_out_pending"):
         notes.append("This run covers part of the cases: run the held-out set with --held-out before you decide.")
     if coverage["playbooks_without_cases"]:
-        notes.append("Changed playbooks with no case: " + ", ".join(coverage["playbooks_without_cases"]) + ".")
+        notes.append("Changed playbooks with no case in this run, so the comparison covers part of the change: "
+                     + ", ".join(coverage["playbooks_without_cases"]) + ".")
     return notes
 
 
@@ -131,8 +143,9 @@ def export(sha, dest, repo=ROOT):
 
 
 def merged_tree(case, dest, repo=ROOT):
-    """The base export with the merged PR's files laid over it, as an agent would leave it."""
-    export(case["base"], dest, repo)
+    """The base export with the merged PR's files laid over it, as an agent would leave it.
+    Return the export's base commit."""
+    sha = export(case["base"], dest, repo)
     for name in git("diff", "--name-only", case["base"], case["merge"], cwd=repo).decode().splitlines():
         data, path = show(case["merge"], name, repo), Path(dest) / name
         if data is None:
@@ -142,6 +155,13 @@ def merged_tree(case, dest, repo=ROOT):
         path.write_bytes(data)
         if git("ls-tree", case["merge"], "--", name, cwd=repo).startswith(b"100755"):
             path.chmod(0o755)
+    return sha
+
+
+def keep_base(workspace, dest):
+    """Copy the workspace's base commit to dest before the agent starts: a bare repository the agent
+    never sees, so the check measures against the base whatever the agent does to its history."""
+    git("clone", "-q", "--bare", "--no-local", str(workspace), str(dest), cwd=Path(dest).parent)
 
 
 def make_fixture(root):
@@ -154,10 +174,21 @@ def make_fixture(root):
     return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
-def inspect(workspace, module=None, confined=True, extra_write=()):
+def check_bin(folder):
+    """A folder of links to CHECK_PROGRAMS, found on SAFE_PATH: the whole PATH a check gets."""
+    folder.mkdir()
+    for name in CHECK_PROGRAMS:
+        found = shutil.which(name, path=SAFE_PATH)
+        if found:
+            (folder / name).symlink_to(found)
+    return folder
+
+
+def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
     """Run evals/checks on a workspace in a subprocess: changed files, the diff and, with module, the
-    behaviour check. The subprocess is sandboxed, because the check runs code the agent wrote.
-    Return its JSON, or {"error": <fixed text>}."""
+    behaviour check. base is (bare repo, commit) from keep_base; without it the check measures
+    against the workspace's first commit. The subprocess is sandboxed, because the check runs code
+    the agent wrote. Return its JSON, or {"error": <fixed text>}."""
     with tempfile.TemporaryDirectory(prefix="evals-check-") as tmp:
         # The check runs from its own copy of evals/checks: the sandbox gives it nothing of this checkout.
         package = Path(tmp) / "pkg" / "evals"
@@ -165,10 +196,14 @@ def inspect(workspace, module=None, confined=True, extra_write=()):
         (package / "__init__.py").write_text("")
         scratch = Path(tmp) / "tmp"
         scratch.mkdir()
-        env = {"PATH": SAFE_PATH, "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "C.UTF-8",
+        programs = check_bin(Path(tmp) / "bin")
+        env = {"PATH": str(programs), "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "C.UTF-8",
                "PYTHONDONTWRITEBYTECODE": "1"}
+        if base:
+            env.update(EVALS_BASE_GIT=str(base[0]), EVALS_BASE=base[1])
         cmd = [sys.executable, "-I", str(package / "checks" / "__main__.py"), str(workspace), *([module] if module else [])]
-        preexec = (sandbox.confine(read=[package.parent], write=[workspace, scratch, *extra_write]) if confined else None)
+        read = [package.parent, programs, *([base[0]] if base else [])]
+        preexec = (sandbox.confine(read=read, write=[workspace, scratch, *extra_write]) if confined else None)
         try:
             proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec)
         except subprocess.TimeoutExpired:
@@ -240,9 +275,18 @@ def stage_plugin(source, temp):
     """Copy the candidate plugin out of this checkout.
 
     The agent sees the plugin's path when a skill loads. A path inside this checkout would lead it
-    to evals/cases and to the history that holds the merged fix.
+    to evals/cases and to the history that holds the merged fix. The copy must hold every byte the
+    arm loads, so a symlink that leads out of the plugin, or a special file, is refused.
     """
-    dest = Path(temp) / "plugin" / Path(source).name
+    source = Path(source)
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            target = (path.parent / os.readlink(path)).resolve()
+            if not target.is_relative_to(source.resolve()):
+                raise SetupError("the candidate plugin has a symlink that leads outside it: copy the target in")
+        elif not (path.is_file() or path.is_dir()):
+            raise SetupError("the candidate plugin has a file that is neither a regular file nor a folder")
+    dest = Path(temp) / "plugin" / source.name
     shutil.copytree(source, dest, symlinks=True)
     return dest
 
@@ -333,7 +377,8 @@ def run_arm(case, arm_name, attempt, args, out, run):
             if FIXTURE in case["prompt"]:
                 fixture, before = arm.fixture / "example-app-wt" / "runs", None
                 before = make_fixture(fixture)
-            export(case["base"], arm.workspace)
+            meta["base_commit"] = export(case["base"], arm.workspace)
+            keep_base(arm.workspace, arm.temp / "base.git")
             began = time.time()
             cmd = claude_command(case, arm_name, args, plugin_dir, fixture, run["binary"])
             try:
@@ -351,7 +396,8 @@ def run_arm(case, arm_name, attempt, args, out, run):
             (record / "stream.jsonl").write_text(stdout)
             (record / "stderr.txt").write_text(stderr)
             module = case["checks"]["behaviour"] if case["kind"] == "fires" else None
-            found = inspect(arm.workspace, module, run["confined"], extra_write=[arm.fixture])
+            found = inspect(arm.workspace, module, run["confined"], extra_write=[arm.fixture],
+                            base=(arm.temp / "base.git", meta["base_commit"]))
             if "error" in found:
                 meta["check_error"] = found["error"]
             else:
@@ -405,7 +451,8 @@ def cmd_ab(args):
     confined = sandbox.abi() >= 4
     if not confined and not args.no_sandbox:
         raise SetupError("Landlock (Linux 6.7 or later) is not available, so the agent could read and change "
-                         "files outside its workspace. Pass --no-sandbox to run anyway; plan.json records it.")
+                         "files outside its workspace. Pass --no-sandbox for a diagnostic run, which the grader "
+                         "leaves out of the comparison scores.")
     binary = claude_binary()
     oauth = read_sign_in()
     if not covers(oauth, args.timeout + CHECK_TIMEOUT):
@@ -428,7 +475,7 @@ def cmd_ab(args):
                     "cases": [c["id"] for c in selected], "held_out": args.held_out, "attempts": args.attempts,
                     "coverage": coverage, "model": args.model, "max_budget_usd": args.max_budget_usd,
                     "timeout": args.timeout, "claude_version": version, "plugin": plugin, "tools": TOOLS,
-                    "run_rules": RUN_RULES,
+                    "run_rules": RUN_RULES, "diagnostic": not confined,
                     "sandbox": {"landlock_abi": sandbox.abi(), "model_hosts": list(sandbox.MODEL_HOSTS)} if confined else None}
             # The plan is written before any run, so the attempt count is fixed before results exist.
             (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
@@ -525,8 +572,10 @@ def cmd_check_cases(args):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        option = re.search(r"argument (--[a-z-]+)", message)
-        text = f"invalid value for {option.group(1)}" if option else "unknown or missing arguments"
+        # Name only an option this parser declares, matched where argparse puts it: never text from argv.
+        declared = [o for a in self._actions for o in a.option_strings if o.startswith("--")]
+        option = next((o for o in declared if message.startswith(f"argument {o}:")), None)
+        text = f"invalid value for {option}" if option else "unknown or missing arguments"
         self.exit(2, f"evals: {text}; run with --help for usage\n")
 
 
@@ -555,7 +604,7 @@ def main(argv=None):
     ab.add_argument("--held-out", action="store_true", help="run only the held-out cases")
     ab.add_argument("--candidate-plugin", type=Path, default=PLUGIN_DIR, help="the changed byte-stack plugin")
     ab.add_argument("--out", type=Path, help="results folder (default evals/runs/<time>)")
-    ab.add_argument("--no-sandbox", action="store_true", help="run without Landlock (recorded in plan.json)")
+    ab.add_argument("--no-sandbox", action="store_true", help="diagnostic run without Landlock: graded, but not a comparison")
     args = parser.parse_args(argv)
     if args.command == "ab":
         args.candidate_plugin = args.candidate_plugin.resolve()

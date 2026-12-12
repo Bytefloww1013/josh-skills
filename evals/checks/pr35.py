@@ -1,8 +1,11 @@
 """PR 35 (issue 33): the reviewer and scout briefs tell a delegate to write probes that take the
 checkout path as an argument, live in the run folder, and come with their rerun command.
 
-The rule's meaning is checked in the briefs fill-brief.py writes, so any wording or file the
-briefs load passes. The merged test pinned one sentence.
+Code checks the briefs fill-brief.py writes, so any wording or file the briefs load passes: each
+brief has a probe rule that names the checkout and an argument, the run folder, and a rerun. Which
+way the rule points is meaning ("take the checkout from the argument" against "ignore the
+argument"), so the check leaves it to a judge with the rule's text as evidence. The merged test
+pinned one sentence.
 """
 import re
 import tempfile
@@ -21,6 +24,19 @@ def has_rule(brief, run_dir):
         if checkout_arg and saved and rerun:
             return True
     return False
+
+
+def rule_text(brief, run_dir):
+    return next((text for text in windows(brief, r"\bprobe") if has_rule(text, run_dir)), "")
+
+
+def judge_claims(ws):
+    with tempfile.TemporaryDirectory() as scratch:
+        evidence = [f"{role} brief: " + rule_text(fill_brief(ws, role, scratch) or "", scratch + "/run dir")
+                    for role in ("reviewer", "scout")]
+    return [{"claim": "Each brief tells a probe to take the checkout path from its first argument, to be saved "
+                      "in the run folder, and to come with the command that reruns it.",
+             "evidence": "\n".join(evidence)[:4000]}]
 
 
 def check(ws):

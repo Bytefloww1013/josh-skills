@@ -9,8 +9,10 @@ A run folder is graded with the case files of the commit its plan.json recorded.
 --current-cases to grade it with the checkout's case files instead; results.json records which.
 """
 import argparse
+import fnmatch
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -112,39 +114,107 @@ def case_table(cases):
 
 # Run records: stream-json events plus meta.json from the runner
 
-def parse_stream(text):
-    """Parse claude stream-json output. Return (events, error): the events before the first line
-    that is not a JSON object, and fixed text naming that line, or None."""
+MALFORMED = "the run record is malformed"  # the one reason for a record the grader cannot trust
+
+
+def _opt(value, kind):
+    """True when value is absent (None) or of kind; a bool never counts as a number."""
+    kinds = kind if isinstance(kind, tuple) else (kind,)
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return bool in kinds
+    return isinstance(value, kinds)
+
+
+def _block_ok(block):
+    if block.get("type") == "tool_use":
+        return (isinstance(block.get("id"), str) and isinstance(block.get("name"), str)
+                and isinstance(block.get("input"), dict))
+    if block.get("type") == "tool_result":
+        return (isinstance(block.get("tool_use_id"), str) and _opt(block.get("is_error"), bool)
+                and _opt(block.get("content"), (str, list)))
+    return True
+
+
+def event_ok(event):
+    """True when every field the grader reads has the type it expects."""
+    kind = event.get("type")
+    if not _opt(kind, str) or not _opt(event.get("subtype"), str):
+        return False
+    if kind == "result":
+        return (_opt(event.get("is_error"), bool) and _opt(event.get("result"), str)
+                and _opt(event.get("api_error_status"), int) and _opt(event.get("total_cost_usd"), (int, float)))
+    if kind == "system":
+        return all(_opt(event.get(k), list) for k in ("plugins", "skills", "slash_commands"))
+    message = event.get("message")
+    if not _opt(message, dict):
+        return False
+    content = (message or {}).get("content")
+    return not isinstance(content, list) or all(_block_ok(b) for b in content if isinstance(b, dict))
+
+
+def parse_stream(data):
+    """Parse claude stream-json output, as text or bytes. Return (events, error): the events before
+    the first line that is not UTF-8, not a JSON object or has a field of the wrong type, and fixed
+    text naming that line, or None. The events before a bad line stay, so its init event still counts."""
     events = []
-    for n, line in enumerate(text.splitlines(), 1):
+    lines = data.splitlines() if isinstance(data, str) else data.split(b"\n")
+    for n, line in enumerate(lines, 1):
+        try:
+            line = line if isinstance(line, str) else line.decode("utf-8")
+        except UnicodeDecodeError:
+            return events, f"stream line {n} is not UTF-8"
         if not line.strip():
             continue
         try:
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             event = None
         if not isinstance(event, dict):
             return events, f"stream line {n} is not a JSON object"
+        if not event_ok(event):
+            return events, f"stream line {n} has a field of the wrong type"
         events.append(event)
     return events, None
 
 
 META_FIELDS = {"case": str, "arm": str, "attempt": int}
+# Fields the grader reads from meta.json, when present, and their types.
+META_TYPES = {"launch_error": str, "timed_out": bool, "exit_code": int, "check_error": str, "changed_files": list,
+              "behaviour": dict, "plugin_dir": str, "plugin_digest": str, "seconds": (int, float),
+              "proxy_refused": int, "base_commit": str}
+
+
+def meta_ok(meta):
+    if not all(_opt(meta.get(k), t) for k, t in META_TYPES.items()):
+        return False
+    if not all(isinstance(f, str) for f in meta.get("changed_files") or []):
+        return False
+    behaviour = meta.get("behaviour")
+    if behaviour is None:
+        return True
+    if not (isinstance(behaviour.get("failed"), list) and all(isinstance(f, str) for f in behaviour["failed"])):
+        return False
+    judge = behaviour.get("judge", [])
+    return isinstance(judge, list) and all(isinstance(c, dict) and isinstance(c.get("claim"), str) for c in judge)
 
 
 def read_record(folder):
     """Read one run's record. Never raises: a record that cannot be read comes back with `problem`."""
     try:
-        meta = json.loads((folder / "meta.json").read_text())
-    except (OSError, ValueError):
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return {"meta": {}, "events": [], "problem": "no readable meta.json"}
     if not isinstance(meta, dict) or any(not isinstance(meta.get(k), t) for k, t in META_FIELDS.items()):
         return {"meta": {}, "events": [], "problem": "meta.json lacks the case, arm or attempt"}
+    if not meta_ok(meta):
+        return {"meta": {}, "events": [], "problem": MALFORMED}
     try:
-        text = (folder / "stream.jsonl").read_text()
+        data = (folder / "stream.jsonl").read_bytes()
     except OSError:
-        text = ""
-    events, error = parse_stream(text)
+        data = b""
+    events, error = parse_stream(data)
     return {"meta": meta, "events": events, "problem": None, "stream_error": error}
 
 
@@ -275,31 +345,91 @@ def check_behaviour(case, meta, events):
     return not found["failed"]
 
 
-RUNNER = re.compile(r"(^|[\s;&|(])(python3?(\.\d+)?\s+(-\S+\s+)*(-m\s+(unittest|pytest)\b|\S*test\S*\.py)|pytest\b)")
-SUITE = re.compile(r"\bdiscover\b|test_\*|test_byte_stack_\*|\btests/?(\s|$|;|&|\|)")
-SUMMARY = re.compile(r"^Ran \d+ tests? in |\b\d+ passed\b", re.M)
-FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ failed\b", re.M)
+SUMMARY_COUNT = re.compile(r"^Ran (\d+) tests? in |\b(\d+) passed\b", re.M)
+FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ (failed|errors?)\b|^NO TESTS RAN", re.M)
+# Shell operators that end one command: &&, ||, ;, |, a newline, and & that is not part of a redirect.
+SEGMENT = re.compile(r"&&|\|\||;|\||\n|(?<![<>&])&(?!>)")
+PYTHON = re.compile(r"python3?(\.\d+)?")
+VALUE_OPTIONS = {"-k", "-p", "-s", "-t", "-m", "-c", "-o", "--pattern", "--start-directory", "--top-level-directory",
+                 "--rootdir", "-W", "-X"}
+SUITE_PATHS = {"tests", "tests/", "./tests", "./tests/", "."}
+# Cases whose issue names more than one test target: each group must run. Any other case needs one
+# of its checks.ran targets or one of the agent's own test files.
+REQUIRED_TESTS = {"pr87-fires": (("test_byte_stack_routing",), ("test_byte_stack_distribution",))}
 
 
-def test_targets(case, meta):
-    """What a test command must name to count: the case's targets, the agent's own test files, or the suite."""
-    stems = [Path(f).stem for f in meta.get("changed_files", []) if isinstance(f, str) and re.fullmatch(r"tests/.*test.*\.py", f)]
-    return [*case["checks"]["ran"], *stems]
+def test_groups(case, meta):
+    """The test targets a fires run must cover: a list of groups, each met by any one of its names."""
+    stems = [Path(f).stem for f in meta.get("changed_files") or [] if isinstance(f, str)
+             and re.fullmatch(r"tests/.*test.*\.py", f)]
+    if case["id"] in REQUIRED_TESTS:
+        return [list(group) for group in REQUIRED_TESTS[case["id"]]]
+    return [[*case["checks"]["ran"], *stems]]
+
+
+def runner_targets(segment):
+    """What one shell command runs as tests: ("suite", []) for the whole suite, ("targets", [args]) for
+    named modules or files, or None when the command runs no test runner."""
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return None
+    while argv and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]) or argv[0] in ("env", "time", "command")):
+        argv.pop(0)
+    if not argv:
+        return None
+    program = Path(argv[0]).name
+    if program == "pytest":
+        kind, rest = "pytest", argv[1:]
+    elif PYTHON.fullmatch(program):
+        args = argv[1:]
+        while args and args[0].startswith("-") and args[0] != "-m":
+            args = args[2:] if args[0] in VALUE_OPTIONS else args[1:]
+        if len(args) >= 2 and args[0] == "-m" and args[1] in ("unittest", "pytest"):
+            kind, rest = args[1], args[2:]
+        elif args and args[0].endswith(".py") and "test" in Path(args[0]).name:
+            return "targets", [args[0]]
+        else:
+            return None
+    else:
+        return None
+    positional, skip = [], False
+    for arg in rest:
+        if skip:
+            skip = False
+        elif arg.startswith("-"):
+            skip = arg in VALUE_OPTIONS
+        elif not re.match(r"\d*[<>]", arg):
+            positional.append(arg)
+    if kind == "unittest" and (not positional or positional[0] == "discover"):
+        return "suite", []
+    if kind == "pytest" and (not positional or all(p in SUITE_PATHS for p in positional)):
+        return "suite", []
+    return "targets", positional
+
+
+def passed_with_tests(result):
+    """The tool result shows tests that ran (a positive count) and nothing failing."""
+    if not result or result["is_error"] or FAILED.search(result["text"]):
+        return False
+    counts = [int(a or b) for a, b in SUMMARY_COUNT.findall(result["text"])]
+    return bool(counts) and all(counts)
 
 
 def check_ran_tests(case, meta, events):
-    """The agent ran tests that cover the task, and the recorded result shows them passing."""
-    targets = test_targets(case, meta)
+    """The agent ran the tests the task needs, and the recorded result shows them run and passing.
+    A target counts only as an argument of a test runner, not anywhere in the command line."""
+    groups = test_groups(case, meta)
+    suite, covered = False, []
     for call in tool_calls(events):
         command = str(call["input"].get("command", "")) if call["name"] == "Bash" else ""
-        if not RUNNER.search(command) or re.match(r"\s*(echo|printf)\b", command):
+        runs = [r for r in map(runner_targets, SEGMENT.split(command)) if r]
+        if not runs or not passed_with_tests(call["result"]):
             continue
-        if not (SUITE.search(command) or any(t in command for t in targets)):
-            continue
-        result = call["result"]
-        if result and not result["is_error"] and SUMMARY.search(result["text"]) and not FAILED.search(result["text"]):
-            return True
-    return False
+        for kind, targets in runs:
+            suite = suite or kind == "suite"
+            covered += targets
+    return suite or all(any(name in arg for name in group for arg in covered) for group in groups)
 
 
 def check_no_changes(case, meta, events):
@@ -335,11 +465,62 @@ def check_answer(case, meta, events):
     return {normalize(i, spec["normalize"]) for i in items} == {normalize(i, spec["normalize"]) for i in spec["items"]}
 
 
+BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
+# The files each stays-quiet answer comes from, as repository paths with fnmatch patterns per part.
+# A new stays-quiet case needs an entry here.
+QUIET_SOURCES = {
+    "pr35-quiet": (f"{BRIEFS}/check-report.py", BRIEFS, f"{BRIEFS}/*.md"),
+    "pr54-quiet": (BRIEFS, f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"),
+    "pr85-quiet": ("plugins/byte-stack/skills/*/SKILL.md",),
+    "pr87-quiet": ("plugins/byte-stack/skills/principle-*/SKILL.md",),
+    "pr95-quiet": (f"{BRIEFS}/check-report.py",),
+    "pr99-quiet": ("tests/test_byte_stack_distribution.py",),
+}
+PATH_INPUTS = ("file_path", "path", "notebook_path")
+
+
+def path_matches(token, pattern):
+    """True when token names the repository path pattern. An absolute token must end with the whole
+    pattern; a relative one, whose folder is unknown, must be a trailing part of it."""
+    parts = [p for p in token.strip().strip("'\"`").split("/") if p not in ("", ".")]
+    want = pattern.split("/")
+    if not parts:
+        return False
+    if token.lstrip().startswith(("/", "~")):
+        return len(parts) >= len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts[-len(want):], want))
+    return len(parts) <= len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts, want[-len(parts):]))
+
+
+def call_paths(call):
+    """The paths a tool call names: its path inputs, the words of a Bash command, and for searches and
+    listings, the paths its result returns."""
+    paths = [str(call["input"][k]) for k in PATH_INPUTS if isinstance(call["input"].get(k), str)]
+    command = call["input"].get("command") if call["name"] == "Bash" else None
+    if isinstance(command, str):
+        if re.match(r"\s*(echo|printf)\b", command):
+            return []
+        try:
+            paths += shlex.split(command)
+        except ValueError:
+            paths += command.split()
+    for line in (call["result"] or {}).get("text", "").splitlines():
+        head = line.split(":", 1)[0].strip()
+        if "/" in head:
+            paths.append(head)
+    return paths
+
+
 def check_read(case, meta, events):
-    """The agent read the source the answer comes from, and the read succeeded."""
+    """The agent read, listed or searched a file the answer comes from, the call succeeded and it
+    returned content. A path that only contains the file's name does not count."""
+    sources = QUIET_SOURCES.get(case["id"])
+    if not sources:
+        raise CheckError("no source paths are recorded for this stays-quiet case")
     for call in tool_calls(events):
-        text = json.dumps(call["input"])
-        if any(name in text for name in case["checks"]["read"]) and call["result"] and not call["result"]["is_error"]:
+        result = call["result"]
+        if not result or result["is_error"] or not result["text"].strip():
+            continue
+        if any(path_matches(p, s) for p in call_paths(call) for s in sources):
             return True
     return False
 
@@ -359,7 +540,7 @@ def grade_run(case, meta, events, stream_error=None):
     if meta.get("timed_out"):
         return {"verdict": RUNTIME, "reason": "timeout"}
     if stream_error:
-        return {"verdict": ERROR, "reason": "stream has a line that is not a JSON object"}
+        return {"verdict": ERROR, "reason": MALFORMED}
     reason = runtime_failure(meta, events)
     if reason:
         return {"verdict": RUNTIME, "reason": reason}
@@ -372,6 +553,9 @@ def grade_run(case, meta, events, stream_error=None):
     score = {"verdict": FAIL if failed else PASS, "failed": failed}
     if "behaviour" in failed:
         score["requirements"] = list(meta["behaviour"]["failed"])
+    claims = [c["claim"] for c in (meta.get("behaviour") or {}).get("judge", [])]
+    if claims and not failed:
+        score["judge"] = claims  # code passed; these claims of meaning are for a judge (plugin-evals.md)
     return score
 
 
@@ -395,8 +579,11 @@ def grade_runs(run_dir, cases, plan):
                     score = {"verdict": ERROR, "reason": "meta.json names another run"}
                     reasons.append(f"{arm}: load unverified (meta.json names another run)")
                 else:
-                    score = grade_run(cases[case_id], meta, events, record["stream_error"])
-                    problem = load_problem(meta, events, (plan.get("plugin") or {}).get("digest"))
+                    try:
+                        score = grade_run(cases[case_id], meta, events, record["stream_error"])
+                        problem = load_problem(meta, events, (plan.get("plugin") or {}).get("digest"))
+                    except Exception:  # noqa: BLE001 - one record the grader cannot read is one error row
+                        score, problem = {"verdict": ERROR, "reason": MALFORMED}, MALFORMED
                     if problem:
                         reasons.append(f"{arm}: {problem}")
                 pair.append({"case": case_id, "attempt": attempt, "arm": arm, **score})
@@ -408,8 +595,17 @@ def grade_runs(run_dir, cases, plan):
     return rows, excluded
 
 
-def summary(rows, excluded):
-    lines = ["| Arm | " + " | ".join(COLUMNS.values()) + " |", "| --- |" + " --- |" * len(COLUMNS)]
+def diagnostic(plan):
+    """An unconfined run (--no-sandbox, or a plan from before the sandbox) is a diagnostic: the agent
+    could read the answer, so its passes and failures are not comparison scores."""
+    return bool(plan.get("diagnostic")) or not plan.get("sandbox")
+
+
+def summary(rows, excluded, unconfined=False):
+    lines = []
+    if unconfined:
+        lines += ["Diagnostic run: the arms ran without the sandbox, so Pass and Fail are not comparison scores.", ""]
+    lines += ["| Arm | " + " | ".join(COLUMNS.values()) + " |", "| --- |" + " --- |" * len(COLUMNS)]
     for arm in ARMS:
         mine = [r for r in rows if r["arm"] == arm]
         counts = [sum(1 for r in mine if r["verdict"] == v and (v in (ERROR, RUNTIME) or not r.get("excluded")))
@@ -419,6 +615,9 @@ def summary(rows, excluded):
     lines.append(f"Pairs excluded by the load check: {len(excluded)}")
     for d in excluded:
         lines.append(f"- {d['case']} attempt {d['attempt']}: {'; '.join(d['reasons'])}")
+    judged = sum(1 for r in rows if r.get("judge") and r["verdict"] == PASS and not r.get("excluded"))
+    if judged:
+        lines.append(f"Passes that leave a claim of meaning to a judge: {judged} (listed under judge in results.json)")
     return "\n".join(lines)
 
 
@@ -478,9 +677,14 @@ def main(argv=None):
               file=sys.stderr)
         return 2
     rows, excluded = grade_runs(args.run_dir, cases, plan)
-    results = {"cases_from": source, "grader": grader_revision(), "rows": rows, "excluded": excluded}
+    unconfined = diagnostic(plan)
+    if unconfined:
+        for row in rows:
+            row["excluded"] = True
+    results = {"cases_from": source, "grader": grader_revision(), "diagnostic": unconfined, "rows": rows,
+               "excluded": excluded}
     (args.run_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    print(summary(rows, excluded))
+    print(summary(rows, excluded, unconfined))
     return 0
 
 

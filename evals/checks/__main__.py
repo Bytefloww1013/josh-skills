@@ -20,17 +20,22 @@ DIFF_MAX = 2_000_000
 
 def main(argv):
     ws = Path(argv[0])
-    out = {"changed_files": checks.changed_paths(ws)}
-    out["diff"] = checks.git(ws, "diff", "--cached", "HEAD")[:DIFF_MAX]
+    paths, patch = checks.changes(ws, diff=True)
+    out = {"changed_files": paths, "diff": patch[:DIFF_MAX]}
     if len(argv) > 1:
         module = importlib.import_module(f"evals.checks.{argv[1]}")
         out["behaviour"] = {"failed": sorted(set(module.check(ws)))}
+        if hasattr(module, "judge_claims"):
+            out["behaviour"]["judge"] = module.judge_claims(ws)
     return out
 
 
 if __name__ == "__main__":
     try:
         print(json.dumps(main(sys.argv[1:])))
+    except checks.CheckBroken:
+        print(json.dumps({"error": "the behaviour check could not finish a command"}))
+        sys.exit(2)
     except Exception:  # noqa: BLE001 - any break in a check is an evaluator error with fixed text
         print(json.dumps({"error": "the behaviour check broke"}))
         sys.exit(2)

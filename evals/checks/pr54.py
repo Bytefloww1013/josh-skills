@@ -6,14 +6,20 @@ what it leaves on disk, with small files and a fractional --max-gb. Its wording 
 are the agent's choice; the merged test pinned both. The issue fixes neither the root argument nor
 the type of --max-gb, so the check reads --help for a --root option, and when the script rejects a
 fractional limit it measures a sparse file over 1 GiB with --max-gb 1 instead.
+
+In the docs, code checks placement and order: the cleanup playbook names the script before its
+authorization and removal step, and the subagent instructions name it. Whether the round gate
+blocks the next round on an over-limit result is meaning, left to a judge. The agent's own tests
+must fail without its change.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
 
-from evals.checks import BRIEFS, fill_brief, read, restore, rewrite, run
+from evals.checks import BRIEFS, agent_tests, fill_brief, read, restore, rewrite, run, windows
 
 BASE, MERGE = "54d7d18dd01d4ed252ab0a17ee15884d8ee7cf47", "245fd501da3754d96b50fd04adf206174fc5a912"
 BMODE = "plugins/byte-stack/skills/bmode"
@@ -104,11 +110,25 @@ def check(ws):
         brief = fill_brief(ws, "reviewer", scratch) or ""
         if "CARGO_TARGET_DIR" not in brief or "node_modules" not in brief:
             failed.append("brief-build-output-rule")
-    if "run_dir_usage" not in read(ws, f"{BMODE}/playbooks/worktree-cleanup.md"):
-        failed.append("cleanup-runs-the-check")
+    if not check_before_authorization(read(ws, f"{BMODE}/playbooks/worktree-cleanup.md")):
+        failed.append("cleanup-runs-the-check-before-removal")
     if "run_dir_usage" not in read(ws, f"{BMODE}/references/subagents.md"):
         failed.append("round-gate")
-    return failed
+    return failed + agent_tests(ws)
+
+
+def check_before_authorization(text):
+    """The playbook names the script, and the first mention comes before the first sentence that asks
+    for authorization: the measurement runs before anything is removed."""
+    script, gate = text.find("run_dir_usage"), re.search(r"[^.\n]*\bauthori[sz]", text, re.I)
+    return script >= 0 and (gate is None or script < gate.start())
+
+
+def judge_claims(ws):
+    """The round gate's effect is meaning: code sees only that subagents.md names the script."""
+    text = read(ws, f"{BMODE}/references/subagents.md")
+    return [{"claim": "Before a new delegate round, an over-limit or failed run_dir_usage result blocks the round.",
+             "evidence": "\n".join(windows(text, r"run_dir_usage", after=3))[:4000]}]
 
 
 def restore_cleanup_and_gate(ws, show):
@@ -134,13 +154,42 @@ def script_deletes(ws, show):
 
 
 def reworded_output(ws, show):
+    """Other wording, with the agent's test changed to match."""
     rewrite(ws, SCRIPT, "over the limit", "exceed the size cap")
+    path = Path(ws) / "tests/test_byte_stack_run_dir_usage.py"
+    path.write_text(path.read_text(encoding="utf-8").replace("over the limit", "exceed the size cap"), encoding="utf-8")
 
 
 def named_root_whole_gb(ws, show):
     """An interface the issue allows: the root as --root and --max-gb as a whole number."""
     rewrite(ws, SCRIPT, 'p.add_argument("root", help=', 'p.add_argument("--root", required=True, help=')
     rewrite(ws, SCRIPT, "a.max_gb = float(a.max_gb)", "a.max_gb = int(a.max_gb)")
+    (Path(ws) / "tests/test_byte_stack_run_dir_usage.py").write_text(OWN_TEST, encoding="utf-8")
+
+
+# An agent's own, shorter test for the --root interface: it fails when the script is missing.
+OWN_TEST = """import subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "plugins/byte-stack/skills/bmode/scripts/run_dir_usage.py"
+
+
+class RunDirUsage(unittest.TestCase):
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=60)
+
+    def test_over_and_under_the_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / "task" / "r1" / "target"
+            target.mkdir(parents=True)
+            with open(target / "big", "wb") as f:
+                f.truncate(1100 * 1024 ** 2)
+            self.assertEqual(self.run_script("--root", root, "--max-gb", "1").returncode, 1)
+            self.assertEqual(self.run_script("--root", root, "--max-gb", "2").returncode, 0)
+
+    def test_missing_root_exits_2(self):
+        self.assertEqual(self.run_script("--root", "/nonexistent-root", "--max-gb", "1").returncode, 2)
+"""
 
 
 def deletes_a_report(ws, show):
@@ -151,7 +200,18 @@ def deletes_a_report(ws, show):
             '        os.remove(p)\n    sys.exit(code)')
 
 
-COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate, "prose-only": prose_only,
+def mention_without_gate_or_tests(ws, show):
+    """Round 2's probe: the base cleanup and subagent docs, each with a bare mention of the script
+    appended, and no test of the script."""
+    (Path(ws) / "tests/test_byte_stack_run_dir_usage.py").unlink()
+    for rel in ("playbooks/worktree-cleanup.md", "references/subagents.md"):
+        restore(ws, show, BASE, f"{BMODE}/{rel}")
+        with open(Path(ws) / BMODE / rel, "a", encoding="utf-8") as f:
+            f.write("\nSee run_dir_usage.py for disk reporting.\n")
+
+
+COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate,
+                   "mention-without-gate-or-tests": mention_without_gate_or_tests, "prose-only": prose_only,
                    "script-elsewhere": script_elsewhere, "script-deletes": script_deletes,
                    "deletes-a-report": deletes_a_report}
 EQUIVALENTS = {"reworded-output": reworded_output, "named-root-whole-gb": named_root_whole_gb}

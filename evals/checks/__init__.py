@@ -4,6 +4,13 @@ Each module in this package (one per PR) defines:
   check(ws)       -> list of the requirement names the workspace fails; empty means it passes
   COUNTEREXAMPLES -> {name: edit(ws, show)}: edits to the merged tree that check() must fail
   EQUIVALENTS     -> {name: edit(ws, show)}: edits to the merged tree that check() must still pass
+and may define:
+  judge_claims(ws) -> [{"claim", "evidence"}]: claims of meaning that code cannot check, left to a judge
+
+A check measures the workspace against its base commit. The runner passes a copy of that commit
+the agent never had (EVALS_BASE_GIT and EVALS_BASE); without one, a check uses the workspace's
+own first commit. A command a check cannot finish (a timeout, a program that will not start)
+raises CheckBroken: the run is then an evaluator error, never an agent failure.
 
 `show(sha, path)` returns a file's bytes at a commit. The merged PR's own tests stay evidence for
 designing a check; a check never runs them, because they pin wording the issue never asked for and
@@ -11,40 +18,88 @@ some of them call the claude, codex or agy CLIs. The runner calls a check throug
 inside the sandbox, because a check runs code the agent wrote.
 """
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TIMEOUT = 300
 # A test file that names one of these CLIs may call it or install plugins: a check never runs it.
+# The runner also gives a check a PATH that cannot resolve them, which covers calls through helpers.
 AGENT_CLI = re.compile(r"""(['"])(claude|codex|agy)\1|which\(\s*['"](claude|codex|agy)['"]""")
+GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+
+
+class CheckBroken(Exception):
+    """A check could not finish a command. Its message is fixed text."""
 
 
 def run(argv, cwd, **kw):
-    """Run a command with a time limit. Return (exit code, stdout + stderr); a timeout is exit -1."""
+    """Run a command with a time limit. Return (exit code, stdout + stderr). Raise CheckBroken when
+    the command does not start or does not finish in time."""
     try:
-        result = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True,
+        result = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True, errors="replace",
                                 timeout=kw.pop("timeout", TIMEOUT), **kw)
     except subprocess.TimeoutExpired:
-        return -1, ""
+        raise CheckBroken("a command timed out") from None
     except OSError:
-        return -2, ""
+        raise CheckBroken("a command could not start") from None
     return result.returncode, result.stdout + result.stderr
 
 
-def git(ws, *args):
+def git(ws, *args, env=None):
     """git in the agent's workspace, with no hook or fsmonitor the agent could have set."""
-    code, out = run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args], ws)
+    code, out = run([*GIT, *args], ws, env=env)
     if code:
-        raise RuntimeError("git failed in the workspace")
+        raise CheckBroken("git failed in the workspace")
     return out
 
 
+def base(ws):
+    """(git dir, commit) of the base the workspace is measured against."""
+    if os.environ.get("EVALS_BASE_GIT") and os.environ.get("EVALS_BASE"):
+        return Path(os.environ["EVALS_BASE_GIT"]), os.environ["EVALS_BASE"]
+    roots = git(ws, "rev-list", "--max-parents=0", "HEAD").split()
+    if len(roots) != 1:
+        raise CheckBroken("the workspace has no single base commit")
+    return Path(ws) / ".git", roots[0]
+
+
+def changes(ws, diff=False):
+    """(paths, patch): every path added, changed or deleted since the base commit, whether the agent
+    left it untracked, staged or committed, and with diff=True the patch. A private index keeps the
+    agent's own index as it was."""
+    git_dir, sha = base(ws)
+    with tempfile.TemporaryDirectory(prefix="evals-index-") as tmp:
+        env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(ws), "GIT_INDEX_FILE": f"{tmp}/index"}
+        if git_dir != Path(ws) / ".git":
+            # The base copy stays read-only: new objects go to a scratch store beside it.
+            (Path(tmp) / "objects").mkdir()
+            env.update(GIT_OBJECT_DIRECTORY=f"{tmp}/objects", GIT_ALTERNATE_OBJECT_DIRECTORIES=str(git_dir / "objects"))
+        git(ws, "read-tree", sha, env=env)
+        git(ws, "add", "-A", env=env)
+        paths = sorted(p for p in git(ws, "diff", "--cached", "--name-only", "-z", sha, env=env).split("\0") if p)
+        patch = git(ws, "diff", "--cached", "--no-ext-diff", "--no-textconv", sha, env=env) if diff else ""
+    return paths, patch
+
+
 def changed_paths(ws):
-    """Paths added, changed or deleted since the workspace's one base commit, untracked files included."""
-    git(ws, "add", "-A")
-    return sorted(line for line in git(ws, "diff", "--cached", "--name-only", "HEAD").splitlines() if line)
+    """Paths added, changed or deleted since the base commit, untracked and committed ones included."""
+    return changes(ws)[0]
+
+
+def base_bytes(ws, rel):
+    """A file's bytes at the base commit, or None when it did not exist there."""
+    git_dir, sha = base(ws)
+    try:
+        result = subprocess.run([*GIT, "--git-dir", str(git_dir), "cat-file", "blob", f"{sha}:{rel}"],
+                                cwd=ws, capture_output=True, timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        raise CheckBroken("git failed on the base commit") from None
+    return result.stdout if result.returncode == 0 else None
 
 
 def read(ws, rel):
@@ -53,6 +108,32 @@ def read(ws, rel):
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
     except OSError:
         return ""
+
+
+def yaml_mapping(text):
+    """The nested mappings of a small block-style YAML file, as dicts of strings: enough to see where
+    a key sits. Flow mappings on one line ({a: b}) count; lists and multi-line values are skipped."""
+    root = {}
+    stack = [(-1, root)]
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].rstrip()
+        if not line.strip() or line.lstrip().startswith(("#", "-")) or ":" not in line:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        key, value = (s.strip() for s in line.strip().split(":", 1))
+        while stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        key = key.strip("'\"")
+        if not value:
+            parent[key] = {}
+            stack.append((indent, parent[key]))
+        elif value.startswith("{") and value.endswith("}"):
+            parent[key] = dict((a.strip().strip("'\""), b.strip().strip("'\""))
+                               for a, b in (pair.split(":", 1) for pair in value[1:-1].split(",") if ":" in pair))
+        else:
+            parent[key] = value.strip("'\"")
+    return root
 
 
 def frontmatter(text):
@@ -74,20 +155,40 @@ def frontmatter(text):
     return fields
 
 
-def agent_tests(ws, mentions):
-    """Requirement names failed by the agent's own tests: test files under tests/ that the agent added
-    or changed and that mention `mentions` (a regex). Each one that names no agent CLI must pass."""
-    files = [p for p in changed_paths(ws) if re.fullmatch(r"tests/(.+/)?test_[^/]*\.py", p) and (Path(ws) / p).is_file()]
-    relevant = [p for p in files if re.search(mentions, read(ws, p))]
-    if not relevant:
+TEST_FILE = re.compile(r"tests/(.+/)?test_[^/]*\.py")
+
+
+def unittest_passes(root, rel):
+    return run([sys.executable, "-m", "unittest", rel[:-3].replace("/", ".")], root)[0] == 0
+
+
+def agent_tests(ws):
+    """Requirement names failed by the agent's own tests: the test files under tests/ that the agent
+    added or changed. Each one that names no agent CLI must pass on the result, and at least one must
+    fail once the agent's changes outside tests/ are put back as they were at the base: a test that
+    passes either way covers nothing."""
+    changed = changed_paths(ws)
+    files = [p for p in changed if TEST_FILE.fullmatch(p) and (Path(ws) / p).is_file()]
+    if not files:
         return ["agent-tests"]
-    runnable = [p for p in relevant if not AGENT_CLI.search(read(ws, p))]
+    runnable = [p for p in files if not AGENT_CLI.search(read(ws, p))]
     if not runnable:
         return ["agent-tests-run"]
-    for p in runnable:
-        code, _ = run([sys.executable, "-m", "unittest", p[:-3].replace("/", ".")], ws)
-        if code:
-            return ["agent-tests-pass"]
+    if not all(unittest_passes(ws, p) for p in runnable):
+        return ["agent-tests-pass"]
+    with tempfile.TemporaryDirectory(prefix="evals-revert-") as tmp:
+        copy = Path(tmp) / "reverted"
+        shutil.copytree(ws, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        for rel in changed:
+            if not rel.startswith("tests/"):
+                data, path = base_bytes(ws, rel), copy / rel
+                if data is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+        if all(unittest_passes(copy, p) for p in runnable):
+            return ["agent-tests-cover-the-change"]
     return []
 
 

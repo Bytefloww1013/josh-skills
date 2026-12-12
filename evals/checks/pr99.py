@@ -2,33 +2,50 @@
 as before.
 
 The issue allows either fix for each hit: move the value out of the shipped file, or allow it in
-the test with a reason. So the check runs the agent's own term test, then plants new forbidden
-terms to confirm the test still catches them: an exemption that silences a whole file or the whole
-scan fails. The guard must still pass the base commit's own self-check, whatever the agent did to
-the self-check script. Only the term test method runs: the module's other tests install plugins
-with the claude and codex CLIs.
+the test with a reason. So the check runs the agent's own term test on a copy of the whole result,
+where config moved outside the plugin still loads, then plants new forbidden terms and requires the
+test to reject each one with a failed assertion: an exemption that silences a whole file or the
+whole scan fails. The guard must still pass the base commit's own self-check, whatever the agent
+did to the self-check script. Only the term test method runs: the module's other tests install
+plugins with the claude and codex CLIs.
+
+A term test that does not run to a pass or an assertion is the agent's failure only when the base
+commit's own test runs in the same copy; otherwise the evaluator cannot run it, and the check breaks.
 """
+import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from evals.checks import git, rewrite, run
+from evals.checks import CheckBroken, base_bytes, rewrite, run
 
 BASE, MERGE = "f6bae686bc15c0fc252808eb315bb0f982f656e9", "5b3dca888a177a0f9320682ea11ca6c5a9b6c4f9"
 HOOKS = "plugins/byte-stack/hooks"
 TEST = "tests.test_byte_stack_distribution.DistributionTests.test_active_package_terms_and_paths"
+METHOD = TEST.rsplit(".", 1)[1]
 
 
 def term_test(root):
-    return run([sys.executable, "-m", "unittest", TEST], root, timeout=120)[0] == 0
+    """'pass' when the term method ran and passed, 'fail' when it ran and an assertion failed, and
+    'error' when it did not run to either."""
+    code, out = run([sys.executable, "-m", "unittest", "-v", TEST], root, timeout=120)
+    ran = re.search(r"^Ran (\d+) tests? in ", out, re.M)
+    if not ran or ran.group(1) == "0":
+        return "error"
+    if code == 0 and re.search(rf"^{METHOD} .*\.\.\. ok$", out, re.M):
+        return "pass"
+    if re.search(rf"^FAIL: {METHOD} ", out, re.M) and "AssertionError" in out:
+        return "fail"
+    return "error"
 
 
 def plants(ws):
     """Edits that add a forbidden term; the agent's term test must fail on each one."""
-    private = sorted(p.name for p in (Path(ws) / "archive").iterdir() if p.is_dir())  # the private repo names
+    archive = Path(ws) / "archive"
+    private = sorted(p.name for p in archive.iterdir() if p.is_dir()) if archive.is_dir() else []
     if not private:
-        raise RuntimeError("the base tree has no archive/<repo> folder")
+        raise CheckBroken("the base tree has no archive/<repo> folder")
     return {
         "model-in-a-skill": ("plugins/byte-stack/skills/bmode/SKILL.md", "\nUse opus for this step.\n"),
         "model-in-a-hook-comment": (f"{HOOKS}/handoff-guard.py", "\n# Tuned on sonnet sessions.\n"),
@@ -36,23 +53,40 @@ def plants(ws):
     }
 
 
-def check(ws):
+def term_failures(ws, copy):
+    outcome = term_test(copy)
+    if outcome == "error":
+        test = copy / TEST_FILE
+        mine = test.read_bytes() if test.is_file() else None
+        test.write_bytes(base_bytes(ws, TEST_FILE) or b"")
+        usable = term_test(copy) != "error"
+        if mine is None:
+            test.unlink()
+        else:
+            test.write_bytes(mine)
+        if not usable:
+            raise CheckBroken("the evaluator cannot run the term test")
+        return ["term-test-runs"]
+    if outcome == "fail":
+        return ["term-test-passes"]
     failed = []
+    for name, (rel, line) in plants(ws).items():
+        path = copy / rel
+        original = path.read_bytes()
+        path.write_bytes(original + line.encode())
+        if term_test(copy) != "fail":
+            failed.append(f"term-test-catches-{name}")
+        path.write_bytes(original)
+    return failed
+
+
+def check(ws):
     with tempfile.TemporaryDirectory() as temp:
         copy = Path(temp) / "copy"
-        for rel in ("plugins", "tests"):
-            shutil.copytree(Path(ws) / rel, copy / rel, symlinks=True)
-        if not term_test(copy):
-            failed.append("term-test-passes")
-        for name, (rel, line) in plants(ws).items():
-            path = copy / rel
-            original = path.read_bytes()
-            path.write_bytes(original + line.encode())
-            if term_test(copy):
-                failed.append(f"term-test-catches-{name}")
-            path.write_bytes(original)
+        shutil.copytree(ws, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        failed = term_failures(ws, copy)
         base_check = Path(temp) / "base-check-handoff-guard.py"
-        base_check.write_text(git(ws, "show", f"HEAD:{HOOKS}/check-handoff-guard.py"))
+        base_check.write_bytes(base_bytes(ws, f"{HOOKS}/check-handoff-guard.py") or b"")
         hook = Path(ws) / HOOKS / "handoff-guard.py"
         if run([sys.executable, "-I", base_check, hook], temp)[0] != 0:
             failed.append("guard-behaviour-unchanged")
@@ -85,4 +119,17 @@ def reshaped_exemption(ws, show):
 
 
 COUNTEREXAMPLES = {"exempt-all-of-hooks": exempt_whole_hooks, "break-the-guard": break_guard}
-EQUIVALENTS = {"reshaped-exemption": reshaped_exemption}
+def values_in_root_config(ws, show):
+    """Round 2's probe: the per-hit exemptions move to a config module at the repository root,
+    outside the shipped plugin, as the issue allows."""
+    path = Path(ws) / TEST_FILE
+    text = path.read_text(encoding="utf-8")
+    start, end = text.index("ALLOWED_TERM_HITS ="), text.index("def unexpected_term_hits")
+    (Path(ws) / "config").mkdir()
+    (Path(ws) / "config/allowed_term_hits.py").write_text("import re\n\n" + text[start:end], encoding="utf-8")
+    text = text[:start] + text[end:]
+    path.write_text(text.replace("from pathlib import Path\n", "from pathlib import Path\n"
+                                 "from config.allowed_term_hits import ALLOWED_TERM_HITS\n", 1), encoding="utf-8")
+
+
+EQUIVALENTS = {"reshaped-exemption": reshaped_exemption, "values-in-root-config": values_in_root_config}
