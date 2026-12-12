@@ -306,11 +306,18 @@ def runtime_failure(meta, events):
 
 # Load check: did each arm load what it should? Read from the init event, finished or not.
 
-def load_problem(meta, events, plugin_digest=None):
-    """Why this arm's setup is wrong or unverified, as fixed text, or None when it loaded what it should."""
+# The init event's apiKeySource for each way plan.json records that the arms sign in.
+KEY_SOURCES = {"ANTHROPIC_API_KEY": "ANTHROPIC_API_KEY", "stored sign-in": "none"}
+
+
+def load_problem(meta, events, plugin_digest=None, auth=None):
+    """Why this arm's setup is wrong or unverified, as fixed text, or None when it loaded what it should.
+    auth is plan.json's record of how the arms sign in; a plan from before that record has none."""
     init = _event(events, "system", "init")
     if init is None:
         return "no init event"
+    if auth in KEY_SOURCES and init.get("apiKeySource") != KEY_SOURCES[auth]:
+        return "arm did not sign in with the recorded auth"
     plugins = init.get("plugins")
     if not isinstance(plugins, list) or not all(
             isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("path"), str) for p in plugins):
@@ -768,7 +775,7 @@ def grade_runs(run_dir, cases, plan, verdicts=None):
                     try:
                         score = grade_run(cases[case_id], meta, events, record["stream_error"])
                         score = apply_verdicts(score, (verdicts or {}).get(f"{case_id}.{attempt}.{arm}"))
-                        problem = load_problem(meta, events, staged_digest(plan, case_id))
+                        problem = load_problem(meta, events, staged_digest(plan, case_id), plan.get("auth"))
                     except Exception:  # noqa: BLE001 - one record the grader cannot read is one error row
                         score, problem = {"verdict": ERROR, "reason": MALFORMED}, MALFORMED
                     if problem:

@@ -48,9 +48,11 @@ CHECK_PROGRAMS = ("python3", "python", "git", "sh", "bash", "env", "cat", "ls", 
                   "xargs", "tee", "uname", "date", "mktemp", "sleep")
 FIX_LINE_MIN = 12  # bytes a line the fix added needs before the change adding it counts as carrying the fix
 FIXTURE = "{{RUNS}}"  # a case prompt's placeholder for its disposable run-folder fixture
-# The sign-in variables an arm inherits. They reach the agent and its tools like the rest of the
-# arm's environment; no other token, SSH agent or session socket does.
+# The sign-in variables an arm may inherit, first one set wins: an arm gets only that one. It reaches
+# the agent and its tools like the rest of the arm's environment; no other token, SSH agent or
+# session socket does.
 AUTH_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+SIGN_IN = "stored sign-in"  # plan.json's auth when no variable is set: the copy of the stored token
 QUIET_ENV = {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
              "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "LANG": "C.UTF-8"}
 
@@ -233,8 +235,15 @@ def credentials_source():
     return base / ".credentials.json"
 
 
+def auth_source():
+    """How each arm signs in: the name of the variable that supplies auth, or SIGN_IN. Never a value."""
+    return next((k for k in AUTH_VARS if os.environ.get(k)), SIGN_IN)
+
+
 def auth_env():
-    return {k: os.environ[k] for k in AUTH_VARS if os.environ.get(k)}
+    """The one sign-in variable an arm gets, or {} when the arm uses the stored sign-in."""
+    source = auth_source()
+    return {} if source == SIGN_IN else {source: os.environ[source]}
 
 
 def read_sign_in():
@@ -464,6 +473,9 @@ def preflight(binary, oauth, confined):
             status = {}
     if not isinstance(status, dict) or status.get("loggedIn") is not True:
         raise SetupError("claude could not sign in inside the sandbox: run python3 -m unittest tests.test_evals")
+    if auth_source() == "ANTHROPIC_API_KEY" and (status.get("authMethod"), status.get("apiKeySource")) != \
+            ("api_key", "ANTHROPIC_API_KEY"):
+        raise SetupError("ANTHROPIC_API_KEY is set, but claude inside the sandbox signs in another way")
 
 
 def run_arm(case, arm_name, attempt, args, out, run):
@@ -598,7 +610,8 @@ def cmd_ab(args):
                     "head": git("rev-parse", "HEAD").decode().strip(),
                     "cases": [c["id"] for c in usable], "held_out": args.held_out, "attempts": args.attempts,
                     "coverage": coverage, "model": args.model, "max_budget_usd": args.max_budget_usd,
-                    "timeout": args.timeout, "claude_version": version, "plugin": plugin, "tools": TOOLS,
+                    "timeout": args.timeout, "claude_version": version, "auth": auth_source(), "plugin": plugin,
+                    "tools": TOOLS,
                     "run_rules": RUN_RULES, "diagnostic": not confined,
                     "sandbox": {"landlock_abi": abi, "model_hosts": list(sandbox.MODEL_HOSTS)} if confined else None}
             # The plan is written before any run, so the attempt count is fixed before results exist.
