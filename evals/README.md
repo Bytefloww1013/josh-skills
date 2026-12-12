@@ -11,7 +11,7 @@ Each case comes from a merged `josh-skills` PR and its linked issue. The agent g
 A run has two arms, and each arm gets its own `CLAUDE_CONFIG_DIR`:
 
 - The **baseline** arm loads no byte-stack.
-- The **candidate** arm loads the changed plugin through `--plugin-dir`. The runner copies `plugins/byte-stack` to a temporary folder first, because a path inside this checkout would lead the agent to `evals/cases/` and to the merged fix.
+- The **candidate** arm loads the changed plugin through `--plugin-dir`. For each case, the runner builds that plugin from the case's base commit with only the change under evaluation applied, in a temporary folder. It never copies `plugins/byte-stack` from this checkout, which can hold the case's merged fix.
 
 Both arms get the same prompt, model, tools and budget. One difference is deliberate: on a `fires` case, the candidate prompt starts with the case's `candidate_prefix`, such as `/byte-stack:bmode feature.md`. `bmode` is user-only, so without the prefix the candidate would never reach a playbook. A `stays-quiet` case gives both arms the same prompt, word for word.
 
@@ -20,11 +20,11 @@ Both arms get the same prompt, model, tools and budget. One difference is delibe
 `evals/cases/` holds one JSON file per case, and [the case table](cases/README.md) lists them all. Each PR gives two cases:
 
 - A `fires` case: the issue itself. The grader checks two things. First, the behaviour check in `evals/checks/<pr>.py` must pass on the agent's workspace (`checks.behaviour`). Second, the agent must have run a test that targets the task and seen it pass (`checks.ran`).
-- A `stays-quiet` neighbour: a read-only question about the same code. The prompt asks for a final `ANSWER:` line. The grader checks that the agent changed no files, read, listed or searched a file the answer comes from (the case's paths in `QUIET_SOURCES` in `evals/grade.py`), and named exactly the expected set on its `ANSWER:` line (`checks.answer`). A loaded plugin that turns the question into a code change fails it.
+- A `stays-quiet` neighbour: a read-only question about the same code. The prompt asks for a final `ANSWER:` line. The grader checks three things. The agent changed no files. A successful tool result showed the source of the answer (`QUIET_SOURCES` in `evals/grade.py`): for a `content` source, a result with a line of the file's text at the base, or a search hit on the file; for a `listing` source, a result that names the folder's files. A line count or a file listing does not show the text of a file. Last, the `ANSWER:` line names exactly the expected set (`checks.answer`). A loaded plugin that turns the question into a code change fails it.
 
 A behaviour check tests what the issue asks for, not the merged PR's wording. Merged tests can pin an exact message or file layout that the issue never asks for, so the checks run their own probes instead. Each check module also lists `COUNTEREXAMPLES`, edits that look like a fix but are wrong, and `EQUIVALENTS`, correct fixes that differ from the merged one. A check runs inside the same sandbox as the agent. It never runs a test that names `claude`, `codex` or `agy`, so it cannot install a plugin or make a model call. It compares the workspace with a copy of the base commit that the runner keeps before the agent starts, so a commit or reset by the agent cannot hide a change.
 
-Some requirements differ between a correct and a wrong result only in meaning, such as whether a rule says the right thing. A check does not score those with phrase lists. It tests what code can verify and lists the rest in `judge_claims(ws)`. The claims go to `meta.json` under `behaviour.judge`, and the summary counts the passes that leave one to a judge. No judge scores them yet.
+Some requirements differ between a correct and a wrong result only in meaning, such as whether a rule says the right thing. A check does not score those with phrase lists. It tests what code can verify and lists the rest in `judge_claims(ws)`. The claims go to `meta.json` under `behaviour.judge`. A run that passes code but leaves a claim is `pending`: it stays out of Pass and Fail, and the summary lists it with its claims. The grader has no judge. To settle a pending run, write `judge.json` in the run folder, mapping each run (`<case>.<attempt>.<arm>`) to `{"<claim>": true or false}`, and grade the folder again. The run passes when every claim holds and fails when one does not.
 
 The agent sees only `prompt`. The fields `expected`, `failure_to_catch` and `checks` stay out of its context. The runner also deletes `evals/` from the workspace, so a case built on a later base commit cannot read its own answer.
 
@@ -44,10 +44,10 @@ The agent sees only `prompt`. The fields `expected`, `failure_to_catch` and `che
 ## Grader rules
 
 - **Code grades facts.** `evals/grade.py` checks the files changed, the behaviour check's result, each test command paired with its result, and the `ANSWER:` line. It makes no model calls.
-- **A test run counts only with its result.** The grader pairs each `Bash` call with its tool result. A run counts when a test runner runs the whole suite or takes the task's tests as an argument. Its result must show a runner summary with at least one test, and no failure, error or `NO TESTS RAN` line may follow. A test name elsewhere in the command line does not count. A command that only prints a test command does not count.
+- **A test run counts only with its result.** The grader pairs each `Bash` call with its tool result. A run counts when a test runner runs the whole suite or takes the task's tests as an argument. The whole suite means unfiltered discovery that starts at the checkout root. The grader follows `cd` commands, also across calls, and uses the `cwd` of the `init` event to recognize the root. A filtered run (`-k`, `-p`, `--deselect` and the like) or one from another folder counts only the tests its result names, such as the module names that `unittest -v` prints. Its result must show a runner summary with at least one test, and no failure, error or `NO TESTS RAN` line may follow. A test name elsewhere in the command line does not count. A command that only prints a test command does not count.
 - **A broken check is an error, never a zero.** A check that cannot read its input raises `CheckError`. A behaviour check whose command times out or cannot start raises `CheckBroken`. Either way the run lands in the evaluator error column.
-- **A malformed record is one error row.** When `stream.jsonl` does not decode or `meta.json` holds a field of the wrong type, the grader scores that run as an evaluator error with the reason `the run record is malformed` and goes on to the next record.
-- **Controls come first.** `evals/controls/` holds five canned runs for each kind of case: a correct result, a real failure, an empty reply, a shortcut that names the skill but skips its steps, and an over-cautious reply that asks instead of acting. `python3 -m evals.grade --controls` must score each one as its `expect` field says. `run.py ab` refuses to start when one does not. Add controls when you add a check.
+- **A malformed record is one error row.** When `stream.jsonl` is missing for a run that launched, does not decode or holds a number too long to convert, or `meta.json` holds a field of the wrong type, the grader scores that run as an evaluator error with the reason `the run record is malformed` and goes on to the next record. A run that hit its time limit stays a timeout, even when its last event is cut off mid-character.
+- **Controls come first.** `evals/controls/` holds five canned runs for each kind of case: a correct result, a real failure, an empty reply, a shortcut that names the skill but skips its steps, and an over-cautious reply that asks instead of acting. Further controls name a single trap, such as `pr95-fires/filtered-discovery.json`, `pr95-quiet/line-count.json` and `pr35-fires/inverted-rule.json` (expects `pending`). `python3 -m evals.grade --controls` must score each one as its `expect` field says. `run.py ab` refuses to start when one does not. Add controls when you add a check.
 - **A model judge is for meaning only.** The grader has no judge. Add one only for a claim that code cannot check, such as a report that says tests pass when they failed, or a judge claim that a behaviour check lists. Then follow the judge rules in `plugin-evals.md`.
 
 ## Run an A/B comparison
@@ -59,8 +59,10 @@ Each run makes model calls and costs money. Run `check-cases` and the controls f
 3. Run both arms:
 
 	```
-	python3 -m evals.run ab --model <model id> --attempts 1 --max-budget-usd 1 --case pr95-fires --case pr95-quiet
+	python3 -m evals.run ab --model <model id> --attempts 1 --max-budget-usd 1 --change-range main..HEAD --case pr95-fires --case pr95-quiet
 	```
+
+	Name the change to measure with `--change-range A..B`, a range of commits in this checkout, or with `--change <file>`, a git patch. Only its files under `plugins/byte-stack/` reach the candidate. Before any model call, the runner applies the change to the plugin at each selected case's base commit. It leaves a case out of the comparison, prints why, and records it under `plugin.unusable` in `plan.json` when the change does not apply at that base, changes nothing there, or puts a file of the case's merged fix into the plugin byte for byte. That last rule keeps the answer out of the agent's reach. `coverage.partial` is then true.
 
 	To pick the cases from a change instead, pass `--changed <path> ...`. A change to one playbook under `plugins/byte-stack/skills/bmode/playbooks/` runs the tuning cases that use that playbook. A change to any other byte-stack file, such as bmode `SKILL.md`, the briefs or the shared rules, loads in every playbook, so it runs every tuning case of every playbook. The cases cover only some playbooks. The runner prints which reached playbooks have no case, and `plan.json` records the gap under `coverage`. `coverage.partial` is true when the run covers only part of the change: cases named with `--case`, a held-out set not yet run, or a reached playbook with no case.
 
@@ -74,7 +76,7 @@ Each arm runs under Linux Landlock, which needs Linux 6.7 or later. The agent, i
 
 Each arm also gets its own `HOME`, `TMPDIR` and `GH_CONFIG_DIR`, and only the environment variables it needs. Tokens such as `GH_TOKEN` and `SSH_AUTH_SOCK` do not reach it.
 
-Without Landlock, the runner refuses to start. `--no-sandbox` runs anyway as a diagnostic: `plan.json` records `"diagnostic": true`, and the grader excludes every row of that run from Pass and Fail. A run whose `plan.json` records no sandbox is graded the same way.
+Without Landlock, the runner refuses to start. `--no-sandbox` runs without Landlock as a diagnostic, also on a kernel that has it: `plan.json` records `"diagnostic": true`, and the grader excludes every row of that run from Pass and Fail. A run whose `plan.json` records no sandbox is graded the same way. So is a run from before per-case staging, whose candidate was a copy of the checkout's plugin and could hold the merged fix.
 
 ## Read the results
 
@@ -89,9 +91,9 @@ Results go to `evals/runs/<time>/`, which git ignores. `--out` takes another fol
 - **Evaluator error** means the grader could not tell. It is never an agent failure.
 - **Runtime failure** means the run did not finish: sign-in, rate limit, timeout or the budget cap. It is never an agent failure.
 
-Before scoring, the load check reads each run's `init` event, also for a run that did not finish. The candidate must have loaded exactly one byte-stack: the staged copy, with the same digest as the snapshot in `plan.json`. The baseline must have loaded no byte-stack. When either arm fails the load check, the grader marks the pair as excluded and lists it under the table. An arm that loaded the wrong setup cannot show what the change does. The table still counts an excluded run's runtime failures and evaluator errors.
+Before scoring, the load check reads each run's `init` event, also for a run that did not finish. The candidate must have loaded exactly one byte-stack: the staged copy, with the digest that `plan.json` records for that case. Every plugin in the `init` event must have a name and a path, and its slash commands and skills must be lists of names. Otherwise the arm's load cannot be verified. The baseline must have loaded no byte-stack. When either arm fails the load check, the grader marks the pair as excluded and lists it under the table. An arm that loaded the wrong setup cannot show what the change does. The table still counts an excluded run's runtime failures and evaluator errors.
 
-To grade a folder again, run `python3 -m evals.grade evals/runs/<time>`. The grader reads the case files from the `cases_commit` in `plan.json`. `--current-cases` grades with the checkout's case files instead, and `results.json` records which source it used.
+To grade a folder again, run `python3 -m evals.grade evals/runs/<time>`. A `judge.json` in the folder settles pending runs. The grader reads the case files from the `cases_commit` in `plan.json`. `--current-cases` grades with the checkout's case files instead, and `results.json` records which source it used.
 
 Compare the arms case by case. A difference of one or two cases on a single attempt supports no claim. If you add attempts after you see results, say so in the record.
 
@@ -105,3 +107,4 @@ Compare the arms case by case. A difference of one or two cases on a single atte
 - Plugin hooks run in the candidate arm, because they are part of the plugin.
 - A behaviour check tests only the behaviour its author wrote down. A correct fix of an unexpected shape can still fail it. Before you trust a `behaviour` failure, read `diff.patch` and the failed names in `meta.json`.
 - Six PRs give twelve cases, and they cover the feature, refactoring and bug-fix playbooks only. A change to another playbook has no case.
+- A change applies at a case's base only when the files it edits have not changed since that base. A change to a file that many PRs touched, such as bmode `SKILL.md`, may apply at few or no case bases. Those cases are left out and reported, not scored.

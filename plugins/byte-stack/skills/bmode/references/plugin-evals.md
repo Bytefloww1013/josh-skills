@@ -17,6 +17,7 @@ Every evaluation case pairs two prompts that share vocabulary but have different
 Hold every other variable constant between the baseline arm and the candidate arm.
 
 - Run the baseline arm without the candidate change and the candidate arm with it against the same prompt pairs.
+- Build the candidate for each case from the case's base commit plus only the change you measure. A plugin copied from a later checkout can hold the case's merged fix. When the change does not apply at a case's base, or would put a file of the merged fix into the candidate, leave that case out and report it.
 - Pin the exact model identifier, host CLI version, and checkout SHA before you start.
 - Use any host runner that supports isolated baseline and candidate sessions. On Claude Code, `claude plugin eval` is one runner. On other hosts, run paired isolated CLI sessions with the same pinned settings.
 - Record the pinned versions, runner command, and checkout SHA with the results.
@@ -30,7 +31,8 @@ Measure the observable difference between baseline and candidate replies, not in
 
 - Score concrete differences in the final output, such as files edited, commands run, checks cited, or errors caught.
 - Check the behaviour the task asks for, not the merged fix's wording. A test that pins an exact message or file layout can fail a correct result. List wrong fixes that the check must fail and correct fixes of another shape that it must pass, and run both lists against the check.
-- Count a test run only with its result: the command must target the task, and the result must show a passing summary.
+- Count a test run only with its result: the command must target the task, and the result must show a passing summary. Count a filtered run, or one from another folder, only for the tests its result names.
+- Accept a `stays-quiet` answer only after a result that shows its source: the file's text or a search hit for a question about content, or the file names for a question about names. A line count shows neither.
 - Ask a `stays-quiet` question with one exact answer, and grade the whole answer. A reply that names the right words to deny them must fail.
 - Do not count `tool_used: Skill` alone as a pass. A loaded skill that produces no improvement fails the `fires` case.
 - Fail the `stays-quiet` case when the candidate skill alters an unrelated reply or diverts the task from its owner.
@@ -48,6 +50,7 @@ Measure the observable difference between baseline and candidate replies, not in
 ## Use a model judge only for meaning
 
 - Grade facts with code: files changed, commands run, tests passed, exit codes. Use a judge only for a claim that code cannot check, such as a report that says tests pass when they failed.
+- Report a result that waits on a judge as pending. Keep it out of the pass and fail counts until the judge gives a verdict.
 - Prefer a judge from a different model family than the agent.
 - Spot-check the judge's highest and lowest scores against the run.
 - When one judge score decides a borderline case, score it again with a second fresh judge. Report a disagreement as unresolved instead of picking a side.
