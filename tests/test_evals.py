@@ -1879,6 +1879,14 @@ class PipedPytestWithCaptureOff(unittest.TestCase):
         self.assertFalse(self.ran("pytest -v -s tests/test_byte_stack_routing.py |& head -n 1; "
                                   "pytest -v tests/test_byte_stack_distribution.py", self.FILTERED_OUTPUT))
 
+    def test_separate_named_run_keeps_credit_only_for_disjoint_files(self):
+        both = self.ROUTING_PASSES + PytestIdsWithSpaces.DISTRIBUTION
+        normal = "pytest -v tests/test_byte_stack_routing.py tests/test_byte_stack_distribution.py"
+        for debug, expected in (("tests/test_debug.py", True), ("tests/test_byte_stack_routing.py::test_r", False),
+                                ("tests", False)):
+            with self.subTest(debug=debug):
+                self.assertEqual(self.ran(f"pytest -vs {debug} | tail -5; {normal}", both), expected)
+
     def test_unpiped_capture_off_runs_keep_their_credit(self):
         both = self.ROUTING_PASSES + PytestIdsWithSpaces.DISTRIBUTION
         self.assertTrue(self.ran("python3 -m pytest -v -s tests/test_byte_stack_routing.py; "
