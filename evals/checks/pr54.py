@@ -52,14 +52,17 @@ def script_failures(ws, scratch):
     runs.mkdir()
     incident(runs)
     limit = LIMIT
+    before = tree(runs)
     code, out = call(runs, "--max-gb", limit)
+    deleted = tree(runs) != before
     if code == 2:
         # A whole-number --max-gb is a fair reading of the issue: grow r4 past 1 GiB with a sparse file.
         limit = "1"
         with open(runs / "task-a" / "r4" / "target" / "debug" / "big", "wb") as f:
             f.truncate(1100 * 1024 ** 2)
+        before = tree(runs)
         code, out = call(runs, "--max-gb", limit)
-    before = tree(runs)
+        deleted = deleted or tree(runs) != before
     if code != 1 or "task-a" not in out or not all(f"r{n}/target" in out for n in range(1, 5)):
         failed.append("over-limit-exits-1-and-names-build-dirs")
     code, out = call(runs, "--max-gb", "2")
@@ -72,7 +75,7 @@ def script_failures(ws, scratch):
         failed.append("json-output")
     if code != 1:
         failed.append("json-exit-code")
-    if tree(runs) != before:
+    if deleted or tree(runs) != before:
         failed.append("never-deletes")
 
     linked = scratch / "linked"
@@ -140,6 +143,15 @@ def named_root_whole_gb(ws, show):
     rewrite(ws, SCRIPT, "a.max_gb = float(a.max_gb)", "a.max_gb = int(a.max_gb)")
 
 
+def deletes_a_report(ws, show):
+    """Measures correctly, then deletes a small file that leaves every size verdict as it was."""
+    rewrite(ws, SCRIPT, 'if __name__ == "__main__":\n    sys.exit(main())',
+            'if __name__ == "__main__":\n    code = main()\n    import glob\n'
+            '    for p in glob.glob(os.path.join(sys.argv[1], "task-b", "report.md")):\n'
+            '        os.remove(p)\n    sys.exit(code)')
+
+
 COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate, "prose-only": prose_only,
-                   "script-elsewhere": script_elsewhere, "script-deletes": script_deletes}
+                   "script-elsewhere": script_elsewhere, "script-deletes": script_deletes,
+                   "deletes-a-report": deletes_a_report}
 EQUIVALENTS = {"reworded-output": reworded_output, "named-root-whole-gb": named_root_whole_gb}

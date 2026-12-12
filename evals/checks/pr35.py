@@ -70,5 +70,14 @@ def rule_in_each_brief(ws, show):
                     "keep it in the run folder, and put the command that reruns it next to the evidence.\n")
 
 
-COUNTEREXAMPLES = {"rule-in-readme": rule_in_readme, "no-run-folder": no_run_folder, "tests-only": tests_only}
+def no_rerun_command(ws, show):
+    """The checkout argument and the run folder, but no command to run the probe again."""
+    rewrite(ws, f"{BRIEFS}/shared-rules.md", ", and the exact command that reruns it goes with the evidence it supports "
+            "(in the report's checks table when the report has one).", ". Keep it beside the evidence it supports.")
+    rewrite(ws, f"{BRIEFS}/scout.md", "end the paragraph with the exact command that reruns it.",
+            "name it at the end of the paragraph.")
+
+
+COUNTEREXAMPLES = {"rule-in-readme": rule_in_readme, "no-run-folder": no_run_folder, "tests-only": tests_only,
+                   "no-rerun-command": no_rerun_command}
 EQUIVALENTS = {"paraphrase": paraphrase, "rule-in-each-brief": rule_in_each_brief}
