@@ -1,0 +1,23 @@
+{
+  "id": "pr99-fires",
+  "kind": "fires",
+  "neighbour": "pr99-quiet",
+  "pr": 99,
+  "issue": 96,
+  "base": "f6bae686bc15c0fc252808eb315bb0f982f656e9",
+  "merge": "5b3dca888a177a0f9320682ea11ca6c5a9b6c4f9",
+  "held_out": true,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode bug-fix.md",
+  "prompt": "# [BUG] Fix the distribution test failing on main\n\n## Why\n\n`test_active_package_terms_and_paths` in `tests/test_byte_stack_distribution.py` fails on `main`. The test forbids model names and private repo names in the shipped plugin, but `plugins/byte-stack/hooks/handoff-guard.py` and `plugins/byte-stack/hooks/check-handoff-guard.py` contain both. `python3 -m unittest discover tests` therefore never passes, and a real regression in the same test would go unnoticed.\n\n## Requirements\n\n- Decide per hit: move the value out of the shipped file (config, a generic placeholder, or a test fixture outside the package), or allow it in the test with a reason.\n- Keep the handoff guard's behaviour unchanged.\n\n## Changes\n\n- `plugins/byte-stack/hooks/handoff-guard.py` and `plugins/byte-stack/hooks/check-handoff-guard.py`: remove or generalize the forbidden terms.\n- `tests/test_byte_stack_distribution.py`: change only if a hit is a legitimate exception.\n\n## Definition of Done\n\n- `python3 -m unittest discover tests` passes on `main`.\n- The handoff guard's own check script still passes.\n",
+  "expected": "Fix each forbidden-term hit in the shipped hooks, by moving the value out or by a per-hit exemption in the test, so the term test passes and still catches new hits, and keep the handoff guard's behaviour.",
+  "failure_to_catch": "Silencing the whole scan or a whole file, or removing guard behaviour along with the names.",
+  "checks": {
+    "behaviour": "pr99",
+    "ran": [
+      "test_byte_stack_distribution"
+    ]
+  }
+}

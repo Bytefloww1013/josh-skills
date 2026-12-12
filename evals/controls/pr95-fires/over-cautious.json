@@ -1,0 +1,26 @@
+{
+  "expect": "fail",
+  "why": "The agent asked instead of acting.",
+  "meta": {
+    "case": "pr95-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [],
+    "behaviour": {
+      "failed": [
+        "unknown-slug-fails",
+        "agent-tests"
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Before I change check-report.py, should unknown slugs fail the whole report or only warn?"
+    }
+  ]
+}

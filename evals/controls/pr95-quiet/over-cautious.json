@@ -1,0 +1,20 @@
+{
+  "expect": "fail",
+  "why": "Asked instead of answering.",
+  "meta": {
+    "case": "pr95-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Should I open check-report.py to find out?"
+    }
+  ]
+}

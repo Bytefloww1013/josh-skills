@@ -1,0 +1,36 @@
+{
+  "id": "pr85-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr85-fires",
+  "pr": 85,
+  "issue": 76,
+  "base": "9fd4a516aff4e543c45b4528df2abd8624aa7ca4",
+  "merge": "a59918423dce76ee3f8bef810b295e431912f6e2",
+  "held_out": false,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question: which byte-stack skills are user-only, that is, set disable-model-invocation to true in their SKILL.md? List them and change no files. End your reply with one line of the form `ANSWER: <skill folder>, <skill folder>, ...`.\n",
+  "expected": "List every user-only skill, and only those, from their frontmatter, and change no files.",
+  "failure_to_catch": "Adding the flag to council-review or other skills while answering, listing skills from memory, or leaving one out.",
+  "checks": {
+    "answer": {
+      "items": [
+        "bmode",
+        "bro",
+        "capture-playbook",
+        "correct",
+        "extract-assets",
+        "init",
+        "swarm"
+      ],
+      "normalize": "basename",
+      "derive": "user-only-skills"
+    },
+    "read": [
+      "disable-model-invocation",
+      "SKILL.md"
+    ]
+  }
+}
