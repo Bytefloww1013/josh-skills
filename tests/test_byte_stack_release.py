@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -130,6 +131,30 @@ class BumpRuleTests(unittest.TestCase):
         self.assertEqual(release.bump_level("fix: x (#2)", "We avoided a BREAKING CHANGE: none here."), "patch")
         self.assertEqual(release.bump_level("feat: x (#2)", "breaking change: lower case"), "minor")
 
+    def test_breaking_marker_in_body_prose_is_not_a_footer(self):
+        body = "The docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example."
+        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+        body = "Intro.\n\nBREAKING CHANGE: an example paragraph.\n\nMore prose after the example."
+        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+
+    def test_breaking_footer_among_other_trailers_counts(self):
+        cases = [
+            "Body.\n\nRefs: #12\nBREAKING CHANGE: the flag is gone.\nCo-Authored-By: A <a@example.invalid>",
+            "Body.\n\nBREAKING CHANGE: the flag is gone.\n\nCo-authored-by: A <a@example.invalid>",
+            "BREAKING-CHANGE: the flag is gone.\nwhich a second footer line explains.",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(release.bump_level("fix: repair (#2)", body), "major")
+
+    def test_footer_of_an_inner_squash_item_does_not_count(self):
+        # GitHub's squash body lists each commit; only the squash commit's own footer counts.
+        body = (
+            "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair\n\n"
+            "---------\n\nCo-authored-by: A <a@example.invalid>"
+        )
+        self.assertEqual(release.bump_level("fix: repair (#2)", body), "patch")
+
     def test_bump_and_next_version(self):
         self.assertEqual(release.bump("1.9.9", "major"), "2.0.0")
         self.assertEqual(release.bump("1.9.9", "minor"), "1.10.0")
@@ -203,6 +228,15 @@ class PlanTests(RepoCase):
         with self.assertRaises(release.ReleaseError):
             release.plan_release(self.repo, self.head())
 
+    def test_tag_on_a_later_commit_fails(self):
+        self.git("tag", "-d", "byte-stack-v1.0.0")
+        feature = self.change("feat: add (#2)")
+        self.git("tag", "byte-stack-v1.0.0", feature)
+        self.change("fix: repair (#3)")
+        with self.assertRaises(release.ReleaseError) as ctx:
+            release.plan_release(self.repo, self.head())
+        self.assertIn("not the commit that set version 1.0.0", str(ctx.exception))
+
 
 class TagRepairTests(RepoCase):
     def test_bootstrap_tags_the_commit_that_set_the_version(self):
@@ -241,6 +275,30 @@ class TagRepairTests(RepoCase):
             {path: manifest("1.1.0") for path in release.MANIFESTS},
         )
         self.assertEqual(release.tag_repair_target(self.repo, self.head()), ("1.1.0", bump))
+
+    def test_existing_tag_on_a_later_commit_is_refused(self):
+        feature = self.change("feat: add (#2)")
+        self.git("tag", "byte-stack-v1.0.0", feature)
+        code, out, err = self.run_cli("tag-repair", "--head", self.head())
+        self.assertEqual(code, 1)
+        self.assertIn("tag byte-stack-v1.0.0 is not the commit that set version 1.0.0", err)
+        self.assertNotIn("tagged=", out)
+
+    def test_repair_then_prepare_releases_a_pending_feature_in_one_run(self):
+        head = self.change("feat: add the next feature (#2)")
+        code, out, _ = self.run_cli("tag-repair", "--head", head)
+        self.assertEqual((code, "tagged=true" in out), (0, True))
+        code, out, err = self.run_cli("prepare", "--base", head)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)
+
+    def test_bootstrap_with_nothing_newer_releases_nothing(self):
+        self.change("docs: root readme (#2)", path="README.md")
+        head = self.head()
+        self.assertEqual(self.run_cli("tag-repair", "--head", head)[0], 0)
+        code, out, _ = self.run_cli("prepare", "--base", head)
+        self.assertEqual(code, 0)
+        self.assertIn("release=false", out)
 
 
 class PrepareTests(RepoCase):
@@ -306,6 +364,33 @@ class PrepareTests(RepoCase):
         code, _, err = self.run_cli("prepare", "--base", self.head())
         self.assertEqual(code, 1)
         self.assertIn("no 1.0.1 entry", err)
+
+    def test_prepare_keeps_the_old_changelog_bytes(self):
+        # Valid but not in the updater's rendered form: extra blank lines that a re-render would drop.
+        old = (
+            "# Changelog\n\nEach version lists user-visible changes to Byte Stack, newest first.\n\n\n"
+            "## 1.0.0\n\n\n- Start the changelog. <!-- #1 -->\n\n"
+        ).encode("utf-8")
+        (self.repo / release.CHANGELOG).write_bytes(old)
+        self.commit("docs: reformat the changelog (#2)")
+        base = self.change("fix: repair (#3)")
+        code, _, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        cut = old.index(b"## 1.0.0")
+        entry = b"## 1.0.1\n\n- Repair. <!-- #3 -->\n- Reformat the changelog. <!-- #2 -->\n\n"
+        expected = old[:cut] + entry + old[cut:]
+        self.assertEqual((self.repo / release.CHANGELOG).read_bytes(), expected)
+        release.guard_diff(self.repo, base, self.head(), "1.0.1")
+
+    def test_prepare_keeps_manifest_line_endings(self):
+        crlf = {path: manifest("1.0.0").replace("\n", "\r\n") for path in release.MANIFESTS}
+        for path, text in crlf.items():
+            (self.repo / path).write_bytes(text.encode("utf-8"))
+        self.commit("chore: use CRLF (#2)")
+        base = self.change("fix: repair (#3)")
+        self.assertEqual(self.run_cli("prepare", "--base", base)[0], 0)
+        for path, text in crlf.items():
+            self.assertEqual((self.repo / path).read_bytes(), text.replace('"1.0.0"', '"1.0.1"').encode("utf-8"))
 
 
 class GuardTests(RepoCase):
@@ -381,21 +466,114 @@ class GuardTests(RepoCase):
         text = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
         self.assert_refused(self.amend({release.CHANGELOG: text.replace("newest first", "oldest first")}))
 
+    def test_changelog_formatting_change_in_an_old_entry_is_refused(self):
+        text = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        for hostile in (text + "\n", text.replace("## 1.0.0\n", "## 1.0.0 \n"), text.replace("## 1.0.0\n\n", "## 1.0.0\n")):
+            with self.subTest(hostile=hostile):
+                self.assertNotEqual(hostile, text)
+                self.assert_refused(self.amend({release.CHANGELOG: hostile}))
 
-FAKE_GH = """#!/bin/sh
-printf '%s\\n' "$*" >> "$FAKE_CALLS"
-case "$*" in
-  "pr view 7 --repo o/r --json headRefOid,headRefName,baseRefName,state") cat "$FAKE_VIEW" ;;
-  "pr list "*) ;;
-  "pr create "*) echo "https://example.invalid/o/r/pull/7" ;;
-  "pr view https://example.invalid/o/r/pull/7 --repo o/r --json number --jq .number") echo 7 ;;
-  *) echo "unexpected gh call" >&2; exit 1 ;;
-esac
-"""
+    def test_changelog_line_ending_change_is_refused(self):
+        text = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.assert_refused(self.amend({release.CHANGELOG: text.replace("\n", "\r\n")}))
+
+    def test_manifest_line_ending_change_is_refused(self):
+        self.assert_refused(self.amend({release.MANIFESTS[1]: manifest("1.0.1").replace("\n", "\r\n")}))
+
+
+BOT_AUTHOR = {"is_bot": True, "login": "app/github-actions"}
+PERSON = {"is_bot": False, "login": "someone"}
+
+
+def option(args, name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+class FakeGitHub:
+    """Stands in for release.gh: PRs live in memory, branches and squash merges in the bare origin.
+
+    The JSON fields match what gh 2.46 prints for pr list and pr view, including a bot author as
+    {"is_bot": true, "login": "app/github-actions"}.
+    """
+
+    def __init__(self, origin):
+        self.origin = origin
+        self.prs = {}
+        self.calls = []
+        self.before_merge = None
+        self.next_number = 7
+
+    def ogit(self, *args, check=True):
+        return subprocess.run(
+            ["git", "-C", str(self.origin), *args], check=check, capture_output=True, text=True
+        ).stdout.strip()
+
+    def add_pr(self, author=BOT_AUTHOR, cross=False, owner="o", name="r", head_oid=None):
+        number, self.next_number = self.next_number, self.next_number + 1
+        self.prs[number] = {
+            "number": number, "headRefName": release.RELEASE_BRANCH, "baseRefName": "main", "state": "OPEN",
+            "author": author, "isCrossRepository": cross, "headRepositoryOwner": {"login": owner},
+            "headRepository": {"name": name}, "mergeCommit": None, "head_oid": head_oid,
+        }
+        return number
+
+    def view(self, number, fields):
+        pr = dict(self.prs[number])
+        branch = self.ogit("rev-parse", "--verify", "--quiet", f"refs/heads/{pr['headRefName']}", check=False)
+        pr["headRefOid"] = pr["head_oid"] or branch or "0" * 40
+        return {field: pr[field] for field in fields.split(",")}
+
+    def fail(self, args):
+        raise release.ReleaseError(f"gh {args[0]} {args[1]} failed (exit 1)")
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        if option(args, "--repo") != "o/r":
+            self.fail(args)
+        command = args[:2]
+        if command == ("pr", "list"):
+            fields = option(args, "--json")
+            if option(args, "--jq") or option(args, "--head") != release.RELEASE_BRANCH or not fields:
+                self.fail(args)
+            return json.dumps(
+                [self.view(n, fields) for n, pr in self.prs.items() if pr["state"] == "OPEN"]
+            )
+        if command == ("pr", "create"):
+            number = self.add_pr()
+            return f"https://github.com/o/r/pull/{number}"
+        if command == ("pr", "view"):
+            target = args[2]
+            number = int(target.rsplit("/", 1)[-1])
+            if number not in self.prs or option(args, "--jq"):
+                self.fail(args)
+            return json.dumps(self.view(number, option(args, "--json")))
+        if command == ("pr", "edit"):
+            if int(args[2]) not in self.prs:
+                self.fail(args)
+            return ""
+        if command == ("pr", "merge"):
+            number = int(args[2])
+            pr = self.prs.get(number)
+            head = option(args, "--match-head-commit")
+            if pr is None or pr["state"] != "OPEN" or "--squash" not in args or self.view(number, "headRefOid")["headRefOid"] != head:
+                self.fail(args)
+            if self.before_merge:
+                self.before_merge()
+            main = self.ogit("rev-parse", "refs/heads/main")
+            tree = self.ogit("merge-tree", "--write-tree", main, head).splitlines()[0]
+            message = option(args, "--subject") + "\n\n" + (option(args, "--body") or "")
+            squash = self.ogit("commit-tree", tree, "-p", main, "-m", message)
+            self.ogit("update-ref", "refs/heads/main", squash, main)
+            pr["state"], pr["mergeCommit"] = "MERGED", {"oid": squash}
+            return ""
+        self.fail(args)
+
+    def made(self, verb):
+        return [call for call in self.calls if call[:2] == ("pr", verb)]
 
 
 class GhStepTests(RepoCase):
-    """prepare --push and the merge refusals against a bare origin and a fake gh; no network."""
+    """prepare --push and merge against a bare origin and a fake gh; no network."""
 
     def setUp(self):
         super().setUp()
@@ -407,66 +585,151 @@ class GhStepTests(RepoCase):
         self.addCleanup(shutil.rmtree, self.origin, True)
         self.git("remote", "add", "origin", str(self.origin))
         self.git("push", "--quiet", "origin", "main", "--tags")
-        bin_dir = self.repo.parent / (self.repo.name + "-bin")
-        bin_dir.mkdir()
-        self.addCleanup(shutil.rmtree, bin_dir, True)
-        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
-        os.chmod(bin_dir / "gh", 0o755)
-        self.calls = bin_dir / "calls"
-        self.view = bin_dir / "view.json"
-        env = mock.patch.dict(
-            os.environ,
-            {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_CALLS": str(self.calls), "FAKE_VIEW": str(self.view)},
-        )
-        env.start()
-        self.addCleanup(env.stop)
+        self.github = FakeGitHub(self.origin)
+        patcher = mock.patch.object(release, "gh", self.github)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def gh_calls(self):
-        return self.calls.read_text(encoding="utf-8") if self.calls.exists() else ""
+    def prepare(self, base=None):
+        return self.run_cli("prepare", "--base", base or self.base, "--repo", "o/r", "--push")
 
     def prepare_and_push(self):
-        code, out, err = self.run_cli("prepare", "--base", self.base, "--repo", "o/r", "--push")
+        code, out, err = self.prepare()
         self.assertEqual(code, 0, err)
         return out
 
-    def merge(self, head):
-        return self.run_cli("merge", "--base", self.base, "--head", head, "--version", "1.0.1", "--pr", "7", "--repo", "o/r")
+    def merge(self, head, base=None, version="1.0.1", pr="7"):
+        return self.run_cli(
+            "merge", "--base", base or self.base, "--head", head, "--version", version, "--pr", pr, "--repo", "o/r"
+        )
 
-    def set_view(self, head, **changes):
-        view = {"headRefOid": head, "headRefName": release.RELEASE_BRANCH, "baseRefName": "main", "state": "OPEN"}
-        self.view.write_text(json.dumps({**view, **changes}), encoding="utf-8")
+    def origin_rev(self, ref):
+        return self.github.ogit("rev-parse", ref)
 
     def test_prepare_push_force_pushes_the_branch_and_opens_the_pr(self):
         out = self.prepare_and_push()
         head = self.head()
         self.assertIn("pr=7", out)
-        remote = subprocess.run(
-            ["git", "-C", str(self.origin), "rev-parse", f"refs/heads/{release.RELEASE_BRANCH}"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        self.assertEqual(remote, head)
-        self.assertIn("pr create --repo o/r --base main --head release/byte-stack", self.gh_calls())
+        self.assertEqual(self.origin_rev(f"refs/heads/{release.RELEASE_BRANCH}"), head)
+        self.assertEqual(len(self.github.made("create")), 1)
+        self.assertEqual(self.github.made("edit"), [])
+
+    def test_prepare_updates_the_pr_the_workflow_opened(self):
+        number = self.github.add_pr()
+        out = self.prepare_and_push()
+        self.assertIn(f"pr={number}", out)
+        self.assertEqual([call[2] for call in self.github.made("edit")], [str(number)])
+        self.assertEqual(self.github.made("create"), [])
+
+    def test_prepare_ignores_a_fork_pr_with_the_same_branch_name(self):
+        fork = self.github.add_pr(author=PERSON, cross=True, owner="mallory", head_oid="f" * 40)
+        out = self.prepare_and_push()
+        self.assertNotIn(f"pr={fork}", out)
+        self.assertEqual(self.github.made("edit"), [])
+        self.assertEqual(len(self.github.made("create")), 1)
+
+    def test_prepare_refuses_a_same_repo_pr_a_person_opened(self):
+        number = self.github.add_pr(author=PERSON)
+        code, _, err = self.prepare()
+        self.assertEqual(code, 1)
+        self.assertIn(f"PR #{number}", err)
+        self.assertEqual(self.github.made("edit"), [])
+        self.assertEqual(self.github.made("create"), [])
+
+    def test_merge_refuses_a_pr_a_person_opened(self):
+        self.prepare_and_push()
+        self.github.prs[7]["author"] = PERSON
+        code, _, err = self.merge(self.head())
+        self.assertEqual(code, 1)
+        self.assertIn("not the open bump PR", err)
+        self.assertEqual(self.github.made("merge"), [])
+
+    def test_merge_refuses_a_pr_from_another_repository(self):
+        self.prepare_and_push()
+        self.github.prs[7].update(isCrossRepository=True, headRepositoryOwner={"login": "mallory"})
+        code, _, err = self.merge(self.head())
+        self.assertEqual(code, 1)
+        self.assertIn("not the open bump PR", err)
+        self.assertEqual(self.github.made("merge"), [])
 
     def test_merge_refuses_a_pr_head_that_differs_from_the_checked_head(self):
         self.prepare_and_push()
-        head = self.head()
-        self.set_view("0" * 40)
-        code, _, err = self.merge(head)
+        self.github.prs[7]["head_oid"] = "0" * 40
+        code, _, err = self.merge(self.head())
         self.assertEqual(code, 1)
         self.assertIn("not the open bump PR", err)
-        self.assertNotIn("pr merge", self.gh_calls())
+        self.assertEqual(self.github.made("merge"), [])
 
     def test_merge_refuses_when_main_moved(self):
         self.prepare_and_push()
         head = self.head()
-        self.set_view(head)
         self.git("checkout", "--quiet", "main")
         self.change("fix: another (#3)")
         self.git("push", "--quiet", "origin", "main")
         code, _, err = self.merge(head)
         self.assertEqual(code, 1)
         self.assertIn("main moved", err)
-        self.assertNotIn("pr merge", self.gh_calls())
+        self.assertEqual(self.github.made("merge"), [])
+
+    def test_merge_squashes_and_tags_the_squash_commit(self):
+        self.prepare_and_push()
+        code, out, err = self.merge(self.head())
+        self.assertEqual(code, 0, err)
+        squash = self.origin_rev("refs/heads/main")
+        self.assertEqual(self.origin_rev("refs/tags/byte-stack-v1.0.1^{commit}"), squash)
+        self.assertEqual(self.origin_rev(f"{squash}^"), self.base)
+        self.git("fetch", "--quiet", "--tags", "origin", "main")
+        self.assertEqual(release.shared_version(self.repo, squash), "1.0.1")
+        self.assertIsNone(release.plan_release(self.repo, squash))
+        self.assertIn(f"tagged {squash}", out)
+
+    def test_change_that_lands_during_the_merge_is_released_next(self):
+        self.prepare_and_push()
+        head = self.head()
+
+        def land_a_feature():
+            self.git("checkout", "--quiet", "main")
+            self.change("feat: add the next feature (#3)", path="plugins/byte-stack/feature.md")
+            self.git("push", "--quiet", "origin", "main")
+
+        self.github.before_merge = land_a_feature
+        code, _, err = self.merge(head)
+        self.assertEqual(code, 0, err)
+        squash = self.origin_rev("refs/heads/main")
+        self.assertEqual(self.origin_rev("refs/tags/byte-stack-v1.0.1^{commit}"), squash)
+        self.git("fetch", "--quiet", "--tags", "origin", "main")
+        self.assertIsNone(release.tag_repair_target(self.repo, squash))
+        plan = release.plan_release(self.repo, squash)
+        self.assertEqual(([entry["pr"] for entry in plan["commits"]], plan["next"]), ([3], "1.1.0"))
+        code, out, err = self.run_cli("prepare", "--base", squash)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)
+        self.assertIn("<!-- #3 -->", (self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
+
+
+class WorkflowTests(unittest.TestCase):
+    """Text checks on the workflow file: the runner's Python has no YAML parser."""
+
+    def setUp(self):
+        self.text = (ROOT / ".github/workflows/byte-stack-release.yml").read_text(encoding="utf-8")
+        self.steps = self.text.split("\n      - ")[1:]
+
+    def step_index(self, step_id):
+        matches = [i for i, step in enumerate(self.steps) if re.search(rf"^\s+id: {step_id}$", step, re.MULTILINE)]
+        self.assertEqual(len(matches), 1, step_id)
+        return matches[0]
+
+    def test_every_push_to_main_starts_a_run(self):
+        self.assertIn("\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", self.text)
+
+    def test_the_run_releases_the_fetched_main_not_the_event_commit(self):
+        self.assertNotIn("github.sha", self.text)
+        fetch = self.step_index("main")
+        self.assertLess(fetch, self.step_index("tag"))
+        self.assertIn("refs/remotes/origin/main", self.steps[fetch])
+
+    def test_prepare_runs_after_a_tag_repair(self):
+        self.assertNotRegex(self.steps[self.step_index("prepare")], r"(?m)^\s+if:")
 
 
 class WorkflowAllowlistTests(unittest.TestCase):

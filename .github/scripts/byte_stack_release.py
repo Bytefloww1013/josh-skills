@@ -5,15 +5,22 @@ The release workflow (.github/workflows/byte-stack-release.yml) runs one
 subcommand per step:
 
   tag-repair  Tag the commit that set the manifests' version when that version
-              has no byte-stack-v<version> tag yet. Writes tagged=true|false.
+              has no byte-stack-v<version> tag yet, and refuse an existing tag
+              on any other commit. Writes tagged=true|false.
   prepare     Compute the next version from the Conventional Commits since the
               newest tag that change plugins/byte-stack/, build the release
-              branch (three manifest versions and one changelog entry), and
-              with --push force-push it and open or update the bump PR.
+              branch (three manifest versions and one changelog entry inserted
+              into the old changelog bytes), and with --push force-push it and
+              open or update the bump PR the release workflow opened.
               Writes release, version, head and pr.
-  merge       Check the bump PR's diff, check that main has not moved, squash-
-              merge the PR with --match-head-commit, then tag and push the
-              merge commit.
+  merge       Check the bump PR's diff and author, check that main has not
+              moved, squash-merge the PR with --match-head-commit and a
+              Release-Base trailer, then tag and push the squash commit.
+
+If main moves between the last check and the squash, the squash still lands
+and gets its tag. Its Release-Base trailer names the commit the bump was
+computed from, and the next prepare also releases the plugin commits between
+that commit and the squash commit's parent.
 
 Errors print fixed text. They name a PR by number, a commit by SHA and a file
 by its repository path, and never echo a commit subject or PR title.
@@ -40,6 +47,7 @@ CHANGELOG = "plugins/byte-stack/CHANGELOG.md"
 UPDATER = "plugins/byte-stack/scripts/update_changelog.py"
 TAG_PREFIX = "byte-stack-v"
 RELEASE_BRANCH = "release/byte-stack"
+BOT_LOGIN = "app/github-actions"  # how gh pr list and gh pr view print the GITHUB_TOKEN author
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -48,9 +56,12 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 PR_RE = re.compile(r"^[1-9][0-9]{0,9}\Z")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 CONVENTIONAL_RE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\([^)]*\))?(?P<bang>!)?:\s")
-BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:\s", re.MULTILINE)
+FOOTER_TOKEN_RE = re.compile(r"^(?:BREAKING[ -]CHANGE|[A-Za-z0-9][A-Za-z0-9-]*)(?::\s|\s#)")
+BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:\s")
+RELEASE_BASE_RE = re.compile(r"^Release-Base: ([0-9a-f]{40})$", re.MULTILINE)
 PR_SUFFIX_RE = re.compile(r"\(#([1-9][0-9]{0,9})\)\s*\Z")
-VERSION_FIELD_RE = re.compile(r'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
+VERSION_FIELD_RE = re.compile(rb'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
+PR_FIELDS = "number,author,headRefName,baseRefName,isCrossRepository,headRepositoryOwner,headRepository"
 
 
 class ReleaseError(Exception):
@@ -84,10 +95,26 @@ def is_next_version(old, new):
     return new in {bump(old, level) for level in ("major", "minor", "patch")}
 
 
+def footer_lines(body):
+    """Return the lines of the message footer: the trailing paragraphs that each open with a footer token.
+
+    A GitHub squash body lists each squashed commit as an item; the footer is the squash commit's own,
+    so a footer inside an earlier item is body text.
+    """
+    paragraphs = [part for part in re.split(r"\n[ \t]*\n", body or "") if part.strip()]
+    footer = []
+    for paragraph in reversed(paragraphs):
+        lines = paragraph.strip("\n").splitlines()
+        if not FOOTER_TOKEN_RE.match(lines[0]):
+            break
+        footer = lines + footer
+    return footer
+
+
 def bump_level(subject, body):
     """Return major, minor or patch for one commit message."""
     match = CONVENTIONAL_RE.match(subject)
-    if (match and match.group("bang")) or BREAKING_FOOTER_RE.search(body or ""):
+    if (match and match.group("bang")) or any(BREAKING_FOOTER_RE.match(line) for line in footer_lines(body)):
         return "major"
     if match and match.group("type").lower() == "feat":
         return "minor"
@@ -104,14 +131,12 @@ def pr_number(subject):
     return int(match.group(1)) if match else None
 
 
-def read_file(repo, path, rev=None):
-    """Return a file's text from the working tree, or from rev when given, or None if absent."""
+def read_bytes(repo, path, rev=None):
+    """Return a file's bytes from the working tree, or the blob at rev when given, or None if absent."""
     if rev is None:
         target = Path(repo) / path
-        return target.read_text(encoding="utf-8") if target.is_file() else None
-    result = subprocess.run(
-        ["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True, encoding="utf-8"
-    )
+        return target.read_bytes() if target.is_file() else None
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{rev}:{path}"], capture_output=True)
     return result.stdout if result.returncode == 0 else None
 
 
@@ -119,9 +144,9 @@ def manifest_versions(repo, rev=None):
     """Return {manifest path: version or None}."""
     versions = {}
     for path in MANIFESTS:
-        text = read_file(repo, path, rev)
+        data = read_bytes(repo, path, rev)
         try:
-            data = json.loads(text) if text is not None else {}
+            data = json.loads(data.decode("utf-8")) if data is not None else {}
         except ValueError:
             raise ReleaseError(f"{path} is not valid JSON") from None
         value = data.get("version") if isinstance(data, dict) else None
@@ -193,15 +218,50 @@ def find_version_commit(repo, version, head):
     raise ReleaseError("no commit on the first-parent history sets the manifest version")
 
 
+def verified_tag_commit(repo, version, head):
+    """Return the commit of tag byte-stack-v<version>, and raise unless it is the commit that set version."""
+    tag = f"{TAG_PREFIX}{version}"
+    sha = tag_commit(repo, tag)
+    if sha != find_version_commit(repo, version, head):
+        raise ReleaseError(
+            f"tag {tag} is not the commit that set version {version} on the first-parent history of {head}. "
+            "The release leaves the tag as it is: check it and move or delete it by hand"
+        )
+    return sha
+
+
 def tag_repair_target(repo, head):
-    """Return (version, sha) to tag when the manifest version has no tag, or None when it has one."""
+    """Return (version, sha) to tag when the manifest version has no tag, or None when it has a verified one."""
     version = shared_version(repo, head)
     newest = newest_tag(repo)
     if newest is not None and parse_semver(newest[0]) > parse_semver(version):
         raise ReleaseError(f"the newest tag {newest[1]} is above the manifest version {version}")
     if (version, f"{TAG_PREFIX}{version}") in release_tags(repo):
+        verified_tag_commit(repo, version, head)
         return None
     return version, find_version_commit(repo, version, head)
+
+
+def is_ancestor(repo, ancestor, descendant):
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant]).returncode == 0
+
+
+def missed_commits(repo, version, tag_sha):
+    """Return the plugin commits that reached main while the squash for version was merging, oldest first.
+
+    The squash commit's Release-Base trailer names the main commit the bump was computed from. When the
+    squash landed on a later main, the commits between that commit and the squash's parent are in no release.
+    """
+    message = git(repo, "log", "-1", "--format=%B", tag_sha)
+    match = RELEASE_BASE_RE.search(message)
+    if not match or not message.startswith(f"chore(release): byte-stack {version} (#"):
+        return []
+    computed, parent = match.group(1), git(repo, "rev-parse", f"{tag_sha}^")
+    if computed == parent:
+        return []
+    if not is_ancestor(repo, computed, parent):
+        raise ReleaseError(f"the Release-Base of tag {TAG_PREFIX}{version} is not an ancestor of the tagged commit")
+    return commits_since(repo, computed, parent)
 
 
 def plan_release(repo, head):
@@ -212,10 +272,8 @@ def plan_release(repo, head):
         raise ReleaseError("no byte-stack-v* tag exists. Run tag-repair first")
     if newest[0] != current:
         raise ReleaseError(f"the manifest version {current} does not match the newest tag {newest[1]}")
-    base = tag_commit(repo, newest[1])
-    if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", base, head]).returncode != 0:
-        raise ReleaseError(f"tag {newest[1]} is not an ancestor of the release commit")
-    commits = commits_since(repo, base, head)
+    base = verified_tag_commit(repo, current, head)
+    commits = missed_commits(repo, current, base) + commits_since(repo, base, head)
     if not commits:
         return None
     entries = []
@@ -228,15 +286,39 @@ def plan_release(repo, head):
     return {"current": current, "next": bump(current, level), "level": level, "commits": entries}
 
 
+def with_version(data, path, version):
+    """Return manifest bytes with the single version field set to version and every other byte kept."""
+    if len(VERSION_FIELD_RE.findall(data)) != 1:
+        raise ReleaseError(f"{path} must hold exactly one version field")
+    return VERSION_FIELD_RE.sub(lambda m: m.group(1) + version.encode("ascii") + m.group(3), data)
+
+
 def set_manifest_versions(repo, version):
-    """Replace the single top-level version field in each manifest, keeping the rest of the text byte for byte."""
     for path in MANIFESTS:
         target = Path(repo) / path
-        text = target.read_text(encoding="utf-8")
-        matches = VERSION_FIELD_RE.findall(text)
-        if len(matches) != 1:
-            raise ReleaseError(f"{path} must hold exactly one version field")
-        target.write_text(VERSION_FIELD_RE.sub(lambda m: m.group(1) + version + m.group(3), text), encoding="utf-8")
+        target.write_bytes(with_version(target.read_bytes(), path, version))
+
+
+def first_entry_offset(data):
+    """Return the byte offset of the first version heading in the changelog."""
+    if data.startswith(b"## "):
+        return 0
+    index = data.find(b"\n## ")
+    if index < 0:
+        raise ReleaseError(f"{CHANGELOG} has no version heading")
+    return index + 1
+
+
+def entry_bytes(version, bullets):
+    """Return one changelog entry in the form update_changelog.py renders it, ending in a blank line."""
+    return f"## {version}\n\n{chr(10).join(bullets)}\n\n".encode("utf-8")
+
+
+def parse_changelog_bytes(updater, data, rev):
+    try:
+        return updater.parse_changelog(data.decode("utf-8"))
+    except (UnicodeDecodeError, updater.InputError):
+        raise ReleaseError(f"{CHANGELOG} at {rev} is not a valid changelog") from None
 
 
 def load_updater(repo):
@@ -253,8 +335,18 @@ def changed_plugin_files(repo, sha):
 
 
 def add_changelog_entries(repo, version, commits):
-    """Run update_changelog.py once per PR, oldest first, and prove each PR is recorded afterwards."""
+    """Add one entry for version holding a bullet per PR, and keep every byte of the old changelog.
+
+    update_changelog.py writes each bullet, oldest PR first, and proves the PR is recorded. It renders the
+    whole file in its own form, so only the new entry's bullets are taken from its output, and the entry is
+    inserted into the old bytes before the first version heading.
+    """
     updater = load_updater(repo)
+    path = Path(repo) / CHANGELOG
+    old = path.read_bytes()
+    _, old_sections = parse_changelog_bytes(updater, old, "the bump base")
+    if old_sections[0][0] == version:
+        raise ReleaseError(f"the changelog already has a {version} entry")
     for entry in commits:
         files = changed_plugin_files(repo, entry["sha"])
         cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={entry['subject']}"]
@@ -279,6 +371,8 @@ def add_changelog_entries(repo, version, commits):
     _, sections = updater.parse_changelog((Path(repo) / CHANGELOG).read_text(encoding="utf-8"))
     if sections[0][0] != version:
         raise ReleaseError(f"the changelog has no {version} entry: every PR in the release was already recorded")
+    cut = first_entry_offset(old)
+    path.write_bytes(old[:cut] + entry_bytes(version, sections[0][1]) + old[cut:])
 
 
 def guard_diff(repo, base, head, version):
@@ -295,23 +389,25 @@ def guard_diff(repo, base, head, version):
         seen.add(path)
     if seen != allowed:
         raise ReleaseError("the bump diff must change all three byte-stack manifests and the changelog")
+    # Compare blob bytes, not text or parsed JSON: text reads translate line endings, and json.loads keeps
+    # the last of two duplicate keys, so either would hide a change.
     for path in MANIFESTS:
-        old_text, new_text = read_file(repo, path, base), read_file(repo, path, head)
-        if len(VERSION_FIELD_RE.findall(old_text)) != 1:
+        old, new = read_bytes(repo, path, base), read_bytes(repo, path, head)
+        if len(VERSION_FIELD_RE.findall(old)) != 1:
             raise ReleaseError(f"{path} must hold exactly one version field at the bump base")
-        # Compare text, not parsed JSON: json.loads keeps the last of two duplicate keys, which would hide a change.
-        if new_text != VERSION_FIELD_RE.sub(lambda m: m.group(1) + version + m.group(3), old_text):
+        if new != with_version(old, path, version):
             raise ReleaseError(f"the bump diff changes {path} beyond setting its version field to {version}")
         try:
-            data = json.loads(new_text)
+            data = json.loads(new.decode("utf-8"))
         except ValueError:
             raise ReleaseError(f"{path} is not valid JSON at the bump head") from None
         if not isinstance(data, dict) or data.get("version") != version:
             raise ReleaseError(f"{path} does not carry version {version} at the bump head")
     updater = load_updater(repo)
-    old_preamble, old_sections = updater.parse_changelog(read_file(repo, CHANGELOG, base))
-    new_preamble, new_sections = updater.parse_changelog(read_file(repo, CHANGELOG, head))
-    if new_preamble != old_preamble or new_sections[1:] != old_sections or new_sections[0][0] != version:
+    old, new = read_bytes(repo, CHANGELOG, base), read_bytes(repo, CHANGELOG, head)
+    _, new_sections = parse_changelog_bytes(updater, new, "the bump head")
+    cut = first_entry_offset(old)
+    if new_sections[0][0] != version or new != old[:cut] + entry_bytes(version, new_sections[0][1]) + old[cut:]:
         raise ReleaseError(f"the changelog diff must only add a {version} entry at the top")
 
 
@@ -331,6 +427,57 @@ def gh(*args):
     if result.returncode != 0:
         raise ReleaseError(f"gh {args[0]} {args[1]} failed (exit {result.returncode})")
     return result.stdout.strip()
+
+
+def gh_json(*args):
+    try:
+        return json.loads(gh(*args))
+    except ValueError:
+        raise ReleaseError(f"gh {args[0]} {args[1]} printed no JSON") from None
+
+
+def is_release_pr(pr, repo):
+    """True when the release workflow opened pr from release/byte-stack in repo itself, against main."""
+    owner, name = repo.lower().split("/")
+    author = pr.get("author") or {}
+    head_owner = (pr.get("headRepositoryOwner") or {}).get("login") or ""
+    head_name = (pr.get("headRepository") or {}).get("name") or ""
+    return (
+        author.get("login") == BOT_LOGIN
+        and author.get("is_bot") is True
+        and pr.get("isCrossRepository") is False
+        and head_owner.lower() == owner
+        and head_name.lower() == name
+        and pr.get("headRefName") == RELEASE_BRANCH
+        and pr.get("baseRefName") == "main"
+    )
+
+
+def find_release_pr(repo):
+    """Return the number of the open bump PR the workflow opened, or None; refuse a same-repo PR anyone else opened.
+
+    gh pr list --head matches the branch name in any repository, so a fork's PR can share it.
+    """
+    candidates = gh_json(
+        "pr", "list", "--repo", repo, "--head", RELEASE_BRANCH, "--base", "main", "--state", "open", "--json", PR_FIELDS,
+    )
+    if not isinstance(candidates, list):
+        raise ReleaseError("gh pr list printed no list")
+    ours = []
+    for pr in candidates:
+        number = pr.get("number")
+        if not isinstance(number, int) or not PR_RE.match(str(number)):
+            raise ReleaseError("gh pr list printed a PR without a number")
+        if is_release_pr(pr, repo):
+            ours.append(number)
+        elif pr.get("isCrossRepository") is False:
+            raise ReleaseError(
+                f"PR #{number} is open from {RELEASE_BRANCH} but the release workflow did not open it. "
+                "Close it, then rerun the release workflow"
+            )
+    if len(ours) > 1:
+        raise ReleaseError(f"more than one bump PR is open from {RELEASE_BRANCH}")
+    return str(ours[0]) if ours else None
 
 
 def pr_text(plan):
@@ -358,7 +505,7 @@ def cmd_tag_repair(args):
     git(args.root, "tag", tag, sha)
     if args.push:
         git(args.root, "push", "origin", f"refs/tags/{tag}")
-    print(f"Tagged {sha} as {tag}. No bump in this run.")
+    print(f"Tagged {sha} as {tag}.")
     write_outputs(tagged="true", version=version)
     return 0
 
@@ -381,18 +528,17 @@ def cmd_prepare(args):
     guard_diff(args.root, args.base, head, version)
     pr = ""
     if args.push:
+        pr = find_release_pr(args.repo)
         git(args.root, "push", "--force", "origin", f"HEAD:refs/heads/{RELEASE_BRANCH}")
-        existing = gh(
-            "pr", "list", "--repo", args.repo, "--head", RELEASE_BRANCH, "--base", "main", "--state", "open",
-            "--json", "number", "--jq", ".[0].number // empty",
-        )
-        if existing:
-            pr = existing
+        if pr:
             gh("pr", "edit", pr, "--repo", args.repo, "--title", title, "--body", body)
         else:
             url = gh("pr", "create", "--repo", args.repo, "--base", "main", "--head", RELEASE_BRANCH,
                      "--title", title, "--body", body)
-            pr = gh("pr", "view", url, "--repo", args.repo, "--json", "number", "--jq", ".number")
+            created = gh_json("pr", "view", url, "--repo", args.repo, "--json", PR_FIELDS)
+            if not isinstance(created, dict) or not is_release_pr(created, args.repo):
+                raise ReleaseError("the PR gh created is not a bump PR from the release workflow")
+            pr = str(created.get("number"))
         if not PR_RE.match(pr):
             raise ReleaseError("gh returned no PR number for the bump PR")
         print(f"Bump PR #{pr} is at {head}.")
@@ -402,24 +548,36 @@ def cmd_prepare(args):
 
 def cmd_merge(args):
     guard_diff(args.root, args.base, args.head, args.version)
-    view = json.loads(gh("pr", "view", args.pr, "--repo", args.repo, "--json", "headRefOid,headRefName,baseRefName,state"))
-    if view != {"headRefOid": args.head, "headRefName": RELEASE_BRANCH, "baseRefName": "main", "state": "OPEN"}:
+    view = gh_json("pr", "view", args.pr, "--repo", args.repo, "--json", f"{PR_FIELDS},headRefOid,state")
+    if not (
+        isinstance(view, dict) and is_release_pr(view, args.repo) and str(view.get("number")) == args.pr
+        and view.get("headRefOid") == args.head and view.get("state") == "OPEN"
+    ):
         raise ReleaseError(f"PR #{args.pr} is not the open bump PR at the checked head")
     remote_main = git(args.root, "ls-remote", "origin", "refs/heads/main").split("\t", 1)[0]
     if remote_main != args.base:
-        raise ReleaseError("main moved after the bump was computed. The next run recomputes it; the PR stays open")
+        raise ReleaseError(
+            "main moved after the bump was computed. The run for the newer push recomputes it; the PR stays open"
+        )
+    # GitHub pins only the PR head here, so main can still move before the squash lands. The trailer lets the
+    # next prepare find the commits that landed in between (missed_commits).
     gh("pr", "merge", args.pr, "--repo", args.repo, "--squash", "--match-head-commit", args.head,
-       "--subject", f"chore(release): byte-stack {args.version} (#{args.pr})")
-    merge_sha = gh("pr", "view", args.pr, "--repo", args.repo, "--json", "mergeCommit", "--jq", ".mergeCommit.oid")
+       "--subject", f"chore(release): byte-stack {args.version} (#{args.pr})", "--body", f"Release-Base: {args.base}")
+    merged = gh_json("pr", "view", args.pr, "--repo", args.repo, "--json", "mergeCommit")
+    merge_sha = ((merged.get("mergeCommit") if isinstance(merged, dict) else None) or {}).get("oid") or ""
     if not SHA_RE.match(merge_sha):
         raise ReleaseError(f"gh returned no merge commit for PR #{args.pr}")
     git(args.root, "fetch", "--quiet", "origin", "main")
-    if git(args.root, "rev-parse", f"{merge_sha}^") != args.base or shared_version(args.root, merge_sha) != args.version:
-        raise ReleaseError(f"the merge commit of PR #{args.pr} is not the bump on top of the computed commit")
+    parent = git(args.root, "rev-parse", f"{merge_sha}^")
+    if not is_ancestor(args.root, args.base, parent) or not is_ancestor(args.root, merge_sha, "FETCH_HEAD"):
+        raise ReleaseError(f"the merge commit of PR #{args.pr} is not on main after the computed commit")
+    guard_diff(args.root, parent, merge_sha, args.version)
     tag = f"{TAG_PREFIX}{args.version}"
     git(args.root, "tag", tag, merge_sha)
     git(args.root, "push", "origin", f"refs/tags/{tag}")
     print(f"Merged PR #{args.pr} and tagged {merge_sha} as {tag}.")
+    if parent != args.base:
+        print(f"main moved during the merge. The next release also covers plugin commits after {args.base}.")
     return 0
 
 
