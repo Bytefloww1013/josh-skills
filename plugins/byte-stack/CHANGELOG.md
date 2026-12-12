@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.1.0
+
+- Add an on-demand evals harness for byte-stack changes built from real PRs. <!-- #124 -->
+
 ## 1.0.0
 
 - Version byte-stack releases automatically, starting at 1.0.0. <!-- #122 -->
