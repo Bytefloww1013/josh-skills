@@ -134,8 +134,28 @@ class BumpRuleTests(unittest.TestCase):
     def test_breaking_marker_in_body_prose_is_not_a_footer(self):
         body = "The docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example."
         self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
-        body = "Intro.\n\nBREAKING CHANGE: an example paragraph.\n\nMore prose after the example."
+        body = "Intro.\n\n    BREAKING CHANGE: an indented example.\n\nMore prose after the example."
         self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+        body = "Intro.\n\n> BREAKING CHANGE: a quoted example.\n\nMore prose after the example."
+        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+        # A body that opens with a token-like line keeps its later prose paragraphs as body text.
+        body = "Note: intro.\n\nThe docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example."
+        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+
+    def test_breaking_footer_value_with_a_blank_line_counts(self):
+        # A footer value runs to the next footer token or the end of the message, blank lines included.
+        cases = [
+            "Explain the change.\n\nBREAKING CHANGE: Option names have changed.\n\nUpdate consumers to the new names.",
+            "BREAKING CHANGE: Option names have changed.\n\nUpdate consumers.\n\nRefs: #12",
+            "Body.\n\nBREAKING CHANGE: the flags are gone:\n\n- --foo\n- --bar\n\nCo-authored-by: A <a@example.invalid>",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(release.bump_level("fix(parser): repair option parsing (#2)", body), "major")
+
+    def test_footer_of_an_inner_squash_item_without_co_authors_does_not_count(self):
+        body = "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair"
+        self.assertEqual(release.bump_level("fix: repair (#2)", body), "patch")
 
     def test_breaking_footer_among_other_trailers_counts(self):
         cases = [
@@ -267,14 +287,71 @@ class TagRepairTests(RepoCase):
         self.assertEqual(code, 1)
         self.assertIn("above the manifest version", err)
 
+    def bump_commit(self, version, subject, prs, body="", files=None):
+        """Commit the three manifests at version and a changelog entry with one bullet per PR number."""
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        cut = changelog.index("## ")
+        bullets = "".join(f"- Change {number}. <!-- #{number} -->\n" for number in prs)
+        entry = f"## {version}\n\n{bullets}\n" if prs else ""
+        changes = {path: manifest(version) for path in release.MANIFESTS}
+        changes[release.CHANGELOG] = changelog[:cut] + entry + changelog[cut:]
+        changes.update(files or {})
+        return self.commit(subject, changes, body)
+
+    def assert_repair_refused(self, text):
+        code, out, err = self.run_cli("tag-repair", "--head", self.head())
+        self.assertEqual(code, 1, out)
+        self.assertIn(text, err)
+        self.assertNotIn("tagged=", out)
+        self.assertEqual(self.git("tag", "--list", "byte-stack-v1.1.0"), "")
+        return err
+
     def test_repairs_a_missing_tag_after_a_merged_bump(self):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
         self.change("feat: add (#2)")
-        bump = self.commit(
-            "chore(release): byte-stack 1.1.0 (#3)",
-            {path: manifest("1.1.0") for path in release.MANIFESTS},
-        )
+        bump = self.bump_commit("1.1.0", "chore(release): byte-stack 1.1.0 (#3)", [2])
         self.assertEqual(release.tag_repair_target(self.repo, self.head()), ("1.1.0", bump))
+
+    def test_repair_refuses_a_version_without_its_changelog_entry(self):
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("feat: add (#2)")
+        bump = self.bump_commit("1.1.0", "chore: hand bump (#3)", [])
+        err = self.assert_repair_refused("has no 1.1.0 entry at the top of plugins/byte-stack/CHANGELOG.md")
+        self.assertIn(f"tag {bump} as byte-stack-v1.1.0 by hand", err)
+
+    def test_repair_refuses_a_release_squash_the_diff_guard_refuses(self):
+        # The post-merge guard refused this squash in an earlier run; a rerun must not tag it.
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("feat: add (#2)")
+        self.bump_commit("1.1.0", "chore(release): byte-stack 1.1.0 (#3)", [2], files={"README.md": "changed\n"})
+        self.assert_repair_refused("the bump diff changes a file other than")
+
+    def test_repair_refuses_a_hand_release_that_leaves_out_a_pending_pr(self):
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("feat: add (#2)")
+        self.change("fix: repair (#4)")
+        bump = self.bump_commit("1.1.0", "chore: hand bump (#5)", [2])
+        err = self.assert_repair_refused("does not record PR #4")
+        self.assertIn(f"tag {bump} as byte-stack-v1.1.0 by hand", err)
+        # Repair checks the commit that set the version, so a later changelog fix does not clear the refusal.
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        self.commit("docs: record PR 4 (#6)", {release.CHANGELOG: changelog.replace(
+            "<!-- #2 -->\n", "<!-- #2 -->\n- Change 4. <!-- #4 -->\n", 1)})
+        self.assert_repair_refused("does not record PR #4")
+        # The remedy the message names: tag that commit by hand.
+        self.git("tag", "byte-stack-v1.1.0", bump)
+        code, out, err = self.run_cli("tag-repair", "--head", self.head())
+        self.assertEqual((code, "tagged=false" in out), (0, True), err)
+
+    def test_repairs_a_raced_squash_whose_late_commit_the_next_release_covers(self):
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("fix: repair (#2)")
+        computed = self.head()
+        self.change("feat: landed during the merge (#3)", path="plugins/byte-stack/feature.md")
+        squash = self.bump_commit(
+            "1.0.1", "chore(release): byte-stack 1.0.1 (#7)", [2], body=f"Release-Base: {computed}"
+        )
+        self.assertEqual(release.tag_repair_target(self.repo, self.head()), ("1.0.1", squash))
 
     def test_existing_tag_on_a_later_commit_is_refused(self):
         feature = self.change("feat: add (#2)")
@@ -381,6 +458,14 @@ class PrepareTests(RepoCase):
         expected = old[:cut] + entry + old[cut:]
         self.assertEqual((self.repo / release.CHANGELOG).read_bytes(), expected)
         release.guard_diff(self.repo, base, self.head(), "1.0.1")
+
+    def test_prepare_releases_a_pr_that_changes_only_a_non_ascii_path(self):
+        self.change("feat: add the café notes (#2)", path="plugins/byte-stack/café.md")
+        self.assertEqual(release.changed_plugin_files(self.repo, self.head()), ["plugins/byte-stack/café.md"])
+        code, out, err = self.run_cli("prepare", "--base", self.head())
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)
+        self.assertIn("<!-- #2 -->", (self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
 
     def test_prepare_keeps_manifest_line_endings(self):
         crlf = {path: manifest("1.0.0").replace("\n", "\r\n") for path in release.MANIFESTS}

@@ -6,7 +6,10 @@ subcommand per step:
 
   tag-repair  Tag the commit that set the manifests' version when that version
               has no byte-stack-v<version> tag yet, and refuse an existing tag
-              on any other commit. Writes tagged=true|false.
+              on any other commit. It tags only a commit whose changelog opens
+              with that version's entry and records every plugin PR since the
+              previous tag. A bump squash must also pass the diff guard.
+              Writes tagged=true|false.
   prepare     Compute the next version from the Conventional Commits since the
               newest tag that change plugins/byte-stack/, build the release
               branch (three manifest versions and one changelog entry inserted
@@ -18,15 +21,17 @@ subcommand per step:
               Release-Base trailer, then tag and push the squash commit.
 
 If main moves between the last check and the squash, the squash still lands
-and gets its tag. Its Release-Base trailer names the commit the bump was
-computed from, and the next prepare also releases the plugin commits between
-that commit and the squash commit's parent.
+and gets its tag: GitHub's merge pins only the PR head. That tag then holds
+plugin commits its changelog entry leaves out. Its Release-Base trailer names
+the commit the bump was computed from, and the next prepare also releases the
+plugin commits between that commit and the squash commit's parent.
 
 Errors print fixed text. They name a PR by number, a commit by SHA and a file
 by its repository path, and never echo a commit subject or PR title.
 
-Exit codes: 0 success, 1 release error (the run fails and the PR stays open),
-2 invalid arguments.
+Exit codes: 0 success, 1 release error (the run fails; before the squash the
+PR stays open, after it the version stays untagged until tag-repair accepts
+it), 2 invalid arguments.
 """
 import argparse
 import importlib.util
@@ -58,6 +63,8 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 CONVENTIONAL_RE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\([^)]*\))?(?P<bang>!)?:\s")
 FOOTER_TOKEN_RE = re.compile(r"^(?:BREAKING[ -]CHANGE|[A-Za-z0-9][A-Za-z0-9-]*)(?::\s|\s#)")
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:\s")
+SQUASH_ITEM_RE = re.compile(r"^\* ")
+DASH_RULE_RE = re.compile(r"^-{3,}\s*$")
 RELEASE_BASE_RE = re.compile(r"^Release-Base: ([0-9a-f]{40})$", re.MULTILINE)
 PR_SUFFIX_RE = re.compile(r"\(#([1-9][0-9]{0,9})\)\s*\Z")
 VERSION_FIELD_RE = re.compile(rb'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
@@ -96,18 +103,22 @@ def is_next_version(old, new):
 
 
 def footer_lines(body):
-    """Return the lines of the message footer: the trailing paragraphs that each open with a footer token.
+    """Return the footer lines: the lines of each trailing paragraph that opens with a footer token.
 
-    A GitHub squash body lists each squashed commit as an item; the footer is the squash commit's own,
-    so a footer inside an earlier item is body text.
+    The scan goes back from the end. A footer value can run over several paragraphs, so a paragraph without a
+    token does not end the scan. Its lines are value text and are not returned. A GitHub squash body lists each
+    squashed commit as a `* ` item and puts a dash rule before its Co-authored-by lines. The scan stops at
+    either, so a footer inside an earlier item is body text.
     """
-    paragraphs = [part for part in re.split(r"\n[ \t]*\n", body or "") if part.strip()]
     footer = []
-    for paragraph in reversed(paragraphs):
-        lines = paragraph.strip("\n").splitlines()
-        if not FOOTER_TOKEN_RE.match(lines[0]):
+    for part in reversed(re.split(r"\n[ \t]*\n", body or "")):
+        lines = part.strip("\n").splitlines()
+        if not lines:
+            continue
+        if SQUASH_ITEM_RE.match(lines[0]) or DASH_RULE_RE.match(lines[0]):
             break
-        footer = lines + footer
+        if FOOTER_TOKEN_RE.match(lines[0]):
+            footer = lines + footer
     return footer
 
 
@@ -239,11 +250,63 @@ def tag_repair_target(repo, head):
     if (version, f"{TAG_PREFIX}{version}") in release_tags(repo):
         verified_tag_commit(repo, version, head)
         return None
-    return version, find_version_commit(repo, version, head)
+    sha = find_version_commit(repo, version, head)
+    check_untagged_release(repo, version, sha)
+    return version, sha
+
+
+def check_untagged_release(repo, version, sha):
+    """Raise unless sha, the commit that set version, holds a release that tag-repair may tag.
+
+    Its changelog must open with the version entry. A release squash must pass the diff guard against its parent,
+    as it would before the merge step tags it. Every plugin PR since the previous tag must be recorded, except
+    the commits that landed while a release squash merged. The next release covers those.
+    """
+    updater = load_updater(repo)
+    data = read_bytes(repo, CHANGELOG, sha)
+    sections = parse_changelog_bytes(updater, data, sha)[1] if data is not None else []
+    if not sections or sections[0][0] != version:
+        raise ReleaseError(
+            f"commit {sha} sets version {version} but has no {version} entry at the top of {CHANGELOG}. "
+            f"Tag repair leaves {version} untagged. Check the commit, then tag {sha} as {TAG_PREFIX}{version} by hand"
+        )
+    if git(repo, "log", "-1", "--format=%s", sha).startswith(release_subject_prefix(version)):
+        guard_diff(repo, f"{sha}^", sha, version)
+    previous = newest_tag(repo)
+    if previous is None:
+        return
+    previous_sha = verified_tag_commit(repo, previous[0], sha)
+    end = release_base(repo, version, sha) or git(repo, "rev-parse", f"{sha}^")
+    pending = missed_commits(repo, previous[0], previous_sha) + commits_since(repo, previous_sha, end)
+    for commit, subject, _ in pending:
+        number = pr_number(subject)
+        if number is None:
+            raise ReleaseError(f"commit {commit} changes plugins/byte-stack/ but its subject names no PR as (#N)")
+        if updater.find_recorded_pr(sections, number) is None:
+            raise ReleaseError(
+                f"the {version} changelog at {sha} does not record PR #{number}, which changed plugins/byte-stack/ "
+                f"after tag {previous[1]}. Tag repair leaves {version} untagged. "
+                f"Check the commit, then tag {sha} as {TAG_PREFIX}{version} by hand"
+            )
 
 
 def is_ancestor(repo, ancestor, descendant):
     return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant]).returncode == 0
+
+
+def release_subject_prefix(version):
+    return f"chore(release): byte-stack {version} (#"
+
+
+def release_base(repo, version, sha):
+    """Return the Release-Base trailer of the release squash for version at sha, or None when sha is not one."""
+    message = git(repo, "log", "-1", "--format=%B", sha)
+    match = RELEASE_BASE_RE.search(message)
+    if not match or not message.startswith(release_subject_prefix(version)):
+        return None
+    if not is_ancestor(repo, match.group(1), f"{sha}^"):
+        raise ReleaseError(f"the Release-Base of the {version} release commit is not an ancestor of that commit")
+    return match.group(1)
 
 
 def missed_commits(repo, version, tag_sha):
@@ -252,16 +315,10 @@ def missed_commits(repo, version, tag_sha):
     The squash commit's Release-Base trailer names the main commit the bump was computed from. When the
     squash landed on a later main, the commits between that commit and the squash's parent are in no release.
     """
-    message = git(repo, "log", "-1", "--format=%B", tag_sha)
-    match = RELEASE_BASE_RE.search(message)
-    if not match or not message.startswith(f"chore(release): byte-stack {version} (#"):
+    computed = release_base(repo, version, tag_sha)
+    if computed is None:
         return []
-    computed, parent = match.group(1), git(repo, "rev-parse", f"{tag_sha}^")
-    if computed == parent:
-        return []
-    if not is_ancestor(repo, computed, parent):
-        raise ReleaseError(f"the Release-Base of tag {TAG_PREFIX}{version} is not an ancestor of the tagged commit")
-    return commits_since(repo, computed, parent)
+    return commits_since(repo, computed, git(repo, "rev-parse", f"{tag_sha}^"))
 
 
 def plan_release(repo, head):
@@ -330,8 +387,9 @@ def load_updater(repo):
 
 
 def changed_plugin_files(repo, sha):
-    out = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", f"{sha}^", sha)
-    return [path for path in out.splitlines() if path.startswith(PLUGIN_DIR)]
+    """Return the paths under plugins/byte-stack/ that sha changes. -z keeps git from quoting non-ASCII paths."""
+    out = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", f"{sha}^", sha)
+    return [path for path in out.split("\0") if path.startswith(PLUGIN_DIR)]
 
 
 def add_changelog_entries(repo, version, commits):
