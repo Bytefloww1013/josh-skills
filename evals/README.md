@@ -101,7 +101,7 @@ Compare the arms case by case. A difference of one or two cases on a single atte
 
 ## Limits
 
-- `check-cases` and the `pr99-fires` check need ripgrep (`rg`) where the check runs, because the check runs the repo's forbidden-term test, which calls `rg`. Without it the check reports an evaluator error.
+- `check-cases` and the `pr99-fires` check need ripgrep (`rg`) in `/usr/local/bin`, `/usr/bin` or `/bin`, the only folders on a check's PATH, because the check runs the repo's forbidden-term test, which calls `rg`. Without it the check reports an evaluator error.
 - The sandbox needs Linux 6.7 or later. A run with `--no-sandbox` lets the agent read your home folder, the plugin cache and other clones, which hold later versions of the fixed files. Its scores are diagnostics, not comparison scores.
 - The agent can read the arm's access token. Landlock limits outgoing TCP by port number only, and it does not limit UDP.
 - An arm can write under `/dev` where the host allows it, including `/dev/shm`, so its writes do not all stay in its temporary folders.
