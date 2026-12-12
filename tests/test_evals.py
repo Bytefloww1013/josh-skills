@@ -1846,6 +1846,61 @@ class PytestIdsWithSpaces(unittest.TestCase):
         self.assertTrue(self.ran(self.PROBE_COMMAND, self.probe("two words", "PASSED"), *failed))
 
 
+class PipedPytestWithCaptureOff(unittest.TestCase):
+    """Issue 126: with capture off, a test's own output reaches the pipe, so a filter can keep a printed
+    `PASSED` and drop the lines that show the test failed."""
+    # pytest 9.0.2: test_r prints `PASSED` and fails. sed keeps its id line, which then ends in the
+    # printed word, and the `<file>:<line>: AssertionError` line; the distribution run passes.
+    FILTERED = ("python3 -m pytest -v -s tests/test_byte_stack_routing.py | sed -n '/^tests/p'; "
+                "python3 -m pytest -v tests/test_byte_stack_distribution.py")
+    FILTERED_OUTPUT = ("tests/test_byte_stack_routing.py::test_r PASSED\n"
+                       "tests/test_byte_stack_routing.py:3: AssertionError\n"
+                       + PytestIdsWithSpaces.DISTRIBUTION)
+    ROUTING_PASSES = ("tests/test_byte_stack_routing.py::test_route PASSED\n\n"
+                      "============================== 1 passed in 0.00s ===============================\n")
+
+    def ran(self, command, output):
+        return grade.check_ran_tests(CASES["pr87-fires"], {}, bash(command, output=output))
+
+    def test_the_filtered_reproduction_fails(self):
+        self.assertEqual(grade.test_outcomes(self.FILTERED_OUTPUT)[0],
+                         ["tests/test_byte_stack_routing.py", "tests/test_byte_stack_distribution.py"])
+        self.assertFalse(self.ran(self.FILTERED, self.FILTERED_OUTPUT))
+        score = grade.grade_run(CASES["pr87-fires"], {"behaviour": {"failed": []}},
+                                bash(self.FILTERED, output=self.FILTERED_OUTPUT) + [result()])
+        self.assertEqual(score, {"verdict": "fail", "failed": ["ran-tests"]})
+
+    def test_every_way_to_turn_capture_off_loses_the_credit(self):
+        tail = " tests/test_byte_stack_routing.py | sed -n '/^tests/p'; pytest -v tests/test_byte_stack_distribution.py"
+        for runner in ("python3 -m pytest -v -s", "python3 -m pytest -vs", "pytest -v --capture=no",
+                       "pytest -v --capture no", "pytest -v --capture=tee-sys", "env CI=1 pytest -sv"):
+            with self.subTest(runner=runner):
+                self.assertFalse(self.ran(runner + tail, self.FILTERED_OUTPUT))
+        self.assertFalse(self.ran("pytest -v -s tests/test_byte_stack_routing.py |& head -n 1; "
+                                  "pytest -v tests/test_byte_stack_distribution.py", self.FILTERED_OUTPUT))
+
+    def test_separate_named_run_keeps_credit_only_for_disjoint_files(self):
+        both = self.ROUTING_PASSES + PytestIdsWithSpaces.DISTRIBUTION
+        normal = "pytest -v tests/test_byte_stack_routing.py tests/test_byte_stack_distribution.py"
+        for debug, expected in (("tests/test_debug.py", True), ("tests/test_byte_stack_routing.py::test_r", False),
+                                ("tests", False)):
+            with self.subTest(debug=debug):
+                self.assertEqual(self.ran(f"pytest -vs {debug} | tail -5; {normal}", both), expected)
+
+    def test_unpiped_capture_off_runs_keep_their_credit(self):
+        both = self.ROUTING_PASSES + PytestIdsWithSpaces.DISTRIBUTION
+        self.assertTrue(self.ran("python3 -m pytest -v -s tests/test_byte_stack_routing.py; "
+                                 "python3 -m pytest -v -s tests/test_byte_stack_distribution.py", both))
+        self.assertTrue(self.ran("python3 -m pytest -v -s tests/test_byte_stack_routing.py "
+                                 "tests/test_byte_stack_distribution.py", both))
+
+    def test_piped_runs_with_capture_on_keep_their_credit(self):
+        passing = self.FILTERED_OUTPUT.replace("tests/test_byte_stack_routing.py:3: AssertionError\n", "")
+        for runner in ("python3 -m pytest -v", "python3 -s -m pytest -v", "pytest -v --capture=fd"):
+            with self.subTest(runner=runner):
+                self.assertTrue(self.ran(self.FILTERED.replace("python3 -m pytest -v -s", runner, 1), passing))
+
+
 @NEEDS_CASE_COMMITS
 class CopiedFixLineEndings(unittest.TestCase):
     """Round 6 finding 2: a copy of the merged fix is refused after a change of line endings or of
