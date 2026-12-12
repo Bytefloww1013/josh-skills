@@ -597,7 +597,6 @@ QUIET_SOURCES = {
     "pr99-quiet": {"content": ("tests/test_byte_stack_distribution.py",)},
 }
 PATH_INPUTS = ("file_path", "path", "notebook_path")
-SEARCH = re.compile(r"^(grep|egrep|fgrep|rg|ag|git\s+grep)\b")
 LINE_MIN = 12  # characters a source line needs before its presence in a result shows content
 
 
@@ -636,14 +635,6 @@ def call_paths(call):
     return paths
 
 
-def is_search(call):
-    """A content search: the Grep tool, or a Bash command with a grep-like program in it."""
-    if call["name"] == "Grep":
-        return True
-    command = call["input"].get("command") if call["name"] == "Bash" else None
-    return isinstance(command, str) and any(SEARCH.match(s.strip()) for s in SEGMENT.split(command))
-
-
 @functools.lru_cache(maxsize=None)
 def base_files(commit):
     """Every file path at commit in this checkout."""
@@ -668,9 +659,11 @@ def _matching(pattern, files):
 
 
 def shows_content(call, named, commit):
-    """The call returned the text of a named source file: one of its lines, or a search hit on it."""
+    """The call returned the text of a named source file: one of its lines, whole, anywhere in the
+    result. A read shows them, and so does a search hit, also behind a path or line-number prefix. A
+    count, a file name or other metadata does not."""
     text = call["result"]["text"]
-    return is_search(call) or any(line in text for path in named for line in base_lines(commit, path))
+    return any(line in text for path in named for line in base_lines(commit, path))
 
 
 def shows_listing(call, folder, commit):

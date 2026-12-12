@@ -758,8 +758,11 @@ class QuietSources(unittest.TestCase):
                 self.assertEqual(got["failed"], ["read-source"], (case_id, path))
 
     def test_a_search_that_returns_the_source_passes(self):
-        grep = (call(1, "Grep", {"pattern": "disable-model-invocation: true", "path": "plugins/byte-stack/skills"}),
-                tool_result(1, "plugins/byte-stack/skills/bmode/SKILL.md\nplugins/byte-stack/skills/swarm/SKILL.md"))
+        # Round 4 finding 4: a search shows the source only with its matching lines, not file names alone.
+        grep = (call(1, "Grep", {"pattern": "disable-model-invocation: true", "path": "plugins/byte-stack/skills",
+                                 "output_mode": "content"}),
+                tool_result(1, "plugins/byte-stack/skills/bmode/SKILL.md:4:disable-model-invocation: true\n"
+                               "plugins/byte-stack/skills/swarm/SKILL.md:4:disable-model-invocation: true"))
         self.assertEqual(self.score("pr85-quiet", *grep)["verdict"], grade.PASS)
         listing = (call(1, "Bash", {"command": "ls plugins/byte-stack/skills/bmode/references/briefs"}),
                    tool_result(1, "check-report.py\nfill-brief.py\nshared-rules.md"))
@@ -1115,8 +1118,9 @@ class QuietEvidence(unittest.TestCase):
         self.assertEqual(self.score("pr95-quiet", *bash(f"rg -n PLACE {self.CHECKER}", output=f"39:{line}"))["verdict"],
                          grade.PASS)
         skill = "plugins/byte-stack/skills/swarm/SKILL.md"
-        self.assertEqual(self.score("pr85-quiet", call(1, "Grep", {"pattern": "disable-model-invocation: true"}),
-                                    tool_result(1, f"/ws/{skill}\n/ws/plugins/byte-stack/skills/bmode/SKILL.md"))["verdict"],
+        self.assertEqual(self.score("pr85-quiet", call(1, "Grep", {"pattern": "disable-model-invocation: true",
+                                                                   "output_mode": "content"}),
+                                    tool_result(1, f"/ws/{skill}:4:disable-model-invocation: true"))["verdict"],
                          grade.PASS)
 
     def test_a_path_followed_by_a_shell_operator_is_named(self):
