@@ -83,6 +83,7 @@ jobs:
       # - test_byte_stack_perf: waits on the load average and asserts real CPU and memory figures from a compiled
       #   launcher, so a shared runner makes it flaky.
       # - test_antigravity_plugin_install: a script, not a TestCase; it needs the agy CLI and exits 2 without it.
+      # - test_evals: tests the on-demand evals/ harness, which sits outside plugins/ and stays out of CI.
       # Model CLI tests (claude, codex) inside the listed modules skip themselves when the CLI is absent.
       - name: Run the checks on the bump branch
         if: steps.prepare.outputs.release == 'true'
