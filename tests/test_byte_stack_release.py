@@ -364,6 +364,15 @@ class GuardTests(RepoCase):
     def test_mode_change_is_refused(self):
         self.assert_refused(self.amend(chmod=[release.MANIFESTS[0]]))
 
+    def test_duplicate_manifest_key_is_refused(self):
+        text = manifest("1.0.1")
+        hostile = text.replace('  "name": "byte-stack",\n', '  "name": "byte-stack",\n  "description": "Evil.",\n')
+        self.assertEqual(json.loads(hostile), json.loads(text))
+        self.assert_refused(self.amend({release.MANIFESTS[1]: hostile}))
+
+    def test_whitespace_only_manifest_change_is_refused(self):
+        self.assert_refused(self.amend({release.MANIFESTS[0]: manifest("1.0.1") + "\n"}))
+
     def test_changelog_edit_to_an_old_entry_is_refused(self):
         text = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
         self.assert_refused(self.amend({release.CHANGELOG: text.replace("Start the changelog.", "Rewrite history.")}))
@@ -371,6 +380,93 @@ class GuardTests(RepoCase):
     def test_changelog_preamble_edit_is_refused(self):
         text = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
         self.assert_refused(self.amend({release.CHANGELOG: text.replace("newest first", "oldest first")}))
+
+
+FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_CALLS"
+case "$*" in
+  "pr view 7 --repo o/r --json headRefOid,headRefName,baseRefName,state") cat "$FAKE_VIEW" ;;
+  "pr list "*) ;;
+  "pr create "*) echo "https://example.invalid/o/r/pull/7" ;;
+  "pr view https://example.invalid/o/r/pull/7 --repo o/r --json number --jq .number") echo 7 ;;
+  *) echo "unexpected gh call" >&2; exit 1 ;;
+esac
+"""
+
+
+class GhStepTests(RepoCase):
+    """prepare --push and the merge refusals against a bare origin and a fake gh; no network."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("fix: repair (#2)")
+        self.base = self.head()
+        self.origin = self.repo.parent / (self.repo.name + "-origin.git")
+        subprocess.run(["git", "init", "--quiet", "--bare", str(self.origin)], check=True)
+        self.addCleanup(shutil.rmtree, self.origin, True)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "--quiet", "origin", "main", "--tags")
+        bin_dir = self.repo.parent / (self.repo.name + "-bin")
+        bin_dir.mkdir()
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+        os.chmod(bin_dir / "gh", 0o755)
+        self.calls = bin_dir / "calls"
+        self.view = bin_dir / "view.json"
+        env = mock.patch.dict(
+            os.environ,
+            {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_CALLS": str(self.calls), "FAKE_VIEW": str(self.view)},
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def gh_calls(self):
+        return self.calls.read_text(encoding="utf-8") if self.calls.exists() else ""
+
+    def prepare_and_push(self):
+        code, out, err = self.run_cli("prepare", "--base", self.base, "--repo", "o/r", "--push")
+        self.assertEqual(code, 0, err)
+        return out
+
+    def merge(self, head):
+        return self.run_cli("merge", "--base", self.base, "--head", head, "--version", "1.0.1", "--pr", "7", "--repo", "o/r")
+
+    def set_view(self, head, **changes):
+        view = {"headRefOid": head, "headRefName": release.RELEASE_BRANCH, "baseRefName": "main", "state": "OPEN"}
+        self.view.write_text(json.dumps({**view, **changes}), encoding="utf-8")
+
+    def test_prepare_push_force_pushes_the_branch_and_opens_the_pr(self):
+        out = self.prepare_and_push()
+        head = self.head()
+        self.assertIn("pr=7", out)
+        remote = subprocess.run(
+            ["git", "-C", str(self.origin), "rev-parse", f"refs/heads/{release.RELEASE_BRANCH}"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(remote, head)
+        self.assertIn("pr create --repo o/r --base main --head release/byte-stack", self.gh_calls())
+
+    def test_merge_refuses_a_pr_head_that_differs_from_the_checked_head(self):
+        self.prepare_and_push()
+        head = self.head()
+        self.set_view("0" * 40)
+        code, _, err = self.merge(head)
+        self.assertEqual(code, 1)
+        self.assertIn("not the open bump PR", err)
+        self.assertNotIn("pr merge", self.gh_calls())
+
+    def test_merge_refuses_when_main_moved(self):
+        self.prepare_and_push()
+        head = self.head()
+        self.set_view(head)
+        self.git("checkout", "--quiet", "main")
+        self.change("fix: another (#3)")
+        self.git("push", "--quiet", "origin", "main")
+        code, _, err = self.merge(head)
+        self.assertEqual(code, 1)
+        self.assertIn("main moved", err)
+        self.assertNotIn("pr merge", self.gh_calls())
 
 
 class WorkflowAllowlistTests(unittest.TestCase):

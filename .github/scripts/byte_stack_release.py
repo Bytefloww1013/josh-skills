@@ -268,7 +268,8 @@ def add_changelog_entries(repo, version, commits):
         if result.returncode == 2:
             raise ReleaseError(
                 f"update_changelog.py exit 2 for PR #{entry['pr']}: it refused the PR title or the changelog. "
-                "Add the bullet by hand on main or fix the changelog, then rerun the workflow"
+                "Fix the changelog on main and rerun, or release this version by hand with one bump PR "
+                "that holds a bullet for the PR"
             )
         if result.returncode != 0:
             raise ReleaseError(f"update_changelog.py exit {result.returncode} for PR #{entry['pr']}")
@@ -295,12 +296,18 @@ def guard_diff(repo, base, head, version):
     if seen != allowed:
         raise ReleaseError("the bump diff must change all three byte-stack manifests and the changelog")
     for path in MANIFESTS:
-        old = json.loads(read_file(repo, path, base))
-        new = json.loads(read_file(repo, path, head))
-        if not isinstance(old, dict) or not isinstance(new, dict) or new.get("version") != version:
+        old_text, new_text = read_file(repo, path, base), read_file(repo, path, head)
+        if len(VERSION_FIELD_RE.findall(old_text)) != 1:
+            raise ReleaseError(f"{path} must hold exactly one version field at the bump base")
+        # Compare text, not parsed JSON: json.loads keeps the last of two duplicate keys, which would hide a change.
+        if new_text != VERSION_FIELD_RE.sub(lambda m: m.group(1) + version + m.group(3), old_text):
+            raise ReleaseError(f"the bump diff changes {path} beyond setting its version field to {version}")
+        try:
+            data = json.loads(new_text)
+        except ValueError:
+            raise ReleaseError(f"{path} is not valid JSON at the bump head") from None
+        if not isinstance(data, dict) or data.get("version") != version:
             raise ReleaseError(f"{path} does not carry version {version} at the bump head")
-        if {k: v for k, v in old.items() if k != "version"} != {k: v for k, v in new.items() if k != "version"}:
-            raise ReleaseError(f"the bump diff changes {path} beyond its version field")
     updater = load_updater(repo)
     old_preamble, old_sections = updater.parse_changelog(read_file(repo, CHANGELOG, base))
     new_preamble, new_sections = updater.parse_changelog(read_file(repo, CHANGELOG, head))
