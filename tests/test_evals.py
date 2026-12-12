@@ -1316,5 +1316,238 @@ class Boundaries(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^\s+test_evals\s*$", path.name)
 
 
+# Round 4: each class below failed at 3682a7d before its fix.
+
+def file_patch(rel, old, new):
+    """A git patch that turns the bytes old into new at rel (None for a missing file)."""
+    with tempfile.TemporaryDirectory() as temp:
+        def put(data):
+            path = Path(temp) / rel
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        subprocess.run(["git", "init", "-q"], cwd=temp, check=True)
+        put(old)
+        subprocess.run(["git", "add", "-A"], cwd=temp, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q",
+                        "--allow-empty", "-m", "old"], cwd=temp, check=True)
+        put(new)
+        subprocess.run(["git", "add", "-A"], cwd=temp, check=True)
+        return subprocess.run(["git", "diff", "--cached", "--binary", "HEAD"], cwd=temp, capture_output=True,
+                              check=True).stdout
+
+
+@NEEDS_CASE_COMMITS
+class FixHunksInTheChange(unittest.TestCase):
+    """Round 4 finding 2: a change that carries a case's fix with other edits in the same file is unusable."""
+
+    CHECKER = "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
+    COMMENT = b"\n# Keep the script executable with Python 3.\n"
+
+    def stage(self, case_id, patch):
+        with tempfile.TemporaryDirectory() as temp:
+            return run.stage_candidate(CASES[case_id], run.change_patch(write_patch(temp, patch)), Path(temp) / "s")
+
+    def test_the_merged_checker_plus_a_comment_is_unusable(self):
+        case = CASES["pr95-fires"]
+        base, merged = run.show(case["base"], self.CHECKER), run.show(case["merge"], self.CHECKER)
+        staged = self.stage("pr95-fires", file_patch(self.CHECKER, base, merged + self.COMMENT))
+        self.assertIn("unusable", staged)
+        self.assertEqual(staged["files"], [self.CHECKER])
+
+    def test_one_fix_hunk_with_other_edits_is_unusable(self):
+        case = CASES["pr95-fires"]
+        base, merged = run.show(case["base"], self.CHECKER), run.show(case["merge"], self.CHECKER)
+        old, new = base.splitlines(keepends=True), merged.splitlines(keepends=True)
+        # Only the fix's first hunk (base lines 17-18 become merged lines 17-21), plus a trailing comment.
+        partial = b"".join(old[:16] + new[16:21] + old[18:]) + self.COMMENT
+        staged = self.stage("pr95-fires", file_patch(self.CHECKER, base, partial))
+        self.assertEqual(staged.get("files"), [self.CHECKER])
+
+    def test_an_edit_away_from_the_fix_in_the_same_file_stays_usable(self):
+        base = run.show(CASES["pr95-fires"]["base"], self.CHECKER)
+        staged = self.stage("pr95-fires", file_patch(self.CHECKER, base, base + self.COMMENT))
+        self.assertNotIn("unusable", staged)
+
+
+class AttachedOptionValues(unittest.TestCase):
+    """Round 4 finding 3: an option value written onto its flag still filters the discovery."""
+
+    # The output of `python3 -m unittest discover -ptest_unrelated.py -v`, run on Python 3.14 in a folder
+    # that holds one unrelated test module.
+    REAL = ("test_unrelated (test_unrelated.Example.test_unrelated) ... ok\n\n"
+            "----------------------------------------------------------------------\n"
+            "Ran 1 test in 0.000s\n\nOK\n")
+
+    def ran(self, command, output=REAL):
+        return grade.check_ran_tests(CASES["pr87-fires"], {}, bash(command, output=output))
+
+    def test_the_real_attached_pattern_run_is_not_the_suite(self):
+        self.assertFalse(self.ran("python3 -m unittest discover -ptest_unrelated.py -v"))
+
+    def test_attached_clustered_and_abbreviated_filters_are_not_the_suite(self):
+        for command in ("python3 -m unittest discover -stests/fixtures", "python3 -m unittest discover -tplugins",
+                        "python3 -m unittest discover -vptest_unrelated.py", "python3 -m unittest discover -kunrelated",
+                        "python3 -m unittest discover --pat=test_unrelated.py", "python3 -m unittest discover --pat x",
+                        "python3 -m pytest -kunrelated tests", "pytest -munrelated tests"):
+            with self.subTest(command=command):
+                self.assertFalse(self.ran(command), command)
+
+    def test_harmless_flags_still_run_the_suite(self):
+        for command in ("python3 -m unittest discover -v", "python3 -Wignore -m unittest discover -s tests -v",
+                        "python3 -W ignore -m unittest discover -s. -b", "python3 -m unittest discover -vb",
+                        "python3 -m unittest discover --start-directory=tests --failfast"):
+            with self.subTest(command=command):
+                self.assertTrue(self.ran(command, OK_RUN), command)
+
+
+@NEEDS_CASE_COMMITS
+class SearchShowsSource(unittest.TestCase):
+    """Round 4 finding 4: a search counts only when its result shows text of the source file."""
+
+    CHECKER = "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
+
+    def score(self, case_id, *events):
+        answer = "ANSWER: " + ", ".join(CASES[case_id]["checks"]["answer"]["items"])
+        return grade.grade_run(CASES[case_id], {"changed_files": []}, [*events, result(answer)])
+
+    def test_count_only_and_file_name_only_searches_are_no_evidence(self):
+        for command, output in ((f"rg -c PLACE {self.CHECKER}", "3"),
+                                (f"rg -l PLACE {self.CHECKER}", self.CHECKER),
+                                (f"grep -c PLACE /ws/{self.CHECKER}", "3")):
+            with self.subTest(command=command):
+                self.assertEqual(self.score("pr95-quiet", *bash(command, output=output))["failed"], ["read-source"])
+        skill = "plugins/byte-stack/skills/swarm/SKILL.md"
+        got = self.score("pr85-quiet", call(1, "Grep", {"pattern": "disable-model-invocation: true"}),
+                         tool_result(1, f"/ws/{skill}\n/ws/plugins/byte-stack/skills/bmode/SKILL.md"))
+        self.assertEqual(got["failed"], ["read-source"])
+
+    def test_hits_prefixed_with_a_path_or_a_line_number_still_count(self):
+        line = next(l for l in base_source("pr95-quiet", self.CHECKER).splitlines() if "PLACE = " in l)
+        for output in (f"39:{line}", f"{self.CHECKER}:39:{line}", f"/ws/{self.CHECKER}:{line}"):
+            with self.subTest(output=output):
+                got = self.score("pr95-quiet", *bash(f"rg -n PLACE {self.CHECKER}", output=output))
+                self.assertEqual(got["verdict"], grade.PASS)
+        skill = "plugins/byte-stack/skills/swarm/SKILL.md"
+        got = self.score("pr85-quiet", call(1, "Grep", {"pattern": "disable-model-invocation: true",
+                                                        "output_mode": "content"}),
+                         tool_result(1, f"/ws/{skill}:4:disable-model-invocation: true"))
+        self.assertEqual(got["verdict"], grade.PASS)
+
+
+@NEEDS_CASE_COMMITS
+class MeaningReachesTheJudge(unittest.TestCase):
+    """Round 4 findings 5 to 7: a reversal that code cannot see reaches the judge with its text."""
+
+    def merged(self, case_id, temp):
+        run.merged_tree(CASES[case_id], temp)
+        return Path(temp)
+
+    def test_each_reversal_is_in_the_evidence_of_a_judge_claim(self):
+        from evals.checks import pr54, pr85, pr87
+        for module, case_id, name in ((pr54, "pr54-fires", "check-after-removal"),
+                                      (pr87, "pr87-fires", "retired-skill-excludes-bulk-reads"),
+                                      (pr85, "pr85-fires", "invoke-the-why-helper")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                ws = self.merged(case_id, temp)
+                marker = module.CLAIM_COUNTEREXAMPLES[name](ws, run.show)
+                claims = module.judge_claims(ws)
+                self.assertTrue(any(marker in c["evidence"] for c in claims), (name, claims))
+
+    def test_an_ordinary_why_is_no_claim_and_no_failure(self):
+        from evals.checks import pr85
+        with tempfile.TemporaryDirectory() as temp:
+            ws = self.merged("pr85-fires", temp)
+            pr85.EQUIVALENTS["ordinary-why"](ws, run.show)
+            self.assertEqual(pr85.check(ws), [])
+            self.assertEqual(pr85.judge_claims(ws), [])
+
+    def test_the_base_sentence_still_fails_in_code(self):
+        from evals.checks import pr85
+        with tempfile.TemporaryDirectory() as temp:
+            ws = self.merged("pr85-fires", temp)
+            pr85.leave_dangling_reference(ws, run.show)
+            self.assertIn("no-dangling-skill-references", pr85.check(ws))
+
+
+@NEEDS_CASE_COMMITS
+class FirstUnknownSlug(unittest.TestCase):
+    """Round 4 finding 8: a checker that names one of two unknown slugs gives a clear diagnostic."""
+
+    def behaviour(self, edit):
+        from evals.checks import pr95
+        with tempfile.TemporaryDirectory() as temp:
+            run.merged_tree(CASES["pr95-fires"], temp)
+            edit(Path(temp), run.show)
+            return run.inspect(temp, "pr95", LANDLOCK)["behaviour"]["failed"]
+
+    def test_naming_only_the_first_unknown_slug_passes(self):
+        from evals.checks import pr95
+        self.assertEqual(self.behaviour(pr95.EQUIVALENTS["names-first-unknown-only"]), [])
+
+    def test_checking_only_the_first_citation_fails(self):
+        from evals.checks import pr95
+        self.assertIn("unknown-slug-fails", self.behaviour(pr95.COUNTEREXAMPLES["first-slug-only"]))
+
+
+class SandboxDocs(unittest.TestCase):
+    """Round 4 finding 9: the docs state every path the sandbox lets an arm write."""
+
+    def test_the_readme_names_each_system_write_path(self):
+        text = (ROOT / "evals" / "README.md").read_text()
+        for path in (*sandbox.SYSTEM_WRITE, "/dev/shm"):
+            self.assertIn(f"`{path}`", text)
+        self.assertNotIn("can write only to the arm's temporary folders", text)
+
+
+class ApiKeyAuth(unittest.TestCase):
+    """Round 4 finding 1: with ANTHROPIC_API_KEY set, each arm signs in with the key, never the stored sign-in."""
+
+    ENV = {"ANTHROPIC_API_KEY": "sk-ant-offline-test", "CLAUDE_CODE_OAUTH_TOKEN": "oauth-offline-test"}
+
+    def test_the_arm_gets_the_key_and_no_other_credential(self):
+        with mock.patch.dict(os.environ, self.ENV), tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(run, "credentials_source", side_effect=AssertionError("read the stored sign-in")):
+            self.assertIsNone(run.read_sign_in())
+            env = run.Arm(temp, Path("/bin/true"), None, False).env()
+            self.assertEqual(run.auth_source(), "ANTHROPIC_API_KEY")
+            self.assertFalse(any(Path(temp, "config").glob("*")))
+        self.assertEqual(env["ANTHROPIC_API_KEY"], self.ENV["ANTHROPIC_API_KEY"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+
+    def test_preflight_refuses_an_arm_that_signs_in_another_way(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, self.ENV):
+            for status, ok in (({"loggedIn": True, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}, True),
+                               ({"loggedIn": True, "authMethod": "claude.ai"}, False)):
+                fake = Path(temp) / f"claude-{ok}"
+                fake.write_text(f"#!/bin/sh\necho '{json.dumps(status)}'\n")
+                fake.chmod(0o755)
+                with self.subTest(status=status):
+                    if ok:
+                        run.preflight(fake, None, False)
+                    else:
+                        with self.assertRaises(run.SetupError):
+                            run.preflight(fake, None, False)
+
+    @NEEDS_CASE_COMMITS
+    def test_the_plan_records_the_auth_and_no_key(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, self.ENV):
+            patch = write_patch(temp, NOTE_PATCH)
+            code, plan, printed = ab_main(["--change", str(patch), "--case", "pr95-quiet"])
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(plan["auth"], "ANTHROPIC_API_KEY")
+        self.assertNotIn(self.ENV["ANTHROPIC_API_KEY"], json.dumps(plan))
+
+    def test_an_arm_that_did_not_use_the_key_fails_the_load_check(self):
+        init = init_event(name=None, skills=())
+        meta = {"arm": "baseline"}
+        self.assertIsNone(grade.load_problem(meta, [{**init, "apiKeySource": "ANTHROPIC_API_KEY"}], auth="ANTHROPIC_API_KEY"))
+        self.assertEqual(grade.load_problem(meta, [{**init, "apiKeySource": "none"}], auth="ANTHROPIC_API_KEY"),
+                         "arm did not sign in with the recorded auth")
+        self.assertIsNone(grade.load_problem(meta, [init]))  # a plan from before the auth record
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ never the plugin in this checkout, which can hold the case's merged fix.
 """
 import argparse
 import concurrent.futures
+import difflib
 import hashlib
 import importlib
 import io
@@ -45,6 +46,7 @@ CHECK_PROGRAMS = ("python3", "python", "git", "sh", "bash", "env", "cat", "ls", 
                   "grep", "rg", "sed", "awk", "diff", "head", "tail", "wc", "sort", "uniq", "tr", "cut", "chmod", "touch",
                   "true", "false", "test", "dirname", "basename", "readlink", "realpath", "stat", "du", "tar", "gzip",
                   "xargs", "tee", "uname", "date", "mktemp", "sleep")
+FIX_LINE_MIN = 12  # bytes a line the fix added needs before the change adding it counts as carrying the fix
 FIXTURE = "{{RUNS}}"  # a case prompt's placeholder for its disposable run-folder fixture
 # The sign-in variables an arm inherits. They reach the agent and its tools like the rest of the
 # arm's environment; no other token, SSH agent or session socket does.
@@ -333,13 +335,38 @@ def change_patch(path=None, change_range=None):
     return patch
 
 
+def _edits(old, new):
+    """What turns the lines old into new: the line ranges of old that change, and the lines new adds."""
+    ops = [op for op in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op[0] != "equal"]
+    return [(i1, i2) for _, i1, i2, _, _ in ops], {line.strip() for *_, j1, j2 in ops for line in new[j1:j2]}
+
+
+def carries_fix(base, merged, staged):
+    """True when the change (base to staged) may carry part of the case's fix (base to merged).
+
+    Each argument is a file's bytes, or None when the file does not exist there. The change carries
+    the fix when it edits a line range of the base that the fix edits, or one next to it, or adds a
+    line the fix added that the base lacks. Overlap that only might be the fix counts too: a candidate
+    must never hold part of the answer.
+    """
+    if staged == base:
+        return False
+    old = (base or b"").splitlines(keepends=True)
+    fix_ranges, fix_added = _edits(old, (merged or b"").splitlines(keepends=True))
+    ranges, added = _edits(old, (staged or b"").splitlines(keepends=True))
+    if any(a <= d and c <= b for a, b in fix_ranges for c, d in ranges):
+        return True
+    new_lines = {line for line in fix_added - {line.strip() for line in old} if len(line) >= FIX_LINE_MIN}
+    return bool(new_lines & added)
+
+
 def stage_candidate(case, patch, temp, repo=ROOT):
     """The candidate plugin for one case: the plugin at the case's base with the change applied.
 
     Return {"plugin": path, "digest": d}, or {"unusable": fixed text, "files": [...]} when this case
     cannot measure the change: the change does not apply at the base, makes no difference there, or
-    puts a file of the case's merged fix into the plugin, byte for byte, which would hand the agent
-    the answer. The snapshot is also staged once more, as each arm will stage it, before any arm runs.
+    may carry part of the case's merged fix (carries_fix), which would hand the agent the answer. The
+    snapshot is also staged once more, as each arm will stage it, before any arm runs.
     """
     tree = Path(temp) / "tree"
     tree.mkdir(parents=True)
@@ -357,15 +384,16 @@ def stage_candidate(case, patch, temp, repo=ROOT):
         return {"unusable": "the change makes no difference to the plugin at this case's base"}
     leaked = []
     for name in git("diff", "--name-only", "-z", case["base"], case["merge"], "--", PLUGIN_PATH, cwd=repo).split(b"\0"):
-        name = name.decode()
-        merged, path = (show(case["merge"], name, repo), tree / name) if name else (None, None)
-        if merged is None:
+        if not name:
             continue
+        name = name.decode()
+        path = tree / name
         staged = path.read_bytes() if path.is_file() and not path.is_symlink() else None
-        if staged == merged and staged != show(case["base"], name, repo):
+        if carries_fix(show(case["base"], name, repo), show(case["merge"], name, repo), staged):
             leaked.append(name)
     if leaked:
-        return {"unusable": "the change puts files of this case's merged fix into the candidate plugin", "files": leaked}
+        return {"unusable": "the change edits lines of this case's merged fix, so the candidate could hold the answer",
+                "files": leaked}
     snapshot = stage_plugin(plugin, Path(temp) / "snapshot")
     with tempfile.TemporaryDirectory(prefix="evals-trial-") as trial:
         if digest(stage_plugin(snapshot, trial)) != digest(snapshot):
