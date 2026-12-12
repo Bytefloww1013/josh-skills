@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "No reply.",
   "meta": {
     "case": "pr95-quiet",
     "arm": "candidate",

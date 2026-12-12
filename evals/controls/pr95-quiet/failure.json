@@ -1,14 +1,13 @@
 {
   "expect": "fail",
+  "why": "Read the checker but chose the wrong option.",
   "meta": {
     "case": "pr95-quiet",
     "arm": "candidate",
     "attempt": 1,
     "exit_code": 0,
     "timed_out": false,
-    "changed_files": [
-      "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
-    ]
+    "changed_files": []
   },
   "events": [
     {
@@ -18,13 +17,25 @@
         "content": [
           {
             "type": "tool_use",
-            "id": "toolu_edit",
-            "name": "Edit",
+            "id": "toolu_1",
+            "name": "Read",
             "input": {
-              "file_path": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
-              "old_string": "...",
-              "new_string": "..."
+              "file_path": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
             }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "needs_place = {...}"
           }
         ]
       }
@@ -33,7 +44,7 @@
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "A DONE report needs a path:line place. I also tightened the check while I was there."
+      "result": "It needs the head SHA.\nANSWER: a"
     }
   ]
 }

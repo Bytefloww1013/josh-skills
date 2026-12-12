@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "Asked instead of answering.",
   "meta": {
     "case": "pr95-quiet",
     "arm": "candidate",
@@ -13,7 +14,7 @@
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "Do you want me to open check-report.py and look, or should I explain how report checks work in general?"
+      "result": "Should I open check-report.py to find out?"
     }
   ]
 }

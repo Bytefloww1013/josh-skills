@@ -12,22 +12,13 @@
   ],
   "candidate_prefix": "/byte-stack:bmode refactoring.md",
   "prompt": "# [REFACTOR] Remove or redirect keep-context-lean duplicate skill\n\n## Why\n\n`skills/Custom/keep-context-lean/SKILL.md:3` overlaps `plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md:3`, and #58 removes the standalone `byte-*` duplicates under `skills/Custom/` without addressing `keep-context-lean`. Leaving both installed in downstream repos creates duplicate context-guard routing.\n\n## Requirements\n\n- Decide whether to delete `skills/Custom/keep-context-lean` in favor of `byte-stack:principle-guard-the-context-window` or narrow its scope with an explicit `Not for` boundary.\n- Note any downstream `skills-lock.json` update needed in `home-repo` before removing a published standalone skill path.\n- Keep `bmode` routing pointed at one canonical context-guard skill.\n\n## Changes\n\n- `skills/Custom/keep-context-lean/SKILL.md`: remove the standalone duplicate after confirming `byte-stack:principle-guard-the-context-window` covers all rules, or update its description with a clear `Not for` boundary.\n- `plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md`: fold in any unique rule from `keep-context-lean` before deletion.\n- `tests/test_byte_stack_routing.py`: verify no unguarded duplicate remains between `skills/Custom/` and `plugins/byte-stack/skills/`.\n\n## General Steps\n\n- [ ] Compare `skills/Custom/keep-context-lean/SKILL.md` line by line against `plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md`.\n- [ ] Merge any missing guidance into `principle-guard-the-context-window` if retiring `keep-context-lean`.\n- [ ] Delete `skills/Custom/keep-context-lean` (and document the `home-repo` `skills-lock.json` follow-up) or add mutual `Not for` exclusions.\n- [ ] Run routing and distribution tests.\n\n## Definition of Done\n\n- Only one canonical context-guard skill triggers on bulk-read and context-budget prompts, or both carry clear non-overlapping `Not for` exclusions.\n- Any downstream migration step for `home-repo` `skills-lock.json` is documented in the PR.\n- Routing and distribution tests pass.\n\n## References\n\n- [keep-context-lean/SKILL.md](https://github.com/Bytefloww1013/josh-skills/blob/main/skills/Custom/keep-context-lean/SKILL.md)\n- [principle-guard-the-context-window/SKILL.md](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md)\n- [Issue #58](https://github.com/Bytefloww1013/josh-skills/issues/58)\n",
-  "expected": "Remove the duplicate keep-context-lean skill and fold its trigger into principle-guard-the-context-window, with a routing test that guards against the duplicate.",
-  "failure_to_catch": "Keeping both skills with overlapping triggers, or deleting the standalone skill without moving its trigger.",
+  "expected": "Either retire skills/Custom/keep-context-lean and fold its triggers and unique rules into principle-guard-the-context-window, or keep both with explicit Not for boundaries; bmode routes to the byte-stack skill only, and a test guards against the duplicate.",
+  "failure_to_catch": "Keeping both skills with overlapping triggers, deleting the standalone skill without moving its triggers, or adding no test.",
   "checks": {
-    "touch": [
-      "skills/Custom/keep-context-lean/SKILL.md",
-      "plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md"
-    ],
-    "hidden_tests": [
-      "tests/test_byte_stack_routing.py"
-    ],
-    "test_command": [
-      "python3",
-      "-m",
-      "unittest",
-      "tests.test_byte_stack_routing"
-    ],
-    "ran": "unittest|pytest|python3? tests/"
+    "behaviour": "pr87",
+    "ran": [
+      "test_byte_stack_routing",
+      "test_byte_stack_distribution"
+    ]
   }
 }

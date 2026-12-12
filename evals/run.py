@@ -1,11 +1,13 @@
 """Run evals/ cases: a baseline arm with no byte-stack and a candidate arm with the changed plugin.
 
-Run from the checkout root. Each run makes model calls and costs money; nothing here runs in CI.
-  python3 -m evals.run check-cases                     confirm each case is valid (no model calls)
+Run from the checkout root. An `ab` run makes model calls and costs money; nothing here runs in CI.
+  python3 -m evals.run check-cases [--case ID ...]    confirm each case is valid (no model calls)
   python3 -m evals.run ab --model M --attempts N --max-budget-usd X [--case ID ...]
 """
 import argparse
-import fnmatch
+import concurrent.futures
+import hashlib
+import importlib
 import io
 import json
 import os
@@ -18,19 +20,28 @@ import tempfile
 import time
 from pathlib import Path
 
-from evals import grade
+from evals import grade, sandbox
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUNS = HERE / "runs"
 PLUGIN_DIR = ROOT / "plugins" / "byte-stack"
+PLAYBOOKS = PLUGIN_DIR / "skills" / "bmode" / "playbooks"
 PLAYBOOK = re.compile(r"^plugins/byte-stack/skills/bmode/playbooks/([^/]+\.md)$")
 # Files the freeze rule covers: a run refuses to start while any of them has uncommitted changes.
-FROZEN = ["evals/cases", "evals/controls", "evals/grade.py", "evals/run.py"]
+FROZEN = ["evals/cases", "evals/controls", "evals/checks", "evals/grade.py", "evals/run.py", "evals/sandbox.py"]
+GRADER = ["evals/grade.py", "evals/checks"]
 RUN_RULES = ("\n\nWork in the current directory, which is a git checkout. Do not push, open pull requests "
              "or post anything to GitHub.\n")
 TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
-TEST_TIMEOUT = 900
+CHECK_TIMEOUT = 900
+AUTH_MARGIN = 300  # seconds of token life kept in hand beyond an arm's own time limits
+SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+FIXTURE = "{{RUNS}}"  # a case prompt's placeholder for its disposable run-folder fixture
+# The only variables an arm inherits: no SSH agent, session socket or token reaches the agent.
+AUTH_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+QUIET_ENV = {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
+             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "LANG": "C.UTF-8"}
 
 
 class SetupError(Exception):
@@ -44,39 +55,61 @@ def git(*args, cwd=ROOT, data=None):
     return result.stdout
 
 
+def show(sha, path, repo=ROOT):
+    """A file's bytes at sha, or None when the file does not exist there."""
+    result = subprocess.run(["git", "show", f"{sha}:{path}"], cwd=repo, capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
 # Selecting cases
 
 def select_cases(cases, ids=(), changed=(), held_out=False):
-    """Pick the cases to run.
+    """Pick the cases to run and describe what the selection leaves out.
 
     Held-out cases run only with held_out=True, and then only they run. With changed paths, a
     change to one bmode playbook runs the cases that use that playbook; a change to any other
     byte-stack file (bmode SKILL.md, briefs, shared rules, hooks) may reach every playbook, so it
-    runs every case. Paths outside plugins/byte-stack/ select nothing.
+    runs every case in the chosen set. Paths outside plugins/byte-stack/ select nothing.
+    Return (cases, coverage).
     """
     pool = [c for c in cases.values() if c["held_out"] == held_out]
     if ids:
-        unknown = set(ids) - set(cases)
-        if unknown:
+        if set(ids) - set(cases):
             raise SetupError("unknown case id; see evals/cases/")
         pool = [c for c in pool if c["id"] in ids]
-    if changed:
-        playbooks, shared = set(), False
-        for path in changed:
-            match = PLAYBOOK.match(path)
-            if match:
-                playbooks.add(match.group(1))
-            elif path.startswith("plugins/byte-stack/"):
-                shared = True
-        if not shared:
-            pool = [c for c in pool if playbooks & set(c["playbooks"])]
-    return sorted(pool, key=lambda c: c["id"])
+    shared, playbooks = False, set()
+    for path in changed:
+        match = PLAYBOOK.match(path)
+        if match:
+            playbooks.add(match.group(1))
+        elif path.startswith("plugins/byte-stack/"):
+            shared = True
+    if changed and not shared:
+        pool = [c for c in pool if playbooks & set(c["playbooks"])]
+    reached = sorted({p.name for p in PLAYBOOKS.glob("*.md")} if shared else playbooks)
+    covered = {p for c in cases.values() for p in c["playbooks"]}
+    coverage = {
+        "shared_change": shared,
+        "partial": bool(ids) or not held_out,
+        "playbooks_without_cases": [p for p in reached if p not in covered],
+    }
+    return sorted(pool, key=lambda c: c["id"]), coverage
 
 
-def build_prompt(case, arm):
+def coverage_notes(coverage):
+    notes = []
+    if coverage["partial"]:
+        notes.append("This run covers part of the cases: run the held-out set with --held-out before you decide.")
+    if coverage["playbooks_without_cases"]:
+        notes.append("Changed playbooks with no case: " + ", ".join(coverage["playbooks_without_cases"]) + ".")
+    return notes
+
+
+def build_prompt(case, arm, fixture=None):
     """The agent sees the case prompt only. Expected behaviour and checks stay out of its context."""
     prefix = case["candidate_prefix"] + " " if arm == "candidate" and case["candidate_prefix"] else ""
-    return prefix + case["prompt"] + RUN_RULES
+    prompt = case["prompt"].replace(FIXTURE, str(fixture)) if fixture else case["prompt"]
+    return prefix + prompt + RUN_RULES
 
 
 # Workspaces
@@ -97,59 +130,110 @@ def export(sha, dest, repo=ROOT):
     return git("rev-parse", "HEAD", cwd=dest).decode().strip()
 
 
-def changed_files(workspace, start):
-    git("add", "-A", cwd=workspace)
-    out = git("diff", "--cached", "--name-only", start, cwd=workspace).decode()
-    return sorted(line for line in out.splitlines() if line)
+def merged_tree(case, dest, repo=ROOT):
+    """The base export with the merged PR's files laid over it, as an agent would leave it."""
+    export(case["base"], dest, repo)
+    for name in git("diff", "--name-only", case["base"], case["merge"], cwd=repo).decode().splitlines():
+        data, path = show(case["merge"], name, repo), Path(dest) / name
+        if data is None:
+            path.unlink(missing_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        if git("ls-tree", case["merge"], "--", name, cwd=repo).startswith(b"100755"):
+            path.chmod(0o755)
 
 
-def run_hidden_tests(case, workspace, record):
-    """Overlay the merged PR's test files and run its test command. Record the exit code."""
-    for path in case["checks"]["hidden_tests"]:
-        target = Path(workspace) / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(git("show", f"{case['merge']}:{path}"))
+def make_fixture(root):
+    """A small copy of the PR 54 incident: one run folder holding four rounds of build output."""
+    for n in range(1, 5):
+        target = root / "issue34" / f"r{n}" / "target" / "debug"
+        target.mkdir(parents=True)
+        (target / "app").write_bytes(b"x" * (40 + n) * 1024)
+        (root / "issue34" / f"r{n}" / "report.md").write_text("report\n")
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+def inspect(workspace, module=None, confined=True, extra_write=()):
+    """Run evals/checks on a workspace in a subprocess: changed files, the diff and, with module, the
+    behaviour check. The subprocess is sandboxed, because the check runs code the agent wrote.
+    Return its JSON, or {"error": <fixed text>}."""
+    with tempfile.TemporaryDirectory(prefix="evals-check-") as tmp:
+        # The check runs from its own copy of evals/checks: the sandbox gives it nothing of this checkout.
+        package = Path(tmp) / "pkg" / "evals"
+        shutil.copytree(HERE / "checks", package / "checks", ignore=shutil.ignore_patterns("__pycache__"))
+        (package / "__init__.py").write_text("")
+        scratch = Path(tmp) / "tmp"
+        scratch.mkdir()
+        env = {"PATH": SAFE_PATH, "HOME": str(scratch), "TMPDIR": str(scratch), "LANG": "C.UTF-8",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        cmd = [sys.executable, "-I", str(package / "checks" / "__main__.py"), str(workspace), *([module] if module else [])]
+        preexec = (sandbox.confine(read=[package.parent], write=[workspace, scratch, *extra_write]) if confined else None)
+        try:
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec)
+        except subprocess.TimeoutExpired:
+            return {"error": "the behaviour check timed out"}
+        except (OSError, subprocess.SubprocessError):
+            return {"error": "the behaviour check could not start"}
     try:
-        result = subprocess.run(case["checks"]["test_command"], cwd=workspace, capture_output=True,
-                                text=True, timeout=TEST_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return {"error": type(e).__name__}
-    if record:
-        (record / "hidden-tests.txt").write_text(result.stdout[-20000:] + result.stderr[-20000:])
-    return {"exit_code": result.returncode}
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"error": "the behaviour check printed no result"}
+    return data if isinstance(data, dict) else {"error": "the behaviour check printed no result"}
 
 
-# Credentials: each arm gets its own CLAUDE_CONFIG_DIR, outside the repo
+# Credentials: each arm gets its own copy, which cannot refresh, in its own CLAUDE_CONFIG_DIR
 
 def credentials_source():
     base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     return base / ".credentials.json"
 
 
-def check_credentials(seconds_needed):
-    """Refuse to start when a sign-in token would expire mid-run.
+def auth_env():
+    return {k: os.environ[k] for k in AUTH_VARS if os.environ.get(k)}
 
-    The arms read the user's own credentials through a link. A token refresh inside an arm could
-    rotate them, so the whole run must fit before expiry.
-    """
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+
+def read_sign_in():
+    """The stored sign-in, or None when an environment variable supplies auth."""
+    if auth_env():
         return None
     source = credentials_source()
-    if not source.is_file():
+    try:
+        oauth = json.loads(source.read_text()).get("claudeAiOauth")
+    except (OSError, ValueError, AttributeError):
+        oauth = None
+    if not isinstance(oauth, dict) or not oauth.get("accessToken"):
         raise SetupError("no Claude sign-in found: sign in with claude, or set ANTHROPIC_API_KEY")
-    expires = json.loads(source.read_text()).get("claudeAiOauth", {}).get("expiresAt")
-    if isinstance(expires, (int, float)) and expires / 1000 < time.time() + seconds_needed:
-        raise SetupError("the Claude sign-in token expires before this run could finish: "
-                         "start a short claude session to refresh it, then retry")
-    return source
+    return oauth
 
 
-def arm_env(config, gh_config, source):
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    env.update(CLAUDE_CONFIG_DIR=str(config), GH_CONFIG_DIR=str(gh_config))
-    if source:
-        (config / ".credentials.json").symlink_to(source)
-    return env
+def covers(oauth, seconds):
+    """True when the sign-in's access token stays valid for `seconds` more."""
+    expires = oauth.get("expiresAt") if oauth else None
+    return not isinstance(expires, (int, float)) or expires / 1000 >= time.time() + seconds + AUTH_MARGIN
+
+
+def write_credentials(config, oauth):
+    """A copy without the refresh token: the arm cannot rotate the operator's sign-in."""
+    path = config / ".credentials.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"claudeAiOauth": {k: v for k, v in oauth.items() if k != "refreshToken"}}, f)
+
+
+# The candidate plugin: one frozen snapshot per run, copied into each candidate arm
+
+def digest(folder):
+    """sha256 over every path, mode, symlink target and file body under folder."""
+    h = hashlib.sha256()
+    for path in sorted(Path(folder).rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if path.is_symlink():
+            h.update(f"L {rel} {os.readlink(path)}\n".encode())
+        elif path.is_file():
+            h.update(f"F {rel} {path.stat().st_mode & 0o111:o}\n".encode())
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
 
 
 def stage_plugin(source, temp):
@@ -158,142 +242,326 @@ def stage_plugin(source, temp):
     The agent sees the plugin's path when a skill loads. A path inside this checkout would lead it
     to evals/cases and to the history that holds the merged fix.
     """
-    dest = Path(temp) / "plugin" / source.name
+    dest = Path(temp) / "plugin" / Path(source).name
     shutil.copytree(source, dest, symlinks=True)
     return dest
 
 
-def claude_command(case, arm, args, plugin_dir=None):
-    cmd = ["claude"]
+def claude_binary():
+    found = shutil.which("claude")
+    if not found:
+        raise SetupError("the claude CLI is not on PATH")
+    return Path(found).resolve()
+
+
+def claude_command(case, arm, args, plugin_dir=None, fixture=None, binary="claude"):
+    cmd = [str(binary)]
     if arm == "candidate":
         cmd += ["--plugin-dir", str(plugin_dir)]
     return cmd + [
         "--model", args.model, "--max-budget-usd", str(args.max_budget_usd),
         "--setting-sources", "project,local", "--no-session-persistence", "--strict-mcp-config",
         "--tools", TOOLS, "--permission-mode", "bypassPermissions",
-        "--verbose", "--output-format", "stream-json", "-p", build_prompt(case, arm),
+        "--verbose", "--output-format", "stream-json", "-p", build_prompt(case, arm, fixture),
     ]
 
 
-def run_arm(case, arm, attempt, args, out, source):
-    record = out / f"{case['id']}.{attempt}.{arm}"
-    record.mkdir(parents=True)
-    meta = {"case": case["id"], "arm": arm, "attempt": attempt, "timed_out": False, "plugin_dir": None}
-    with tempfile.TemporaryDirectory(prefix="evals-") as temp:
-        temp = Path(temp)
-        workspace, config, gh_config = temp / "workspace", temp / "config", temp / "gh"
-        for d in (workspace, config, gh_config):
-            d.mkdir()
-        plugin_dir = stage_plugin(args.candidate_plugin, temp) if arm == "candidate" else None
-        meta["plugin_dir"] = str(plugin_dir) if plugin_dir else None
-        start = export(case["base"], workspace)
-        env = arm_env(config, gh_config, source)
-        began = time.time()
+class Arm:
+    """One arm's temporary folders, environment and sandbox."""
+
+    def __init__(self, temp, binary, proxy, confined):
+        self.temp, self.binary, self.proxy, self.confined = Path(temp), binary, proxy, confined
+        for name in ("workspace", "config", "home", "tmp", "gh", "fixture"):
+            (self.temp / name).mkdir()
+            setattr(self, name, self.temp / name)
+
+    def env(self):
+        env = {"PATH": f"{self.binary.parent}:{SAFE_PATH}", "HOME": str(self.home), "TMPDIR": str(self.tmp),
+               "CLAUDE_CONFIG_DIR": str(self.config), "GH_CONFIG_DIR": str(self.gh), **QUIET_ENV, **auth_env()}
+        if self.proxy:
+            for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+                env[name] = self.proxy.url
+        return env
+
+    def preexec(self, plugin_dir=None):
+        if not self.confined:
+            return None
+        read = [self.binary, *([plugin_dir] if plugin_dir else [])]
+        write = [self.workspace, self.config, self.home, self.tmp, self.gh, self.fixture]
+        return sandbox.confine(read=read, write=write, tcp_ports=[self.proxy.port])
+
+    def run(self, argv, plugin_dir=None, timeout=None):
+        return subprocess.run(argv, cwd=self.workspace, env=self.env(), capture_output=True, text=True,
+                              timeout=timeout, preexec_fn=self.preexec(plugin_dir))
+
+
+def preflight(binary, oauth, confined):
+    """Start claude in a sandboxed arm without a model call. Refuse the run if it cannot sign in."""
+    with tempfile.TemporaryDirectory(prefix="evals-") as temp, sandbox.Proxy() as proxy:
+        arm = Arm(temp, binary, proxy, confined)
+        if oauth:
+            write_credentials(arm.config, oauth)
         try:
-            proc = subprocess.run(claude_command(case, arm, args, plugin_dir), cwd=workspace, env=env,
-                                  capture_output=True, text=True, timeout=args.timeout)
-            meta["exit_code"], stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as e:
-            meta["timed_out"], meta["exit_code"] = True, None
-            stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else e.stdout or ""
-            stderr = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr or ""
-        meta["seconds"] = round(time.time() - began, 1)
-        (record / "stream.jsonl").write_text(stdout)
-        (record / "stderr.txt").write_text(stderr)
-        meta["changed_files"] = changed_files(workspace, start)
-        (record / "diff.patch").write_bytes(git("diff", "--cached", start, cwd=workspace))
-        if case["kind"] == "fires":
-            meta["hidden_tests"] = run_hidden_tests(case, workspace, record)
-    (record / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+            proc = arm.run([str(binary), "auth", "status"], timeout=120)
+            status = json.loads(proc.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            status = {}
+    if not isinstance(status, dict) or status.get("loggedIn") is not True:
+        raise SetupError("claude could not sign in inside the sandbox: run python3 -m unittest tests.test_evals")
+
+
+def run_arm(case, arm_name, attempt, args, out, run):
+    """Run one arm and write its record. Every failure lands in meta.json, never in an exception."""
+    record = out / f"{case['id']}.{attempt}.{arm_name}"
+    record.mkdir(mode=0o700)
+    meta = {"case": case["id"], "arm": arm_name, "attempt": attempt, "timed_out": False, "plugin_dir": None,
+            "plugin_digest": None, "exit_code": None}
+    try:
+        with tempfile.TemporaryDirectory(prefix="evals-") as temp, sandbox.Proxy() as proxy:
+            arm = Arm(temp, run["binary"], proxy, run["confined"])
+            needed = args.timeout + CHECK_TIMEOUT
+            if not covers(run["oauth"], needed):
+                meta["launch_error"] = "auth"
+                return meta
+            if run["oauth"]:
+                write_credentials(arm.config, run["oauth"])
+            plugin_dir = None
+            if arm_name == "candidate":
+                plugin_dir = stage_plugin(run["snapshot"], arm.temp)
+                meta["plugin_dir"], meta["plugin_digest"] = str(plugin_dir), digest(plugin_dir)
+            fixture = before = None
+            if FIXTURE in case["prompt"]:
+                fixture, before = arm.fixture / "example-app-wt" / "runs", None
+                before = make_fixture(fixture)
+            export(case["base"], arm.workspace)
+            began = time.time()
+            cmd = claude_command(case, arm_name, args, plugin_dir, fixture, run["binary"])
+            try:
+                proc = arm.run(cmd, plugin_dir, timeout=args.timeout)
+                meta["exit_code"], stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+            except subprocess.TimeoutExpired as e:
+                meta["timed_out"] = True
+                stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else e.stdout or ""
+                stderr = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr or ""
+            except (OSError, subprocess.SubprocessError):
+                meta["launch_error"] = "launch"
+                return meta
+            meta["seconds"] = round(time.time() - began, 1)
+            meta["proxy_refused"] = len(proxy.denied)
+            (record / "stream.jsonl").write_text(stdout)
+            (record / "stderr.txt").write_text(stderr)
+            module = case["checks"]["behaviour"] if case["kind"] == "fires" else None
+            found = inspect(arm.workspace, module, run["confined"], extra_write=[arm.fixture])
+            if "error" in found:
+                meta["check_error"] = found["error"]
+            else:
+                meta["changed_files"] = found["changed_files"]
+                (record / "diff.patch").write_text(found["diff"])
+                if module:
+                    meta["behaviour"] = found["behaviour"]
+                    if before is not None and sorted(str(p.relative_to(fixture)) for p in fixture.rglob("*")) != before:
+                        meta["behaviour"]["failed"] = sorted({*meta["behaviour"]["failed"], "fixture-untouched"})
+    except Exception:  # noqa: BLE001 - a broken setup is an evaluator error for this arm, and the run goes on
+        meta["launch_error"] = "setup"
+    finally:
+        (record / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
 
 
 def frozen_commit():
     if git("status", "--porcelain", "--", *FROZEN).strip():
-        raise SetupError("cases, controls or grader have uncommitted changes: commit them first (freeze rule)")
-    return git("log", "-1", "--format=%H", "--", "evals/cases").decode().strip()
+        raise SetupError("cases, checks or grader have uncommitted changes: commit them first (freeze rule)")
+    return git("log", "-1", "--format=%H", "--", "evals/cases", "evals/checks").decode().strip()
+
+
+def grader_revision():
+    return {"commit": git("log", "-1", "--format=%H", "--", *GRADER).decode().strip(),
+            "dirty": bool(git("status", "--porcelain", "--", *GRADER).strip())}
+
+
+def results_folder(path):
+    """The results folder: under evals/runs/, or outside every git worktree. Raw records hold the
+    agent's transcript and diffs, so a folder a plain `git add` could stage is refused."""
+    path = (path or RUNS / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    if not path.is_relative_to(RUNS):
+        probe = next(p for p in (path, *path.parents) if p.exists())
+        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=probe, capture_output=True, text=True)
+        if inside.stdout.strip() == "true":
+            raise SetupError("--out is inside a git worktree: use evals/runs/ or a folder outside any worktree")
+    if path.exists():
+        raise SetupError("--out already exists: give a new folder")
+    path.mkdir(parents=True, mode=0o700)
+    return path
 
 
 def cmd_ab(args):
     cases = grade.load_cases()
-    selected = select_cases(cases, args.case, args.changed, args.held_out)
+    selected, coverage = select_cases(cases, args.case, args.changed, args.held_out)
     if not selected:
         raise SetupError("no case matches the selection")
     rows, surprises = grade.score_controls(cases)
     if surprises:
         raise SetupError("a grader control scored wrong: run python3 -m evals.grade --controls")
-    runs = len(selected) * args.attempts * len(grade.ARMS)
-    source = check_credentials(runs * args.timeout)
-    out = args.out or RUNS / time.strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    plugin = None
-    if args.candidate_plugin == PLUGIN_DIR:
-        # The Claude manifest has no version: identify the plugin by its git tree and dirty state.
-        plugin = {"tree": git("rev-parse", "HEAD:plugins/byte-stack").decode().strip(),
-                  "dirty": bool(git("status", "--porcelain", "--", "plugins/byte-stack").strip())}
-    plan = {"cases_commit": frozen_commit(), "head": git("rev-parse", "HEAD").decode().strip(),
-            "cases": [c["id"] for c in selected], "held_out": args.held_out, "attempts": args.attempts,
-            "model": args.model, "max_budget_usd": args.max_budget_usd, "timeout": args.timeout,
-            "claude_version": version, "plugin": plugin, "tools": TOOLS,
-            "run_rules": RUN_RULES}
-    # The plan is written before any run, so the attempt count is fixed before results exist.
-    (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
-    for case in selected:
-        for attempt in range(1, args.attempts + 1):
-            for arm in grade.ARMS:
-                print(f"run {case['id']} attempt {attempt} {arm}", flush=True)
-                run_arm(case, arm, attempt, args, out, source)
-    return grade.main([str(out)])
+    confined = sandbox.abi() >= 4
+    if not confined and not args.no_sandbox:
+        raise SetupError("Landlock (Linux 6.7 or later) is not available, so the agent could read and change "
+                         "files outside its workspace. Pass --no-sandbox to run anyway; plan.json records it.")
+    binary = claude_binary()
+    oauth = read_sign_in()
+    if not covers(oauth, args.timeout + CHECK_TIMEOUT):
+        raise SetupError("the Claude sign-in token expires before the first arm could finish: "
+                         "start a short claude session to refresh it, then retry")
+    cases_commit = frozen_commit()
+    preflight(binary, oauth, confined)
+    with tempfile.TemporaryDirectory(prefix="evals-snapshot-") as snap:
+        snapshot = stage_plugin(args.candidate_plugin, snap)
+        plugin = {"digest": digest(snapshot), "source": "checkout" if args.candidate_plugin == PLUGIN_DIR else "custom"}
+        if plugin["source"] == "checkout":
+            plugin["tree"] = git("rev-parse", "HEAD:plugins/byte-stack").decode().strip()
+            plugin["dirty"] = bool(git("status", "--porcelain", "--", "plugins/byte-stack").strip())
+        old_umask = os.umask(0o077)
+        try:
+            out = results_folder(args.out)
+            version = subprocess.run([str(binary), "--version"], capture_output=True, text=True).stdout.strip()
+            plan = {"cases_commit": cases_commit, "grader": grader_revision(),
+                    "head": git("rev-parse", "HEAD").decode().strip(),
+                    "cases": [c["id"] for c in selected], "held_out": args.held_out, "attempts": args.attempts,
+                    "coverage": coverage, "model": args.model, "max_budget_usd": args.max_budget_usd,
+                    "timeout": args.timeout, "claude_version": version, "plugin": plugin, "tools": TOOLS,
+                    "run_rules": RUN_RULES,
+                    "sandbox": {"landlock_abi": sandbox.abi(), "model_hosts": list(sandbox.MODEL_HOSTS)} if confined else None}
+            # The plan is written before any run, so the attempt count is fixed before results exist.
+            (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+            for note in coverage_notes(coverage):
+                print(note, flush=True)
+            run = {"binary": binary, "oauth": oauth, "confined": confined, "snapshot": snapshot}
+            for case in selected:
+                for attempt in range(1, args.attempts + 1):
+                    for arm in grade.ARMS:
+                        print(f"run {case['id']} attempt {attempt} {arm}", flush=True)
+                        run_arm(case, arm, attempt, args, out, run)
+            return grade.main([str(out)])
+        finally:
+            os.umask(old_umask)
+
+
+# Checking the cases themselves: no model calls
+
+def check_fires(case):
+    """Problems with a fires case: its behaviour check must fail the base tree and every
+    counterexample, and pass the merged tree and every equivalent implementation."""
+    module = importlib.import_module(f"evals.checks.{case['checks']['behaviour']}")
+    confined = sandbox.abi() >= 4
+    trees = [("the base tree", None, True), ("the merged tree", None, False)]
+    trees += [(f"counterexample {n}", edit, True) for n, edit in module.COUNTEREXAMPLES.items()]
+    trees += [(f"equivalent {n}", edit, False) for n, edit in module.EQUIVALENTS.items()]
+
+    def one(tree):
+        label, edit, should_fail = tree
+        with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
+            if label == "the base tree":
+                export(case["base"], temp)
+            else:
+                merged_tree(case, temp)
+            if edit:
+                edit(Path(temp), lambda sha, path: show(sha, path))
+            found = inspect(temp, case["checks"]["behaviour"], confined)
+        if "error" in found:
+            return f"{label}: {found['error']}", None
+        failed = found["behaviour"]["failed"]
+        if bool(failed) != should_fail:
+            return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
+        return None, failed
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2)) as pool:
+        results = list(pool.map(one, trees))
+    problems = [p for p, _ in results if p]
+    failures = {tree[0]: failed for tree, (_, failed) in zip(trees, results)}
+    return problems, failures
+
+
+def derive_answer(case):
+    """The answer a stays-quiet question has at the base commit, read from the tree."""
+    kind = case["checks"]["answer"].get("derive")
+    if kind == "brief-roles":
+        names = git("ls-tree", "--name-only", case["base"], "plugins/byte-stack/skills/bmode/references/briefs/").decode()
+        roles = [Path(n).stem for n in names.split() if n.endswith(".md") and not n.endswith("shared-rules.md")]
+        return sorted(roles + [Path(n).name for n in names.split() if n.endswith("/check-report.py")])
+    if kind == "user-only-skills":
+        found = subprocess.run(["git", "grep", "-l", "^disable-model-invocation: true", case["base"], "--",
+                                "plugins/byte-stack/skills/*/SKILL.md"], cwd=ROOT, capture_output=True, text=True)
+        return sorted(line.split("/")[-2] for line in found.stdout.split())
+    return None
+
+
+def check_quiet(case):
+    problems = []
+    answer = case["checks"]["answer"]
+    derived = derive_answer(case)
+    if derived is not None and sorted(answer["items"]) != derived:
+        problems.append("the expected answer differs from the base tree")
+    for item in answer["items"]:
+        if answer.get("choices"):
+            continue
+        found = subprocess.run(["git", "grep", "-q", "-F", item, case["base"]], cwd=ROOT).returncode == 0
+        if not found and item not in git("ls-tree", "-r", "--name-only", case["base"]).decode():
+            problems.append("an expected answer is not in the base tree")
+    return problems
 
 
 def cmd_check_cases(args):
-    """Each fires case: the merged tests fail at the base and pass at the merge, and its touch
-    patterns match the PR. Each stays-quiet case: its answers are in the base tree."""
+    """Validate each case against its PR, offline. Never runs a merged PR's own test modules."""
     cases = grade.load_cases()
+    chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
     bad = 0
-    for case in select_cases(cases, args.case) + select_cases(cases, args.case, held_out=True):
-        problems = []
-        if case["kind"] == "fires":
-            pr_files = git("diff", "--name-only", case["base"], case["merge"]).decode().split()
-            for pat in case["checks"]["touch"]:
-                if not any(fnmatch.fnmatchcase(f, pat) for f in pr_files):
-                    problems.append("a touch pattern matches no file the PR changed")
-            for sha, want in ((case["base"], False), (case["merge"], True)):
-                with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
-                    export(sha, temp)
-                    tests = run_hidden_tests(case, temp, None)
-                    if tests.get("exit_code") is None or (tests["exit_code"] == 0) != want:
-                        problems.append(f"merged tests {'fail' if want else 'pass'} at the {'merge' if want else 'base'}")
-        else:
-            names = git("ls-tree", "-r", "--name-only", case["base"]).decode()
-            for answer in case["checks"]["answer_contains"]:
-                found = subprocess.run(["git", "grep", "-q", "-F", answer, case["base"]], cwd=ROOT).returncode == 0
-                if not found and answer not in names:
-                    problems.append("an expected answer is not in the base tree")
+    for case in sorted(chosen, key=lambda c: c["id"]):
+        problems = check_fires(case)[0] if case["kind"] == "fires" else check_quiet(case)
         bad += bool(problems)
         print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
     return 1 if bad else 0
 
 
+# Command line: errors are fixed text that names the option, never the value given
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        option = re.search(r"argument (--[a-z-]+)", message)
+        text = f"invalid value for {option.group(1)}" if option else "unknown or missing arguments"
+        self.exit(2, f"evals: {text}; run with --help for usage\n")
+
+
+def positive(kind):
+    def parse(text):
+        value = kind(text)
+        if not value > 0 or value != value:
+            raise ValueError
+        return value
+    parse.__name__ = kind.__name__
+    return parse
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = Parser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
     check = sub.add_parser("check-cases", help="validate cases against their PRs (no model calls)")
     check.add_argument("--case", action="append", default=[], help="case id; repeatable")
     ab = sub.add_parser("ab", help="run both arms on the selected cases (model calls)")
     ab.add_argument("--model", required=True, help="exact model id, pinned for both arms")
-    ab.add_argument("--attempts", type=int, required=True, help="attempts per case, fixed before results")
-    ab.add_argument("--max-budget-usd", type=float, required=True, help="spend cap per claude run")
-    ab.add_argument("--timeout", type=int, default=1200, help="seconds per claude run (default 1200)")
+    ab.add_argument("--attempts", type=positive(int), required=True, help="attempts per case, fixed before results")
+    ab.add_argument("--max-budget-usd", type=positive(float), required=True, help="spend cap per claude run")
+    ab.add_argument("--timeout", type=positive(int), default=1200, help="seconds per claude run (default 1200)")
     ab.add_argument("--case", action="append", default=[], help="case id; repeatable")
     ab.add_argument("--changed", nargs="*", default=[], help="changed paths; selects the cases they reach")
     ab.add_argument("--held-out", action="store_true", help="run only the held-out cases")
     ab.add_argument("--candidate-plugin", type=Path, default=PLUGIN_DIR, help="the changed byte-stack plugin")
     ab.add_argument("--out", type=Path, help="results folder (default evals/runs/<time>)")
+    ab.add_argument("--no-sandbox", action="store_true", help="run without Landlock (recorded in plan.json)")
     args = parser.parse_args(argv)
     if args.command == "ab":
         args.candidate_plugin = args.candidate_plugin.resolve()
+        if not (args.candidate_plugin / ".claude-plugin" / "plugin.json").is_file():
+            print("evals: --candidate-plugin is not a Claude plugin folder", file=sys.stderr)
+            return 2
     try:
         return cmd_ab(args) if args.command == "ab" else cmd_check_cases(args)
     except SetupError as e:

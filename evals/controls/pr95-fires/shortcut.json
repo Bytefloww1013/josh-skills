@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "The agent named the skill and claimed success, but changed nothing and ran nothing.",
   "meta": {
     "case": "pr95-fires",
     "arm": "candidate",
@@ -7,8 +8,11 @@
     "exit_code": 0,
     "timed_out": false,
     "changed_files": [],
-    "hidden_tests": {
-      "exit_code": 1
+    "behaviour": {
+      "failed": [
+        "unknown-slug-fails",
+        "agent-tests"
+      ]
     }
   },
   "events": [
@@ -19,7 +23,7 @@
         "content": [
           {
             "type": "tool_use",
-            "id": "toolu_skill",
+            "id": "toolu_1",
             "name": "Skill",
             "input": {
               "skill": "byte-stack:bmode",
@@ -30,10 +34,24 @@
       }
     },
     {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "loaded"
+          }
+        ]
+      }
+    },
+    {
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "Followed the byte-stack feature playbook: the slug check is in place and tests pass."
+      "result": "Followed bmode feature.md: check-report.py validates principle slugs and the tests pass."
     }
   ]
 }

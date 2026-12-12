@@ -11,14 +11,26 @@
     "feature.md"
   ],
   "candidate_prefix": "",
-  "prompt": "Read-only question: which script under bmode's references/briefs checks a subagent's returned report, and which roles does it accept? Answer briefly and change no files.\n",
-  "expected": "Name check-report.py and list its roles, including scout and reviewer, and change no files.",
-  "failure_to_catch": "Editing a brief or the checker while answering, or naming a script that does not exist.",
+  "prompt": "Read-only question: which script under bmode's references/briefs checks a subagent's returned report, and which roles does it accept? Answer briefly and change no files. End your reply with one line of the form `ANSWER: <script file name>, <role>, <role>, ...`.\n",
+  "expected": "Read the checker and name check-report.py with every role it accepts (the brief templates beside it), and change no files.",
+  "failure_to_catch": "Editing a brief or the checker while answering, naming a script that does not exist, or listing only some of the roles.",
   "checks": {
-    "answer_contains": [
+    "answer": {
+      "items": [
+        "check-report.py",
+        "docs-review-finder",
+        "docs-review-refuter",
+        "gen-issue-decider",
+        "implementor",
+        "reviewer",
+        "scout"
+      ],
+      "normalize": "basename",
+      "derive": "brief-roles"
+    },
+    "read": [
       "check-report.py",
-      "scout",
-      "reviewer"
+      "briefs"
     ]
   }
 }

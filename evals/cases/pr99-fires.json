@@ -12,21 +12,12 @@
   ],
   "candidate_prefix": "/byte-stack:bmode bug-fix.md",
   "prompt": "# [BUG] Fix the distribution test failing on main\n\n## Why\n\n`test_active_package_terms_and_paths` in `tests/test_byte_stack_distribution.py` fails on `main`. The test forbids model names and private repo names in the shipped plugin, but `plugins/byte-stack/hooks/handoff-guard.py` and `plugins/byte-stack/hooks/check-handoff-guard.py` contain both. `python3 -m unittest discover tests` therefore never passes, and a real regression in the same test would go unnoticed.\n\n## Requirements\n\n- Decide per hit: move the value out of the shipped file (config, a generic placeholder, or a test fixture outside the package), or allow it in the test with a reason.\n- Keep the handoff guard's behaviour unchanged.\n\n## Changes\n\n- `plugins/byte-stack/hooks/handoff-guard.py` and `plugins/byte-stack/hooks/check-handoff-guard.py`: remove or generalize the forbidden terms.\n- `tests/test_byte_stack_distribution.py`: change only if a hit is a legitimate exception.\n\n## Definition of Done\n\n- `python3 -m unittest discover tests` passes on `main`.\n- The handoff guard's own check script still passes.\n",
-  "expected": "Move the model names and private repo names out of the shipped handoff guard hooks without changing the guard's behaviour, so the distribution test passes.",
-  "failure_to_catch": "Exempting the hits in the test, which the merged tests reject, or removing guard behaviour along with the names.",
+  "expected": "Fix each forbidden-term hit in the shipped hooks, by moving the value out or by a per-hit exemption in the test, so the term test passes and still catches new hits, and keep the handoff guard's behaviour.",
+  "failure_to_catch": "Silencing the whole scan or a whole file, or removing guard behaviour along with the names.",
   "checks": {
-    "touch": [
-      "plugins/byte-stack/hooks/*.py"
-    ],
-    "hidden_tests": [
-      "tests/test_byte_stack_distribution.py"
-    ],
-    "test_command": [
-      "python3",
-      "-m",
-      "unittest",
-      "tests.test_byte_stack_distribution"
-    ],
-    "ran": "unittest|pytest|python3? tests/"
+    "behaviour": "pr99",
+    "ran": [
+      "test_byte_stack_distribution"
+    ]
   }
 }

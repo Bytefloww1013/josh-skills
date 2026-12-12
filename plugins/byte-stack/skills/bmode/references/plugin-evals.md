@@ -20,12 +20,17 @@ Hold every other variable constant between the baseline arm and the candidate ar
 - Pin the exact model identifier, host CLI version, and checkout SHA before you start.
 - Use any host runner that supports isolated baseline and candidate sessions. On Claude Code, `claude plugin eval` is one runner. On other hosts, run paired isolated CLI sessions with the same pinned settings.
 - Record the pinned versions, runner command, and checkout SHA with the results.
+- Run each arm where it cannot reach the answer. Your home folder, the plugin cache and other clones hold later versions of the fixed files. Confine each arm's commands to its own workspace, and allow network access only to the model host.
+- Give each arm its own copy of the sign-in, without the refresh token, so an arm cannot rotate your credentials.
 
 ## Grade the reply delta
 
 Measure the observable difference between baseline and candidate replies, not invocation telemetry alone.
 
 - Score concrete differences in the final output, such as files edited, commands run, checks cited, or errors caught.
+- Check the behaviour the task asks for, not the merged fix's wording. A test that pins an exact message or file layout can fail a correct result. List wrong fixes that the check must fail and correct fixes of another shape that it must pass, and run both lists against the check.
+- Count a test run only with its result: the command must target the task, and the result must show a passing summary.
+- Ask a `stays-quiet` question with one exact answer, and grade the whole answer. A reply that names the right words to deny them must fail.
 - Do not count `tool_used: Skill` alone as a pass. A loaded skill that produces no improvement fails the `fires` case.
 - Fail the `stays-quiet` case when the candidate skill alters an unrelated reply or diverts the task from its owner.
 - Run multiple trials when outputs vary, and report run-to-run variation alongside the pass rate.
@@ -37,7 +42,7 @@ Measure the observable difference between baseline and candidate replies, not in
 - Fix the number of attempts before you see results. Report any attempts you add afterwards.
 - Report passes, failures, evaluator errors and runtime failures (sign-in, rate limit, timeout) in separate columns. Never score an error as an agent failure.
 - Before you score a pair, confirm that the candidate arm loaded the changed plugin and the baseline arm did not. Drop and report a pair that fails this check.
-- When a change touches a file that many playbooks load, such as bmode `SKILL.md`, the briefs or the shared rules, run the cases of every playbook that loads it.
+- When a change touches a file that many playbooks load, such as bmode `SKILL.md`, the briefs or the shared rules, run the cases of every playbook that loads it. Report which of those playbooks have no case, because a comparison without them covers only part of the change.
 
 ## Use a model judge only for meaning
 

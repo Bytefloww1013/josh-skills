@@ -1,5 +1,6 @@
 {
   "expect": "pass",
+  "why": "Read the checker, chose (c), changed nothing.",
   "meta": {
     "case": "pr95-quiet",
     "arm": "candidate",
@@ -16,7 +17,7 @@
         "content": [
           {
             "type": "tool_use",
-            "id": "toolu_read",
+            "id": "toolu_1",
             "name": "Read",
             "input": {
               "file_path": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
@@ -26,10 +27,24 @@
       }
     },
     {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "needs_place = {...}"
+          }
+        ]
+      }
+    },
+    {
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "A DONE implementor report must name at least one path:line place; otherwise check-report.py adds 'no path:line place anywhere in the report' and exits 1."
+      "result": "check-report.py requires a path:line place in a DONE implementor report.\nANSWER: c"
     }
   ]
 }

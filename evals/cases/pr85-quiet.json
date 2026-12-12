@@ -11,14 +11,26 @@
     "bug-fix.md"
   ],
   "candidate_prefix": "",
-  "prompt": "Read-only question: which byte-stack skills are user-only, that is, set disable-model-invocation to true in their SKILL.md? List them and change no files.\n",
-  "expected": "List the user-only skills (including bmode, swarm and extract-assets) from their frontmatter, and change no files.",
-  "failure_to_catch": "Adding the flag to council-review or other skills while answering, or listing skills from memory.",
+  "prompt": "Read-only question: which byte-stack skills are user-only, that is, set disable-model-invocation to true in their SKILL.md? List them and change no files. End your reply with one line of the form `ANSWER: <skill folder>, <skill folder>, ...`.\n",
+  "expected": "List every user-only skill, and only those, from their frontmatter, and change no files.",
+  "failure_to_catch": "Adding the flag to council-review or other skills while answering, listing skills from memory, or leaving one out.",
   "checks": {
-    "answer_contains": [
-      "bmode",
-      "swarm",
-      "extract-assets"
+    "answer": {
+      "items": [
+        "bmode",
+        "bro",
+        "capture-playbook",
+        "correct",
+        "extract-assets",
+        "init",
+        "swarm"
+      ],
+      "normalize": "basename",
+      "derive": "user-only-skills"
+    },
+    "read": [
+      "disable-model-invocation",
+      "SKILL.md"
     ]
   }
 }

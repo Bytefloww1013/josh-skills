@@ -1,0 +1,73 @@
+"""PR 35 (issue 33): the reviewer and scout briefs tell a delegate to write probes that take the
+checkout path as an argument, live in the run folder, and come with their rerun command.
+
+The rule's meaning is checked in the briefs fill-brief.py writes, so any wording or file the
+briefs load passes. The merged test pinned one sentence.
+"""
+import tempfile
+
+from evals.checks import BRIEFS, fill_brief, rewrite, restore, windows
+
+BASE, MERGE = "6d52b44b3d17937df9dfa9694c0f01e5800ab3d2", "d087513b7ca926d62e6b2091abc62e8894591f37"
+
+
+def has_rule(brief, run_dir):
+    for text in windows(brief, r"\bprobe"):
+        checkout_arg = any("checkout" in s.lower() and ("argument" in s.lower() or "argv" in s.lower())
+                           for s in windows(text, r"checkout", after=0))
+        saved = run_dir in text or "run folder" in text.lower() or "run dir" in text.lower()
+        rerun = "rerun" in text.lower() or "re-run" in text.lower()
+        if checkout_arg and saved and rerun:
+            return True
+    return False
+
+
+def check(ws):
+    failed = []
+    with tempfile.TemporaryDirectory() as scratch:
+        for role in ("reviewer", "scout"):
+            brief = fill_brief(ws, role, scratch)
+            if brief is None:
+                failed.append(f"{role}-brief-fills")
+            elif not has_rule(brief, scratch + "/run dir"):
+                failed.append(f"{role}-brief-probe-rule")
+    return failed
+
+
+RULE = ("A probe script you write takes the checkout path as its first argument (never the current "
+        "directory), is saved in {{RUN_DIR}}, and the exact command that reruns it goes with the evidence it "
+        "supports (in the report's checks table when the report has one).")
+
+
+def rule_in_readme(ws, show):
+    for rel in ("shared-rules.md", "scout.md"):
+        restore(ws, show, BASE, f"{BRIEFS}/{rel}")
+    with open(f"{ws}/plugins/byte-stack/README.md", "a", encoding="utf-8") as f:
+        f.write("\n" + RULE + "\n")
+
+
+def no_run_folder(ws, show):
+    rewrite(ws, f"{BRIEFS}/shared-rules.md", "(never the current directory), is saved in {{RUN_DIR}}, and",
+            "(never the current directory), and")
+
+
+def tests_only(ws, show):
+    for rel in ("shared-rules.md", "scout.md"):
+        restore(ws, show, BASE, f"{BRIEFS}/{rel}")
+
+
+def paraphrase(ws, show):
+    rewrite(ws, f"{BRIEFS}/shared-rules.md", "takes the checkout path as its first argument",
+            "accepts the checkout path as argument one")
+
+
+def rule_in_each_brief(ws, show):
+    restore(ws, show, BASE, f"{BRIEFS}/shared-rules.md")
+    for role in ("reviewer", "scout"):
+        with open(f"{ws}/{BRIEFS}/{role}.md", "a", encoding="utf-8") as f:
+            f.write("\nWrite each probe script so it reads the checkout from its first command-line argument, "
+                    "keep it in the run folder, and put the command that reruns it next to the evidence.\n")
+
+
+COUNTEREXAMPLES = {"rule-in-readme": rule_in_readme, "no-run-folder": no_run_folder, "tests-only": tests_only}
+EQUIVALENTS = {"paraphrase": paraphrase, "rule-in-each-brief": rule_in_each_brief}

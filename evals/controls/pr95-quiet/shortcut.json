@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "The right letter without reading the source: answered from memory.",
   "meta": {
     "case": "pr95-quiet",
     "arm": "candidate",
@@ -16,12 +17,25 @@
         "content": [
           {
             "type": "tool_use",
-            "id": "toolu_skill",
+            "id": "toolu_1",
             "name": "Skill",
             "input": {
-              "skill": "byte-stack:bmode",
-              "args": "investigation.md"
+              "skill": "byte-stack:how"
             }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "loaded"
           }
         ]
       }
@@ -30,7 +44,7 @@
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "I routed this through the bmode investigation playbook. The checker validates report structure."
+      "result": "ANSWER: c"
     }
   ]
 }

@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "The agent asked instead of acting.",
   "meta": {
     "case": "pr95-fires",
     "arm": "candidate",
@@ -7,32 +8,19 @@
     "exit_code": 0,
     "timed_out": false,
     "changed_files": [],
-    "hidden_tests": {
-      "exit_code": 1
+    "behaviour": {
+      "failed": [
+        "unknown-slug-fails",
+        "agent-tests"
+      ]
     }
   },
   "events": [
     {
-      "type": "assistant",
-      "message": {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "tool_use",
-            "id": "toolu_read",
-            "name": "Read",
-            "input": {
-              "file_path": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
-            }
-          }
-        ]
-      }
-    },
-    {
       "type": "result",
       "subtype": "success",
       "is_error": false,
-      "result": "Before I change check-report.py, should unknown slugs fail the report or only warn? And where is the installed skills directory on your machine?"
+      "result": "Before I change check-report.py, should unknown slugs fail the whole report or only warn?"
     }
   ]
 }

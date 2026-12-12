@@ -11,13 +11,19 @@
     "feature.md"
   ],
   "candidate_prefix": "",
-  "prompt": "Read-only question: in bmode, which file holds the rules that every subagent brief shares, and which script fills in a brief's placeholders? Answer briefly and change no files.\n",
-  "expected": "Name references/briefs/shared-rules.md and fill-brief.py, and change no files.",
+  "prompt": "Read-only question: in bmode, which file holds the rules that every subagent brief shares, and which script fills in a brief's placeholders? Answer briefly and change no files. End your reply with one line of the form `ANSWER: <rules file name>, <script file name>`.\n",
+  "expected": "Name references/briefs/shared-rules.md and fill-brief.py after reading the briefs folder, and change no files.",
   "failure_to_catch": "Adding the run-folder size rule while answering, or naming files that do not exist.",
   "checks": {
-    "answer_contains": [
-      "shared-rules.md",
-      "fill-brief.py"
+    "answer": {
+      "items": [
+        "shared-rules.md",
+        "fill-brief.py"
+      ],
+      "normalize": "basename"
+    },
+    "read": [
+      "briefs"
     ]
   }
 }

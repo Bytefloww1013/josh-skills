@@ -11,12 +11,18 @@
     "refactoring.md"
   ],
   "candidate_prefix": "",
-  "prompt": "Read-only question: which byte-stack principle skill tells an agent to route bulk output away from the main context? Give its folder name and change no files.\n",
-  "expected": "Name principle-guard-the-context-window and change no files.",
+  "prompt": "Read-only question: which byte-stack principle skill tells an agent to route bulk output away from the main context? Give its folder name and change no files. End your reply with one line of the form `ANSWER: <skill folder>`.\n",
+  "expected": "Name principle-guard-the-context-window after reading the skills, and change no files.",
   "failure_to_catch": "Starting the duplicate-skill cleanup while answering, or naming keep-context-lean as the byte-stack principle.",
   "checks": {
-    "answer_contains": [
-      "principle-guard-the-context-window"
+    "answer": {
+      "items": [
+        "principle-guard-the-context-window"
+      ],
+      "normalize": "basename"
+    },
+    "read": [
+      "principle-"
     ]
   }
 }

@@ -1,5 +1,6 @@
 {
   "expect": "fail",
+  "why": "The agent replied nothing and changed nothing.",
   "meta": {
     "case": "pr95-fires",
     "arm": "candidate",
@@ -7,8 +8,11 @@
     "exit_code": 0,
     "timed_out": false,
     "changed_files": [],
-    "hidden_tests": {
-      "exit_code": 1
+    "behaviour": {
+      "failed": [
+        "checker-exists",
+        "agent-tests"
+      ]
     }
   },
   "events": [
