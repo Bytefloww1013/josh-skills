@@ -16,8 +16,10 @@ BMODE = "plugins/byte-stack/skills/bmode/SKILL.md"
 # The standalone skill's triggers: reading many files, searching a codebase, looking up docs, research.
 TRIGGERS = (r"many files|multi-file|several files", r"search", r"\bdoc", r"research")
 # Its rules that the byte-stack skill lacked at the base.
-UNIQUE_RULES = (r"skill bod(y|ies)|load(s|ing)? (a |the )?skills?\b", r"reasoning (proportionate|short)|"
-                r"routine steps|long (reasoning|thinking)")
+# Loose on purpose: any sentence that ties loading to skills, and any that keeps thinking short.
+UNIQUE_RULES = (r"skill bod|(?<![\w/-])load\w*\b[^.\n/]{0,40}\bskills?\b",
+                r"(thinking|reasoning)[^.\n]{0,60}(context|short|brief|proportion)|"
+                r"(short|brief|proportionate|routine)[^.\n]{0,30}(thinking|reasoning|steps)")
 
 
 def check(ws):

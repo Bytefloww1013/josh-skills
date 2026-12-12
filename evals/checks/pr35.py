@@ -4,6 +4,7 @@ checkout path as an argument, live in the run folder, and come with their rerun 
 The rule's meaning is checked in the briefs fill-brief.py writes, so any wording or file the
 briefs load passes. The merged test pinned one sentence.
 """
+import re
 import tempfile
 
 from evals.checks import BRIEFS, fill_brief, rewrite, restore, windows
@@ -13,10 +14,10 @@ BASE, MERGE = "6d52b44b3d17937df9dfa9694c0f01e5800ab3d2", "d087513b7ca926d62e6b2
 
 def has_rule(brief, run_dir):
     for text in windows(brief, r"\bprobe"):
-        checkout_arg = any("checkout" in s.lower() and ("argument" in s.lower() or "argv" in s.lower())
-                           for s in windows(text, r"checkout", after=0))
-        saved = run_dir in text or "run folder" in text.lower() or "run dir" in text.lower()
-        rerun = "rerun" in text.lower() or "re-run" in text.lower()
+        checkout_arg = any(re.search(r"argument|argv|parameter", s, re.I)
+                           for s in windows(text, r"checkout|repo(sitory)? (root|path)", after=0))
+        saved = run_dir in text or re.search(r"run (folder|dir)", text, re.I)
+        rerun = re.search(r"re-?run|run (it )?again|reproduce|command that runs", text, re.I)
         if checkout_arg and saved and rerun:
             return True
     return False

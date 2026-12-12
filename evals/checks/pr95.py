@@ -3,8 +3,9 @@ slug under `## 4. Principles`, accepts installed slugs and `None.`, skips the ch
 install, and the agent adds tests for it.
 
 The checker runs on reports in a temporary skills directory laid out like an install: bmode beside
-the principle skills. A rejection must exit nonzero and name the slug and the section; the wording
-is the agent's choice. The merged test pinned one diagnostic sentence.
+the principle skills. A rejection must exit nonzero and name the slug. The issue asks only for a clear diagnostic, so the
+wording, and whether it repeats the section heading, is the agent's choice. The merged test pinned one
+diagnostic sentence.
 """
 import shutil
 import sys
@@ -74,8 +75,8 @@ def checker_failures(ws):
         code, out = call("- principle-laziness-protocol: small diff.\n- principle-foo: invented.\n")
         if code == 0:
             failed.append("unknown-slug-fails")
-        elif "principle-foo" not in out or "Principles" not in out:
-            failed.append("unknown-slug-named-with-the-section")
+        elif "principle-foo" not in out:
+            failed.append("unknown-slug-named")
     return failed
 
 
@@ -105,5 +106,15 @@ def reworded_diagnostic(ws, show):
     rewrite(ws, "tests/test_byte_stack_report_principles.py", "unknown principle", "unrecognized principle")
 
 
+def diagnostic_without_section(ws, show):
+    """The shape a live baseline arm wrote: the slug and the missing file, no section heading."""
+    rewrite(ws, CHECKER, 'f"## {title}: unknown principle {slug}, no such skill is installed beside bmode"',
+            'f"unknown principle: {slug} (no {slug}/SKILL.md beside bmode)"')
+    rewrite(ws, "tests/test_byte_stack_report_principles.py", "## 4. Principles: unknown principle principle-foo,",
+            "unknown principle: principle-foo (")
+    rewrite(ws, "tests/test_byte_stack_report_principles.py", "## 4. Principles: unknown principle principle-laziness,",
+            "unknown principle: principle-laziness (")
+
+
 COUNTEREXAMPLES = {"checker-without-tests": checker_only, "tests-only": tests_only, "hard-coded-list": hard_coded_list}
-EQUIVALENTS = {"reworded-diagnostic": reworded_diagnostic}
+EQUIVALENTS = {"reworded-diagnostic": reworded_diagnostic, "diagnostic-without-section": diagnostic_without_section}

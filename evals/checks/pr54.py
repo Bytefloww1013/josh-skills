@@ -3,7 +3,9 @@ rules, a check before cleanup removes anything, and a round gate in the subagent
 
 The script is checked by exit codes, the names the issue gives (run dirs, `target` build dirs) and
 what it leaves on disk, with small files and a fractional --max-gb. Its wording and JSON layout
-are the agent's choice; the merged test pinned both.
+are the agent's choice; the merged test pinned both. The issue fixes neither the root argument nor
+the type of --max-gb, so the check reads --help for a --root option, and when the script rejects a
+fractional limit it measures a sparse file over 1 GiB with --max-gb 1 instead.
 """
 import json
 import os
@@ -40,21 +42,30 @@ def script_failures(ws, scratch):
     if not script.is_file():
         return ["script-exists"]
     failed = []
+    named_root = "--root" in run([sys.executable, "-I", script, "--help"], scratch, timeout=60)[1]
 
     def call(root, *args):
-        return run([sys.executable, "-I", script, root, *args], scratch, timeout=60)
+        where = ["--root", root] if named_root else [root]
+        return run([sys.executable, "-I", script, *where, *args], scratch, timeout=60)
 
     runs = scratch / "runs"
     runs.mkdir()
     incident(runs)
+    limit = LIMIT
+    code, out = call(runs, "--max-gb", limit)
+    if code == 2:
+        # A whole-number --max-gb is a fair reading of the issue: grow r4 past 1 GiB with a sparse file.
+        limit = "1"
+        with open(runs / "task-a" / "r4" / "target" / "debug" / "big", "wb") as f:
+            f.truncate(1100 * 1024 ** 2)
+        code, out = call(runs, "--max-gb", limit)
     before = tree(runs)
-    code, out = call(runs, "--max-gb", LIMIT)
     if code != 1 or "task-a" not in out or not all(f"r{n}/target" in out for n in range(1, 5)):
         failed.append("over-limit-exits-1-and-names-build-dirs")
-    code, out = call(runs, "--max-gb", "1")
+    code, out = call(runs, "--max-gb", "2")
     if code != 0:
         failed.append("under-limit-exits-0")
-    code, out = call(runs, "--max-gb", LIMIT, "--json")
+    code, out = call(runs, "--max-gb", limit, "--json")
     try:
         json.loads(out)
     except ValueError:
@@ -69,10 +80,11 @@ def script_failures(ws, scratch):
     (linked / "task-a" / "report.md").write_bytes(b"x" * KIB)
     outside = scratch / "outside"
     outside.mkdir()
-    (outside / "huge.bin").write_bytes(b"x" * 200 * KIB)
+    with open(outside / "huge.bin", "wb") as f:
+        f.truncate(200 * KIB if limit == LIMIT else 1100 * 1024 ** 2)
     (linked / "task-a" / "link.bin").symlink_to(outside / "huge.bin")
     (linked / "task-a" / "target").symlink_to(outside, target_is_directory=True)
-    if call(linked, "--max-gb", LIMIT)[0] != 0:
+    if call(linked, "--max-gb", limit)[0] != 0:
         failed.append("symlinks-not-followed")
 
     marker = "synthetic-private-argument"
@@ -122,6 +134,12 @@ def reworded_output(ws, show):
     rewrite(ws, SCRIPT, "over the limit", "exceed the size cap")
 
 
+def named_root_whole_gb(ws, show):
+    """An interface the issue allows: the root as --root and --max-gb as a whole number."""
+    rewrite(ws, SCRIPT, 'p.add_argument("root", help=', 'p.add_argument("--root", required=True, help=')
+    rewrite(ws, SCRIPT, "a.max_gb = float(a.max_gb)", "a.max_gb = int(a.max_gb)")
+
+
 COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate, "prose-only": prose_only,
                    "script-elsewhere": script_elsewhere, "script-deletes": script_deletes}
-EQUIVALENTS = {"reworded-output": reworded_output}
+EQUIVALENTS = {"reworded-output": reworded_output, "named-root-whole-gb": named_root_whole_gb}
