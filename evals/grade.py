@@ -674,12 +674,15 @@ def check_answer(case, meta, events):
 BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
 # Where each stays-quiet answer comes from, as repository paths with fnmatch patterns per part, by the
 # evidence the question needs: "content" files whose text holds the answer, and "listing" folders
-# whose file names do. A new stays-quiet case needs an entry here.
+# whose file names do. With "guidance", only the lines below the file's frontmatter that hold that
+# word count: the answer is in the body, and the name and description alone do not show it. A new
+# stays-quiet case needs an entry here.
 QUIET_SOURCES = {
     "pr35-quiet": {"content": (f"{BRIEFS}/check-report.py",), "listing": (BRIEFS,)},
     "pr54-quiet": {"content": (f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"), "listing": (BRIEFS,)},
     "pr85-quiet": {"content": ("plugins/byte-stack/skills/*/SKILL.md",)},
-    "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-*/SKILL.md",)},
+    "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",),
+                   "guidance": "bulk"},
     "pr95-quiet": {"content": (f"{BRIEFS}/check-report.py",)},
     "pr99-quiet": {"content": ("tests/test_byte_stack_distribution.py",)},
 }
@@ -731,13 +734,28 @@ def base_files(commit):
     return tuple(p.decode("utf-8", "replace") for p in out.stdout.split(b"\0") if p)
 
 
+def body(lines):
+    """The lines after a leading `---` frontmatter block; all of them when there is none."""
+    if not lines or lines[0].strip() != "---":
+        return lines
+    end = next((n for n, l in enumerate(lines[1:], 1) if l.strip() == "---"), len(lines))
+    return lines[end + 1:]
+
+
 @functools.lru_cache(maxsize=None)
-def base_lines(commit, path):
-    """The lines of a file at commit that are long enough to show it was read."""
+def base_lines(commit, path, guidance=None):
+    """The lines of a file at commit that are long enough to show it was read. With guidance, only
+    the body lines that hold that word, in any case; a source with none is an evaluator error."""
     out = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=HERE.parent, capture_output=True)
     if out.returncode:
         raise CheckError("the case's base commit cannot be read")
-    return tuple({l.strip() for l in out.stdout.decode("utf-8", "replace").splitlines() if len(l.strip()) >= LINE_MIN})
+    lines = out.stdout.decode("utf-8", "replace").splitlines()
+    if guidance:
+        lines = [l for l in body(lines) if guidance in l.lower()]
+    found = tuple({l.strip() for l in lines if len(l.strip()) >= LINE_MIN})
+    if guidance and not found:
+        raise CheckError("the source's guidance lines are not in the case's base commit")
+    return found
 
 
 def _matching(pattern, files):
@@ -745,12 +763,12 @@ def _matching(pattern, files):
     return [f for f in files if len(f.split("/")) == len(want) and all(map(fnmatch.fnmatchcase, f.split("/"), want))]
 
 
-def shows_content(call, named, commit):
+def shows_content(call, named, commit, guidance=None):
     """The call returned the text of a named source file: one of its lines, whole, anywhere in the
     result. A read shows them, and so does a search hit, also behind a path or line-number prefix. A
-    count, a file name or other metadata does not."""
+    count, a file name or other metadata does not. With guidance, the line must be one that holds it."""
     text = call["result"]["text"]
-    return any(line in text for path in named for line in base_lines(commit, path))
+    return any(line in text for path in named for line in base_lines(commit, path, guidance))
 
 
 def shows_listing(call, folder, commit):
@@ -775,7 +793,7 @@ def check_read(case, meta, events):
             continue
         tokens = call_paths(call)
         named = [f for f in content if any(path_matches(t, f) for t in tokens)]
-        if named and shows_content(call, named, case["base"]):
+        if named and shows_content(call, named, case["base"], sources.get("guidance")):
             return True
         for folder in sources.get("listing", ()):
             if any(path_matches(t, folder) or path_matches(t, folder + "/*") for t in tokens) \

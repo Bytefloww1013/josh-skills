@@ -1846,5 +1846,40 @@ class CopiedFixLineEndings(unittest.TestCase):
                 self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, text)))
 
 
+# Issue 123: each class below failed at e60b163 before its fix.
+
+GUARD = "plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md"
+
+
+@NEEDS_CASE_COMMITS
+class QuietGuidance(unittest.TestCase):
+    """A pr87-quiet read counts only when its result shows the skill's bulk-output guidance."""
+
+    def score(self, *events):
+        case = grade.load_cases()["pr87-quiet"]
+        return grade.grade_run(case, {"changed_files": []}, [*events, result("ANSWER: principle-guard-the-context-window")])
+
+    def test_a_read_of_another_principle_or_of_the_frontmatter_fails(self):
+        lazy = "plugins/byte-stack/skills/principle-laziness-protocol/SKILL.md"
+        lines = base_source("pr87-quiet", GUARD).splitlines()
+        for path, shown in ((lazy, base_source("pr87-quiet", lazy)), (GUARD, "\n".join(lines[:2])),
+                            (GUARD, "\n".join(lines[:4]))):
+            got = self.score(call(1, "Read", {"file_path": "/ws/" + path}), tool_result(1, shown))
+            self.assertEqual(got["failed"], ["read-source"], (path, shown[:40]))
+
+    def test_a_search_that_shows_only_the_description_fails(self):
+        line = next(l for l in base_source("pr87-quiet", GUARD).splitlines() if l.startswith("description:"))
+        got = self.score(call(1, "Grep", {"pattern": "bulk", "path": "plugins", "output_mode": "content"}),
+                         tool_result(1, f"{GUARD}:3:{line}"))
+        self.assertEqual(got["failed"], ["read-source"])
+
+    def test_a_full_read_or_a_search_that_shows_the_guidance_passes(self):
+        text = base_source("pr87-quiet", GUARD)
+        hits = "\n".join(f"{GUARD}:{n}:{l}" for n, l in enumerate(text.splitlines(), 1) if "bulk" in l.lower())
+        for events in ((call(1, "Read", {"file_path": "/ws/" + GUARD}), tool_result(1, text)),
+                       (*bash("rg -n -i bulk plugins/byte-stack/skills/principle-*/SKILL.md", output=hits),)):
+            self.assertEqual(self.score(*events)["verdict"], grade.PASS)
+
+
 if __name__ == "__main__":
     unittest.main()
