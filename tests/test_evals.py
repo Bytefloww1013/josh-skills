@@ -1881,5 +1881,42 @@ class QuietGuidance(unittest.TestCase):
             self.assertEqual(self.score(*events)["verdict"], grade.PASS)
 
 
+class ReplyField(unittest.TestCase):
+    """A successful result event must carry the reply as a string, or the grader cannot read it."""
+
+    def setUp(self):
+        self.case = grade.load_cases()["pr95-quiet"]
+        self.events = json.loads((ROOT / "evals/controls/pr95-quiet/correct.json").read_text())["events"][:-1]
+
+    def test_a_record_with_no_reply_field_is_an_evaluator_error_row(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for arm in grade.ARMS:
+                folder = Path(temp) / f"pr95-quiet.1.{arm}"
+                folder.mkdir()
+                meta = {"case": "pr95-quiet", "attempt": 1, "arm": arm, "changed_files": [], "exit_code": 0,
+                        "plugin_dir": "/checkout/plugins/byte-stack" if arm == "candidate" else None}
+                (folder / "meta.json").write_text(json.dumps(meta))
+                if arm == "candidate":
+                    shutil.copy(FIXTURES / "no-reply-candidate.jsonl", folder / "stream.jsonl")
+                else:
+                    events = [*self.events, result("ANSWER: c")]
+                    (folder / "stream.jsonl").write_text((FIXTURES / "init-baseline.jsonl").read_text()
+                                                         + "".join(json.dumps(e) + "\n" for e in events))
+            rows, excluded = grade.grade_runs(temp, {"pr95-quiet": self.case}, {"cases": ["pr95-quiet"], "attempts": 1})
+        self.assertEqual(excluded, [])  # the init events verify both loads
+        self.assertEqual([r["verdict"] for r in rows], [grade.PASS, grade.ERROR])
+
+    def test_null_is_an_error_an_empty_reply_fails_and_a_timeout_stays_runtime(self):
+        no_field = {k: v for k, v in result().items() if k != "result"}
+        self.assertEqual(grade.grade_run(self.case, {"changed_files": []}, [*self.events, no_field])["verdict"],
+                         grade.ERROR)
+        self.assertEqual(grade.grade_run(self.case, {"changed_files": []}, [*self.events, result(None)])["verdict"],
+                         grade.ERROR)
+        empty = grade.grade_run(self.case, {"changed_files": []}, [*self.events, result("")])
+        self.assertEqual((empty["verdict"], empty["failed"][0]), (grade.FAIL, "reply"))
+        self.assertEqual(grade.grade_run(self.case, {"timed_out": True}, [*self.events, no_field]),
+                         {"verdict": grade.RUNTIME, "reason": "timeout"})
+
+
 if __name__ == "__main__":
     unittest.main()

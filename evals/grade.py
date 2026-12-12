@@ -264,10 +264,12 @@ def tool_calls(events):
 
 
 def reply(events):
+    """The agent's final reply. A finished run's result event always carries it, so a missing or
+    null field is the record's fault (an evaluator error); an empty string is the agent's reply."""
     result = result_event(events)
-    if result is None or not isinstance(result.get("result", ""), str):
+    if result is None or not isinstance(result.get("result"), str):
         raise CheckError("run record has no readable result event")
-    return result.get("result", "")
+    return result["result"]
 
 
 def _need(meta, key, kind):
