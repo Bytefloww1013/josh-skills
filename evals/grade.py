@@ -396,12 +396,20 @@ START = {"-s", "--start-directory"}  # unittest discover's start folder
 # One test's outcome in visible output. unittest -v prints `test_x (module.Class.test_x) ... ok`, with
 # the status on the next line after a docstring, an indented line with the parameters of a failed
 # subTest, such as `  test_x (module.Class.test_x) (i=1) ... FAIL`, and a `FAIL: test_x (...)` header
-# for each failure. pytest prints `tests/test_x.py::T::test PASSED`, `FAILED tests/test_x.py::T::test` in
-# its summary, or a progress line such as `tests/test_x.py ..F.`.
+# for each failure. pytest -v prints `tests/test_x.py::T::test[a b] PASSED  [ 50%]`: the test id runs up
+# to the outcome word at the end of the line, before the progress field `[...]` and, after SKIPPED,
+# XFAIL or XPASS, a `(reason)`, so an id may hold spaces, brackets or an outcome word. pytest also
+# prints `FAILED tests/test_x.py::T::test - message` in its summary, or a progress line such as
+# `tests/test_x.py ..F.`. With -s, a test's own output can follow the outcome word, as in
+# `tests/test_x.py::test FAILEDbye`: such a line earns no credit, but one that shows FAILED or ERROR
+# after a space still denies its module (PYTEST_DENIAL).
 UNITTEST_LINE = re.compile(r"^\s*(?:(FAIL|ERROR): )?(\S+) \(([\w.]+)\)(?: [\[(].*?)?(?: \.\.\. ?(.*))?$")
 STATUS_LINE = re.compile(r" \.\.\. ?(.*)$")
-PYTEST_LINE = re.compile(r"^([\w./-]+\.py)::\S+\s+(PASSED|FAILED|ERROR)\b|^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b"
+PYTEST_LINE = re.compile(r"^([\w./-]+\.py)::.+\s(?:(PASSED|FAILED|ERROR)|(?:SKIPPED|XFAIL|XPASS)(?: \(.*\))?)"
+                         r"(?:\s+\[[^\]]*\])?\s*$"
+                         r"|^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b"
                          r"|^([\w./-]+\.py) ([.sxXFE]+)(?:\s|$)")
+PYTEST_DENIAL = re.compile(r"^([\w./-]+\.py)::.*\s(?:FAILED|ERROR)")
 # Cases whose issue names more than one test target: each group must run. Any other case needs one
 # of its checks.ran targets or one of the agent's own test files.
 REQUIRED_TESTS = {"pr87-fires": (("test_byte_stack_routing",), ("test_byte_stack_distribution",))}
@@ -559,6 +567,22 @@ def test_outcomes(text):
     passed, failed = [], []
     lines = text.splitlines()
     for n, line in enumerate(lines):
+        # pytest first: its lines start with `<file>.py`, which no unittest line does, but an id such as
+        # `test[a (b) (c)]` would otherwise read as a unittest line with no status.
+        py = PYTEST_LINE.match(line)
+        if py:
+            path, status = py.group(1) or py.group(4) or py.group(5), py.group(2) or py.group(3)
+            if py.group(6):
+                status = "FAILED" if set(py.group(6)) & set("FE") else "PASSED" if "." in py.group(6) else None
+            if status in ("FAILED", "ERROR"):
+                failed.append(path)
+            elif status == "PASSED":
+                passed.append(path)
+            continue
+        denial = PYTEST_DENIAL.match(line)
+        if denial:
+            failed.append(denial.group(1))
+            continue
         unit = UNITTEST_LINE.match(line)
         if unit:
             header, name, where, status = unit.groups()
@@ -570,16 +594,6 @@ def test_outcomes(text):
                 failed.append(f"{name} ({where})")
             elif status == "ok":
                 passed.append(where)
-            continue
-        py = PYTEST_LINE.match(line)
-        if py:
-            path, status = py.group(1) or py.group(4) or py.group(5), py.group(2) or py.group(3)
-            if py.group(6):
-                status = "FAILED" if set(py.group(6)) & set("FE") else "PASSED" if "." in py.group(6) else None
-            if status in ("FAILED", "ERROR"):
-                failed.append(path)
-            elif status == "PASSED":
-                passed.append(path)
     return passed, failed
 
 

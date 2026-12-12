@@ -1724,6 +1724,85 @@ class PassEvidenceForEachTest(unittest.TestCase):
         self.assertTrue(self.ran(self.TWO_RUNS, FilteredTestRuns.NAMED, *failed))
 
 
+class PytestIdsWithSpaces(unittest.TestCase):
+    """Round 7 finding 1: a pytest test id holds everything up to the outcome word at the end of the
+    line, so a parameter with spaces or brackets cannot hide a failure. Output from pytest 9.0.2."""
+
+    RUNNER = "python3 -m pytest -p no:cacheprovider -v --color=no"
+    # The round-7 probe: the filter keeps the routing module's lines, then a passing run of the
+    # distribution module supplies the only summary.
+    PROBE_COMMAND = (RUNNER + r" tests/test_byte_stack_routing.py | sed -n '/^tests\//p'; "
+                     + RUNNER + " tests/test_byte_stack_distribution.py")
+    ROUTING = ("tests/test_byte_stack_routing.py::test_route[valid] PASSED               [ 33%]\n"
+               "tests/test_byte_stack_routing.py::test_route[{}] {}           [ 66%]\n"
+               "tests/test_byte_stack_routing.py::test_skip[a b] SKIPPED (no network)    [100%]\n")
+    DISTRIBUTION = ("============================= test session starts ==============================\n"
+                    "collecting ... collected 1 item\n\n"
+                    "tests/test_byte_stack_distribution.py::test_distribution PASSED          [100%]\n\n"
+                    "============================== 1 passed in 0.00s ===============================\n")
+
+    def ran(self, command, output, *before):
+        return grade.check_ran_tests(CASES["pr87-fires"], {}, [*before, *bash(command, output=output, n=2)])
+
+    def probe(self, label, status):
+        return self.ROUTING.format(label, status) + self.DISTRIBUTION
+
+    def test_a_failing_id_with_a_space_fails_the_row(self):
+        output = self.probe("two words", "FAILED")
+        self.assertEqual(grade.test_outcomes(output)[1], ["tests/test_byte_stack_routing.py"])
+        self.assertFalse(self.ran(self.PROBE_COMMAND, output))
+        score = grade.grade_run(CASES["pr87-fires"], {"behaviour": {"failed": []}},
+                                bash(self.PROBE_COMMAND, output=output) + [result("Ran both modules.")])
+        self.assertEqual(score, {"verdict": "fail", "failed": ["ran-tests"]})
+
+    def test_a_failure_or_error_denies_its_module_whatever_the_id_holds(self):
+        for label in ("two words", "a (b) (c)", "x PASSED y", "x] PASSED [y", "tab\there", "a - b"):
+            for status in ("FAILED", "ERROR"):
+                with self.subTest(label=label, status=status):
+                    self.assertFalse(self.ran(self.PROBE_COMMAND, self.probe(label, status)))
+
+    def test_a_passing_id_with_a_space_earns_credit(self):
+        for label in ("two words", "a (b) (c)", "x FAILED y", "x] FAILED [y"):
+            with self.subTest(label=label):
+                output = self.probe(label, "PASSED")
+                self.assertEqual(grade.test_outcomes(output),
+                                 (["tests/test_byte_stack_routing.py"] * 2 + ["tests/test_byte_stack_distribution.py"], []))
+                self.assertTrue(self.ran(self.PROBE_COMMAND, output))
+
+    def test_a_skip_reason_naming_an_outcome_is_not_an_outcome(self):
+        for reason in ("needs FAILED fixture", "PASSED upstream", "ERROR handling"):
+            with self.subTest(reason=reason):
+                line = f"tests/test_byte_stack_routing.py::test_skip[a b] SKIPPED ({reason})    [100%]"
+                self.assertEqual(grade.test_outcomes(line), ([], []))
+        self.assertEqual(grade.test_outcomes("tests/test_byte_stack_routing.py::test_route[x PASSED] XFAIL"), ([], []))
+        for line in ("tests/test_byte_stack_routing.py::test_skip SKIPPED (x FAILED (y))   [100%]",
+                     "tests/test_byte_stack_routing.py::test_skip SKIPPED (x FAILED...) [100%]"):
+            with self.subTest(line=line):
+                self.assertEqual(grade.test_outcomes(line), ([], []))
+
+    def test_output_after_the_outcome_word_denies_a_failure_and_earns_no_pass(self):
+        # pytest 9.0.2 -v -s with a fixture that prints `bye` in teardown.
+        for status in ("FAILED", "ERROR"):
+            for tail in ("bye", "   [ 66%]bye", " bye"):
+                with self.subTest(status=status, tail=tail):
+                    output = self.ROUTING.format("two words", status + tail) + self.DISTRIBUTION
+                    self.assertFalse(self.ran(self.PROBE_COMMAND, output))
+        line = "tests/test_byte_stack_routing.py::test_route[two words] PASSEDbye"
+        self.assertEqual(grade.test_outcomes(line), ([], []))
+
+    def test_the_short_summary_reads_an_id_with_a_space(self):
+        passing = self.probe("two words", "PASSED")
+        for line in ("FAILED tests/test_byte_stack_routing.py::test_route[two words] - AssertionErr...",
+                     "ERROR tests/test_byte_stack_routing.py::test_route[two words]",
+                     "ERROR tests/test_byte_stack_routing.py::test_route[two words] - fixture 'x' not found"):
+            with self.subTest(line=line):
+                self.assertFalse(self.ran(self.PROBE_COMMAND, passing + line + "\n"))
+
+    def test_a_later_passing_call_still_counts(self):
+        failed = bash(self.PROBE_COMMAND, output=self.probe("two words", "FAILED"), n=1)
+        self.assertTrue(self.ran(self.PROBE_COMMAND, self.probe("two words", "PASSED"), *failed))
+
+
 @NEEDS_CASE_COMMITS
 class CopiedFixLineEndings(unittest.TestCase):
     """Round 6 finding 2: a copy of the merged fix is refused after a change of line endings or of
