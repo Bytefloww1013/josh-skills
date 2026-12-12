@@ -17,7 +17,7 @@ Every evaluation case pairs two prompts that share vocabulary but have different
 Hold every other variable constant between the baseline arm and the candidate arm.
 
 - Run the baseline arm without the candidate change and the candidate arm with it against the same prompt pairs.
-- Build the candidate for each case from the case's base commit plus only the change you measure. A plugin copied from a later checkout can hold the case's merged fix. When the change does not apply at a case's base, or would put part of the merged fix into the candidate at any path, also with other line endings or trailing whitespace, leave that case out and report the file.
+- Build the candidate for each case from the case's base commit plus only the change you measure. A plugin copied from a later checkout can hold the case's merged fix. When the change does not apply at a case's base, or would put part of the merged fix into the candidate at any path, even with different line endings or trailing whitespace, leave that case out and report the file.
 - Pin the exact model identifier, host CLI version, and checkout SHA before you start.
 - Use any host runner that supports isolated baseline and candidate sessions. On Claude Code, `claude plugin eval` is one runner. On other hosts, run paired isolated CLI sessions with the same pinned settings.
 - Record the pinned versions, runner command, and checkout SHA with the results.
@@ -31,7 +31,7 @@ Measure the observable difference between baseline and candidate replies, not in
 
 - Score concrete differences in the final output, such as files edited, commands run, checks cited, or errors caught.
 - Check the behaviour the task asks for, not the merged fix's wording. A test that pins an exact message or file layout can fail a correct result. List wrong fixes that the check must fail and correct fixes of another shape that it must pass, and run both lists against the check.
-- Count a test run only with its result: the command must target the task, and the result must show a passing summary. Count a filtered run, or one from another folder, only for the tests its result shows passing. When the result shows a required test failing, give its module no credit from that call, whatever the call's other runs print. Do the same when you cannot tie a result to one run: a call that runs tests more than once, or a run whose output goes to a file.
+- Count a test run only with its result: the command must target the task, and the result must show a passing summary. Count a filtered run, or one from another folder, only for the tests its result shows passing. Do the same when you cannot tie a result to one run: a call that runs tests more than once, or a run whose output goes to a file. When the result shows a required test failing, give its module no credit from that call, whatever the call's other runs print.
 - Accept a `stays-quiet` answer only after a result that shows its source: the file's text, or a search hit with its matching line, for a question about content, or the file names for a question about names. A line count, a match count or a search that prints only file names shows no content.
 - Ask a `stays-quiet` question with one exact answer, and grade the whole answer. A reply that names the right words to deny them must fail.
 - Do not count `tool_used: Skill` alone as a pass. A loaded skill that produces no improvement fails the `fires` case.

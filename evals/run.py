@@ -393,10 +393,8 @@ def fix_pieces(case, repo=ROOT):
 
 
 def plain_text(data):
-    """Text bytes with every line ending as LF (CRLF and CR included) and no spaces or tabs at the end
-    of a line, so a copy that differs only there still matches. Bytes with a NUL stay as they are."""
-    if b"\0" in data:
-        return data
+    """data with every line ending as LF (CRLF and CR included) and no spaces or tabs at the end of a
+    line, so a copy that differs only there still matches. stage_candidate also compares the raw bytes."""
     return re.sub(rb"[ \t]+(?=\n|$)", b"", data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
 
 

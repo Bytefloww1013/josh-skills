@@ -1707,6 +1707,18 @@ class PassEvidenceForEachTest(unittest.TestCase):
         self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, progress.format("F")))
         self.assertFalse(self.ran(self.PYTEST_TWO_RUNS, progress.format("E")))
 
+    def test_a_failing_subtest_denies_its_module(self):
+        # Python 3.14 output for a module with one passing test and one failing subTest, filtered by grep.
+        command = self.REQUIRED + r" 2>&1 | grep -e ' \.\.\. ' -e '^Ran '"
+        output = ("test_a (tests.test_byte_stack_routing.R.test_a) ... ok\n"
+                  "test_b (tests.test_byte_stack_routing.R.test_b) ... \n"
+                  "  test_b (tests.test_byte_stack_routing.R.test_b) (i=1) ... FAIL\n"
+                  "test_c (tests.test_byte_stack_distribution.D.test_c) ... ok\nRan 3 tests in 0.000s\n")
+        self.assertFalse(self.ran(command, output))
+        self.assertFalse(self.ran(self.TWO_RUNS, output))
+        header = FilteredTestRuns.NAMED + "\nFAIL: test_b (tests.test_byte_stack_routing.R.test_b) [check] (i=1)\n"
+        self.assertEqual(grade.test_outcomes(header)[1], ["test_b (tests.test_byte_stack_routing.R.test_b)"])
+
     def test_a_later_passing_call_still_counts(self):
         failed = bash(self.PROBE_COMMAND, output=self.PROBE_OUTPUT, n=1)
         self.assertTrue(self.ran(self.TWO_RUNS, FilteredTestRuns.NAMED, *failed))
@@ -1726,7 +1738,7 @@ class CopiedFixLineEndings(unittest.TestCase):
     def variants(self, text):
         return {"crlf": text.replace(b"\n", b"\r\n"), "cr": text.replace(b"\n", b"\r"),
                 "trailing spaces": text.replace(b"\n", b"  \n"), "no final newline": text.rstrip(b"\n"),
-                "crlf and tabs": text.replace(b"\n", b"\t\r\n")}
+                "crlf and tabs": text.replace(b"\n", b"\t\r\n"), "crlf and a nul": text.replace(b"\n", b"\r\n") + b"\0"}
 
     def test_the_merged_checker_with_crlf_beside_the_original_is_unusable(self):
         merged = run.show(CASES["pr95-fires"]["merge"], self.CHECKER)

@@ -394,10 +394,11 @@ FILTERS = {"unittest": {"-k", "-p", "--pattern", "-t", "--top-level-directory"},
 UNKNOWN = "?"  # the name options() gives an option it does not know
 START = {"-s", "--start-directory"}  # unittest discover's start folder
 # One test's outcome in visible output. unittest -v prints `test_x (module.Class.test_x) ... ok`, with
-# the status on the next line after a docstring, and a `FAIL: test_x (module.Class.test_x)` header for
-# each failure. pytest prints `tests/test_x.py::T::test PASSED`, `FAILED tests/test_x.py::T::test` in
+# the status on the next line after a docstring, an indented line with the parameters of a failed
+# subTest, such as `  test_x (module.Class.test_x) (i=1) ... FAIL`, and a `FAIL: test_x (...)` header
+# for each failure. pytest prints `tests/test_x.py::T::test PASSED`, `FAILED tests/test_x.py::T::test` in
 # its summary, or a progress line such as `tests/test_x.py ..F.`.
-UNITTEST_LINE = re.compile(r"^(?:(FAIL|ERROR): )?(\S+) \(([\w.]+)\)(?: \.\.\. ?(.*))?$")
+UNITTEST_LINE = re.compile(r"^\s*(?:(FAIL|ERROR): )?(\S+) \(([\w.]+)\)(?: [\[(].*?)?(?: \.\.\. ?(.*))?$")
 STATUS_LINE = re.compile(r" \.\.\. ?(.*)$")
 PYTEST_LINE = re.compile(r"^([\w./-]+\.py)::\S+\s+(PASSED|FAILED|ERROR)\b|^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b"
                          r"|^([\w./-]+\.py) ([.sxXFE]+)(?:\s|$)")
