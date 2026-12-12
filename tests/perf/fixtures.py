@@ -39,6 +39,7 @@ TS_HANDOFF_RE = re.compile(r"handoff-\d{8}-\d{6}-")
 ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 PAREN_CLOCK_RE = re.compile(r"\(\d{2}:\d{2}:\d{2}\)")
 HANDOFF_CHECK_HOME_RE = re.compile(r"(?m)^home:\s+\S+/handoff-check-[A-Za-z0-9_-]+$")
+LOADED_VERSION_RE = re.compile(r"\bloaded=[0-9]+\.[0-9]+\.[0-9]+\b")
 
 
 class FixtureError(ValueError):
@@ -677,6 +678,8 @@ def normalize_stdout(text: str, *, fixture_root: Path, plugin_src: Path) -> str:
     out = ISO_TS_RE.sub("<ISO_TS>", out)
     out = PAREN_CLOCK_RE.sub("(<HH:MM:SS>)", out)
     out = HANDOFF_CHECK_HOME_RE.sub("home: <TEMP_HANDOFF_CHECK>", out)
+    # assets.py check prints the plugin version, which each release bumps.
+    out = LOADED_VERSION_RE.sub("loaded=<VERSION>", out)
     return out
 
 

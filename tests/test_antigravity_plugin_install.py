@@ -178,11 +178,10 @@ def main():
         )
         byte_claude = json.loads((byte_src / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         byte_agy_ver = json.loads((byte_src / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
-        # Claude Code takes a plugin with no `version` from the commit, so each push is an update. A `version` there
-        # would pin the plugin until someone changed the number.
+        # The release workflow bumps every byte-stack manifest together, so each release is an update on every host.
         check(
-            "byte-stack: the Antigravity manifest has the version, the Claude Code manifest has none",
-            bool(byte_agy_ver) and "version" not in byte_claude,
+            "byte-stack: the Claude Code and Antigravity manifests have the same version",
+            bool(byte_agy_ver) and byte_claude.get("version") == byte_agy_ver,
             f"claude={byte_claude.get('version')!r}, antigravity={byte_agy_ver!r}",
         )
 

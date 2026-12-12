@@ -19,3 +19,15 @@ Why: in #29 an exemption for `https://` URLs passed its tests and let `curl http
 An error or log line that could contain a user's argument, a file's content or an environment value prints fixed text and names the input by its role, such as an option name, not by its value. Filtering a message after the fact is not enough: the library may escape the value first, so the filter misses it.
 
 Why: in #29 an `argparse` error was filtered for argument values, and a value ending in a newline was echoed in escaped form.
+
+## Pull requests
+
+### Only the release workflow's bump PR merges without approval
+
+The byte-stack release workflow (`.github/workflows/byte-stack-release.yml`) opens a version-bump PR after each byte-stack change reaches `main`, runs the checks inside its own job, and merges the PR when they pass. That PR needs no approval from the user.
+
+The rule covers only a bump PR that the release workflow opened from `release/byte-stack` in this repository, and whose diff changes the top-level `version` field of the three byte-stack manifests (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin` `plugin.json`) and adds one entry at the top of `plugins/byte-stack/CHANGELOG.md`, keeping every other byte of those files. The workflow checks the PR's author, head repository and diff in code before it merges. Every other PR needs the user's approval, including a version bump made by hand.
+
+The workflow needs one repository setting: Actions may create pull requests (`can_approve_pull_request_reviews` in the Actions workflow permissions).
+
+Why: in #105 each release follows from commits that were already reviewed and merged. GitHub holds the PR checks of a PR that `GITHUB_TOKEN` opens until someone approves the run, so the workflow runs the checks itself and merges without waiting.

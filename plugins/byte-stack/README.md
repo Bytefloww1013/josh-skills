@@ -122,7 +122,7 @@ The pre-push review skill is `review-loop`. Delegation inherits the host default
 
 ## Package maintenance
 
-Claude Code derives the version from Git. Antigravity and Codex use explicit manifest versions. Keep the three skill sets in one source directory. Codex declares its own hook list to prevent discovery of the Claude Code hooks. See [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins) and the [asset discovery decision](../../docs/adr/byte-stack-assets.md).
+Claude Code, Antigravity and Codex read one shared version from the `version` field of their three `plugin.json` manifests. The release workflow (`.github/workflows/byte-stack-release.yml`) bumps that version after each byte-stack change reaches `main`. Keep the three skill sets in one source directory. Codex declares its own hook list to prevent discovery of the Claude Code hooks. See [Codex plugin packaging](https://developers.openai.com/plugins/build/plugins) and the [asset discovery decision](../../docs/adr/byte-stack-assets.md).
 
 Run `python3 tests/test_byte_stack_distribution.py`, `python3 tests/test_byte_stack_assets.py`, `python3 tests/test_byte_stack_capture.py`, `python3 -I tests/test_byte_stack_extract.py`, `python3 tests/test_byte_stack_pr_review_status.py`, `python3 tests/test_byte_stack_run_dir_usage.py`, `python3 tests/test_byte_stack_claims.py`, `python3 tests/test_byte_stack_issue_queue.py`, `python3 plugins/byte-stack/hooks/check-handoff-guard.py`, `python3 plugins/byte-stack/hooks/check-plugin-drift-guard.py`, `python3 plugins/byte-stack/hooks/check-claims-guard.py`, and `python3 tests/test_antigravity_plugin_install.py` from the source checkout.
 

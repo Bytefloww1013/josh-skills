@@ -4,6 +4,10 @@ Each version lists user-visible changes to Byte Stack, newest first.
 
 ## 1.0.0
 
+- Version byte-stack releases automatically, starting at 1.0.0. <!-- #122 -->
+- Add playbook skill metadata and assets.py expand command. <!-- #117 -->
+- Add skill portability rules and frontmatter allowlist. <!-- #115 -->
+- Add per-version changelog and updater script. <!-- #114 -->
 - Add untrusted content boundaries for browser sessions and fetched docs. <!-- #110 -->
 - Strip author context from council-review packets and implementor briefs. <!-- #109 -->
 - Add the claims step and skill calls to bmode playbooks. <!-- #98 -->
