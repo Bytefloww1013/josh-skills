@@ -1,0 +1,100 @@
+# Releases byte-stack from main. On each push to main that changes plugins/byte-stack/, one job:
+# 1. tags the manifest version byte-stack-v<version> if it has no tag yet, and then stops (bootstrap and repair);
+# 2. otherwise computes the bump from the Conventional Commits since the newest tag that change plugins/byte-stack/,
+#    force-pushes release/byte-stack with the three manifest versions and a changelog entry, and opens or updates
+#    the bump PR;
+# 3. runs the checks on that branch, checks the PR diff and that main has not moved, squash-merges the PR with
+#    --match-head-commit, and tags the merge commit.
+# Any failed step leaves the PR open and fails the run. GITHUB_TOKEN runs no workflow for the bump PR or its merge,
+# so the checks run inside this job. The repository setting "Allow GitHub Actions to create and approve pull
+# requests" (can_approve_pull_request_reviews) must be on. CODING_STANDARDS.md holds the auto-merge rule.
+name: byte-stack release
+
+on:
+  push:
+    branches: [main]
+    paths: ["plugins/byte-stack/**"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: byte-stack-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_SHA: ${{ github.sha }}
+      REPO: ${{ github.repository }}
+    steps:
+      # Credentials stay persisted: the release script pushes the release branch and tags with GITHUB_TOKEN.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Set the git identity for test fixtures
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Repair or bootstrap the release tag
+        id: tag
+        run: python3 .github/scripts/byte_stack_release.py tag-repair --head "$RELEASE_SHA" --push
+
+      - name: Build the bump branch and open or update the bump PR
+        id: prepare
+        if: steps.tag.outputs.tagged == 'false'
+        run: python3 .github/scripts/byte_stack_release.py prepare --base "$RELEASE_SHA" --repo "$REPO" --push
+
+      - name: Install ripgrep
+        if: steps.prepare.outputs.release == 'true'
+        run: command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
+
+      # Allowlist of test modules. Left out:
+      # - test_byte_stack_perf: waits on the load average and asserts real CPU and memory figures from a compiled
+      #   launcher, so a shared runner makes it flaky.
+      # - test_antigravity_plugin_install: a script, not a TestCase; it needs the agy CLI and exits 2 without it.
+      # Model CLI tests (claude, codex) inside the listed modules skip themselves when the CLI is absent.
+      - name: Run the checks on the bump branch
+        if: steps.prepare.outputs.release == 'true'
+        env:
+          PYTHONPATH: tests
+        run: >-
+          python3 -m unittest
+          test_accessibility_audit
+          test_arch_skills_distribution
+          test_byte_stack_assets
+          test_byte_stack_capture
+          test_byte_stack_changelog
+          test_byte_stack_claims
+          test_byte_stack_distribution
+          test_byte_stack_extract
+          test_byte_stack_issue_queue
+          test_byte_stack_pr_review_status
+          test_byte_stack_release
+          test_byte_stack_report_principles
+          test_byte_stack_routing
+          test_byte_stack_run_dir_usage
+          test_byte_stack_version
+
+      - name: Check, merge and tag the bump PR
+        if: steps.prepare.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head }}
+          PR: ${{ steps.prepare.outputs.pr }}
+        run: >-
+          python3 .github/scripts/byte_stack_release.py merge
+          --base "$RELEASE_SHA" --head "$HEAD_SHA" --version "$VERSION" --pr "$PR" --repo "$REPO"
