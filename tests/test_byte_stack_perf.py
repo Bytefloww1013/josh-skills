@@ -89,6 +89,13 @@ class RuLauncherTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("usage: ru", proc.stderr)
 
+    def test_ru_cpu_time_excludes_sleep(self) -> None:
+        # U (utime + stime) must not count time the child spends asleep.
+        rc, rows = self._run_ru([sys.executable, "-c", "import time; time.sleep(0.3)"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(rows), 1)
+        self.assertLess(rows[0]["utime_us"] + rows[0]["stime_us"], 150_000)
+
     def test_ru_true_low_rss_and_exit_codes(self) -> None:
         rc_true, rows_true = self._run_ru(["/bin/true"])
         self.assertEqual(rc_true, 0)

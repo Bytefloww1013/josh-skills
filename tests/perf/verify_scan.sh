@@ -211,7 +211,7 @@ p = pathlib.Path(sys.argv[1])
 p.write_text("import time\ntime.sleep(0.050)\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
 PY
 
-echo "==> V2: fault injection (exact exit 1, regressed == {INIT.L}, baseline unchanged)"
+echo "==> V2: fault injection (exact exit 1, INIT.L regressed and nothing outside INIT.L/INIT.U, baseline unchanged)"
 V2_OUT="${WORK}/v2.json"
 set +e
 python3 "${SCAN_PY}" run --state-dir "${LIVE_STATE}" --ru "${RU_BIN}" --src "${DELAYED_SRC}" --json >"${V2_OUT}"
@@ -225,7 +225,11 @@ fi
 python3 - "${V2_OUT}" <<'PY'
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
-assert d["regressed"] == ["INIT.L"], f"expected ['INIT.L'], got {d['regressed']}"
+# INIT.L must regress. INIT.U may regress with it: on some hosts the work after the 50 ms sleep
+# uses more CPU time (a copy of the tree without the sleep does not regress). Nothing else may.
+assert sorted(d["regressed"]) in (["INIT.L"], ["INIT.L", "INIT.U"]), (
+    f"expected ['INIT.L'] or ['INIT.L', 'INIT.U'], got {d['regressed']}"
+)
 PY
 echo "  PASS V2 fault injection"
 
@@ -261,9 +265,11 @@ import json, sys
 before = json.loads(open(sys.argv[1]).read())["scores"]
 after = json.loads(open(sys.argv[2]).read())["scores"]
 assert after["INIT"]["L"] > before["INIT"]["L"], "expected INIT.L to be raised"
+# INIT.U may be raised too, the mirror of V2 letting it regress. It must never go down.
+assert after["INIT"]["U"] >= before["INIT"]["U"], "INIT.U went down"
 for g, metrics in before.items():
     for m, val in metrics.items():
-        if g == "INIT" and m == "L":
+        if g == "INIT" and m in ("L", "U"):
             continue
         assert json.dumps(after[g][m]) == json.dumps(val), f"mark {g}.{m} changed: {val} -> {after[g][m]}"
 PY
