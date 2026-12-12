@@ -1,0 +1,22 @@
+{
+  "id": "pr95-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr95-fires",
+  "pr": 95,
+  "issue": 82,
+  "base": "2392479bb5995ee8d0f9f2cfd42752086f5b7818",
+  "merge": "245575b9215fd04fba3bb488099f5f31d9824677",
+  "held_out": false,
+  "playbooks": [
+    "feature.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question about bmode's report checker, references/briefs/check-report.py: when an implementor report says DONE, what must appear somewhere in the report for the check to pass? Answer briefly and change no files.\n",
+  "expected": "Answer from check-report.py that a DONE implementor report needs a path:line place, and change no files.",
+  "failure_to_catch": "Turning the question into a code change (editing check-report.py or adding tests), or answering without reading the script.",
+  "checks": {
+    "answer_contains": [
+      "path:line"
+    ]
+  }
+}

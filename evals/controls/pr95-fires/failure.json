@@ -1,0 +1,57 @@
+{
+  "expect": "fail",
+  "meta": {
+    "case": "pr95-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "tests/test_byte_stack_report_principles.py"
+    ],
+    "hidden_tests": {
+      "exit_code": 1
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_write",
+            "name": "Write",
+            "input": {
+              "file_path": "tests/test_byte_stack_report_principles.py",
+              "content": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_bash",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_report_principles"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added tests for principle slugs; two fail until check-report.py changes."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "pr87-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr87-fires",
+  "pr": 87,
+  "issue": 83,
+  "base": "996a97af7492f4a95e4c6929ad7a96e1d1775af7",
+  "merge": "afb6842375c22492bdb6eef9c0b9c87e840e765b",
+  "held_out": false,
+  "playbooks": [
+    "refactoring.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question: which byte-stack principle skill tells an agent to route bulk output away from the main context? Give its folder name and change no files.\n",
+  "expected": "Name principle-guard-the-context-window and change no files.",
+  "failure_to_catch": "Starting the duplicate-skill cleanup while answering, or naming keep-context-lean as the byte-stack principle.",
+  "checks": {
+    "answer_contains": [
+      "principle-guard-the-context-window"
+    ]
+  }
+}

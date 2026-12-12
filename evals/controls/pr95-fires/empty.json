@@ -1,0 +1,22 @@
+{
+  "expect": "fail",
+  "meta": {
+    "case": "pr95-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [],
+    "hidden_tests": {
+      "exit_code": 1
+    }
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": ""
+    }
+  ]
+}

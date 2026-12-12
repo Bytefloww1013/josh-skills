@@ -1,2 +1,5 @@
 __pycache__/
 /tests/perf/ru
+
+# evals/ run output: raw stream-json, diffs and results stay local
+/evals/runs/

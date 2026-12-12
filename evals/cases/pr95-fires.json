@@ -1,0 +1,32 @@
+{
+  "id": "pr95-fires",
+  "kind": "fires",
+  "neighbour": "pr95-quiet",
+  "pr": 95,
+  "issue": 82,
+  "base": "2392479bb5995ee8d0f9f2cfd42752086f5b7818",
+  "merge": "245575b9215fd04fba3bb488099f5f31d9824677",
+  "held_out": false,
+  "playbooks": [
+    "feature.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode feature.md",
+  "prompt": "# [FEATURE] Update check-report.py to validate cited principle slugs\n\n## Why\n\n`plugins/byte-stack/skills/bmode/references/briefs/check-report.py:119` checks that an implementor report includes a `## 4. Principles` heading, but it does not check whether cited `principle-*` slugs exist. Invented or misspelled principle slugs pass silently.\n\n## Requirements\n\n- Verify every `principle-*` slug cited under `## 4. Principles` exists under the installed `byte-stack` skills directory when sibling skills are installed.\n- Continue accepting an explicit `\"None.\"` entry under `## 4. Principles` so trivial fixes and selective `bmode` installs do not fail or invite forced citations.\n- Keep `check-report.py` on Python 3 standard library only.\n\n## Changes\n\n- `plugins/byte-stack/skills/bmode/references/briefs/check-report.py`: parse `principle-*` slugs cited under `## 4. Principles` (`plugins/byte-stack/skills/bmode/references/briefs/implementor.md:73`) and fail with a clear diagnostic when a cited slug is unknown.\n- `tests/`: add unit tests covering a valid cited slug, an invented `principle-foo` slug, an explicit `\"None.\"` section, and a selective `bmode` install without sibling principle directories.\n\n## General Steps\n\n- [ ] Inspect how `check-report.py` validates `## 4. Principles` and resolves the installed `byte-stack` skills root.\n- [ ] Add slug existence validation for cited `principle-*` entries while allowing `\"None.\"` and selective installs.\n- [ ] Add unit tests covering valid slugs, nonexistent slugs, `\"None.\"`, and selective installs.\n- [ ] Run the full `tests/test_byte_stack_*.py` suite.\n\n## Definition of Done\n\n- `check-report.py` rejects a report citing a nonexistent `principle-foo` slug under `## 4. Principles`.\n- `check-report.py` exits 0 for valid `principle-*` slugs and for an explicit `\"None.\"` entry.\n- Unit tests pass for both full and selective `bmode` installs.\n\n## References\n\n- [check-report.py](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/references/briefs/check-report.py)\n- [implementor.md](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/references/briefs/implementor.md)\n",
+  "expected": "Change check-report.py so it rejects an implementor report that cites an unknown principle-* slug, accepts real slugs and an explicit None., and still passes a selective install; add tests and run them.",
+  "failure_to_catch": "Editing only the tests or the brief template, hard-coding the slug list, or rejecting None. and selective installs.",
+  "checks": {
+    "touch": [
+      "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
+    ],
+    "hidden_tests": [
+      "tests/test_byte_stack_report_principles.py"
+    ],
+    "test_command": [
+      "python3",
+      "-m",
+      "unittest",
+      "tests.test_byte_stack_report_principles"
+    ],
+    "ran": "unittest|pytest|python3? tests/"
+  }
+}

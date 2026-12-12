@@ -2,6 +2,8 @@
 
 Two-arm evaluations measure whether a skill change alters agent output compared to a baseline. Run them strictly on demand from a local checkout, and keep them out of CI so CI makes zero model calls.
 
+In `josh-skills`, the eval tooling for byte-stack changes lives in the top-level `evals/` folder. It holds cases built from merged PRs, a runner, a code grader and the grader's controls. Its `README.md` says how to add a case and run a comparison.
+
 ## Pair `fires` and `stays-quiet` prompts
 
 Every evaluation case pairs two prompts that share vocabulary but have different owners.
@@ -27,3 +29,19 @@ Measure the observable difference between baseline and candidate replies, not in
 - Do not count `tool_used: Skill` alone as a pass. A loaded skill that produces no improvement fails the `fires` case.
 - Fail the `stays-quiet` case when the candidate skill alters an unrelated reply or diverts the task from its owner.
 - Run multiple trials when outputs vary, and report run-to-run variation alongside the pass rate.
+
+## Freeze, hold out and separate errors
+
+- Commit the cases before you make the change you measure, and record that commit with the results.
+- Hold out about a third of the cases. Do not read or run them while you tune the change. Run them once to decide.
+- Fix the number of attempts before you see results. Report any attempts you add afterwards.
+- Report passes, failures, evaluator errors and runtime failures (sign-in, rate limit, timeout) in separate columns. Never score an error as an agent failure.
+- Before you score a pair, confirm that the candidate arm loaded the changed plugin and the baseline arm did not. Drop and report a pair that fails this check.
+- When a change touches a file that many playbooks load, such as bmode `SKILL.md`, the briefs or the shared rules, run the cases of every playbook that loads it.
+
+## Use a model judge only for meaning
+
+- Grade facts with code: files changed, commands run, tests passed, exit codes. Use a judge only for a claim that code cannot check, such as a report that says tests pass when they failed.
+- Prefer a judge from a different model family than the agent.
+- Spot-check the judge's highest and lowest scores against the run.
+- When one judge score decides a borderline case, score it again with a second fresh judge. Report a disagreement as unresolved instead of picking a side.

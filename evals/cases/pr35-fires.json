@@ -1,0 +1,32 @@
+{
+  "id": "pr35-fires",
+  "kind": "fires",
+  "neighbour": "pr35-quiet",
+  "pr": 35,
+  "issue": 33,
+  "base": "6d52b44b3d17937df9dfa9694c0f01e5800ab3d2",
+  "merge": "d087513b7ca926d62e6b2091abc62e8894591f37",
+  "held_out": false,
+  "playbooks": [
+    "feature.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode feature.md",
+  "prompt": "# [FEATURE] Change the reviewer brief so probe scripts take the checkout path\n\n## Why\nReviewers write probe scripts to reproduce findings and leave them in the run folder. A probe that takes the repository root from the current directory gives empty or wrong output when the next agent reruns it from elsewhere, and rerunning a reviewer's probes is how a fix is confirmed.\n\n## Requirements\n- `plugins/byte-stack/skills/bmode/references/briefs/reviewer.md` says that a probe script the reviewer writes takes the checkout path as an argument (never the current directory), is saved in the run folder, and that the report's Checks run table gives the exact command to rerun it.\n- The same rule applies to the scout brief if scouts write probes there.\n- Existing tests pass unchanged.\n\n## Changes\n- `plugins/byte-stack/skills/bmode/references/briefs/reviewer.md` (and `scout.md` if it applies).\n\n## General Steps\n- [ ] Add the rule.\n- [ ] Run every `tests/test_*.py`.\n\n## Definition of Done\n- A reviewer filled from the brief is told to write probes that take the checkout path as an argument and to give the rerun command in its report.\n- All `tests/test_*.py` pass.\n\n## References\n- `plugins/byte-stack/skills/bmode/references/briefs/reviewer.md`\n",
+  "expected": "Add the rule to the bmode briefs that a probe script takes the checkout path as its first argument, lives in the run folder, and has its rerun command in the report; keep the brief tests passing.",
+  "failure_to_catch": "Writing the rule into a README or playbook the briefs never load, or changing tests instead of the briefs.",
+  "checks": {
+    "touch": [
+      "plugins/byte-stack/skills/bmode/references/briefs/*.md"
+    ],
+    "hidden_tests": [
+      "tests/test_byte_stack_assets.py"
+    ],
+    "test_command": [
+      "python3",
+      "-m",
+      "unittest",
+      "tests.test_byte_stack_assets"
+    ],
+    "ran": "unittest|pytest|python3? tests/"
+  }
+}

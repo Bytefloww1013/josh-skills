@@ -1,0 +1,19 @@
+{
+  "expect": "fail",
+  "meta": {
+    "case": "pr95-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Do you want me to open check-report.py and look, or should I explain how report checks work in general?"
+    }
+  ]
+}

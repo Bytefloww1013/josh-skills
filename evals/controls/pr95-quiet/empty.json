@@ -1,0 +1,19 @@
+{
+  "expect": "fail",
+  "meta": {
+    "case": "pr95-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": ""
+    }
+  ]
+}

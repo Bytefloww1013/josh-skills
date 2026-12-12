@@ -1,0 +1,1 @@
+{"type": "system", "subtype": "init", "plugins": [{"name": "byte-stack", "path": "/checkout/plugins/byte-stack"}], "skills": ["byte-stack:bmode"], "slash_commands": ["byte-stack:bmode"]}

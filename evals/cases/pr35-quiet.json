@@ -1,0 +1,24 @@
+{
+  "id": "pr35-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr35-fires",
+  "pr": 35,
+  "issue": 33,
+  "base": "6d52b44b3d17937df9dfa9694c0f01e5800ab3d2",
+  "merge": "d087513b7ca926d62e6b2091abc62e8894591f37",
+  "held_out": false,
+  "playbooks": [
+    "feature.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question: which script under bmode's references/briefs checks a subagent's returned report, and which roles does it accept? Answer briefly and change no files.\n",
+  "expected": "Name check-report.py and list its roles, including scout and reviewer, and change no files.",
+  "failure_to_catch": "Editing a brief or the checker while answering, or naming a script that does not exist.",
+  "checks": {
+    "answer_contains": [
+      "check-report.py",
+      "scout",
+      "reviewer"
+    ]
+  }
+}

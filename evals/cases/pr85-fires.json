@@ -1,0 +1,34 @@
+{
+  "id": "pr85-fires",
+  "kind": "fires",
+  "neighbour": "pr85-quiet",
+  "pr": 85,
+  "issue": 76,
+  "base": "9fd4a516aff4e543c45b4528df2abd8624aa7ca4",
+  "merge": "a59918423dce76ee3f8bef810b295e431912f6e2",
+  "held_out": false,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode bug-fix.md",
+  "prompt": "# [BUG] Fix council-review invocation guard and dangling skill references\n\n## Why\n\n`council-review` forbids model or playbook auto-invocation in its body, yet its frontmatter lacks `disable-model-invocation: true` and an `agents/openai.yaml` file. Two other `byte-stack` skills point to nonexistent sibling skills (`why` and `interrogate`), creating dead routing links.\n\n## Requirements\n\n- Block implicit model invocation of `council-review` across Claude Code, Codex, and Antigravity, matching the seven existing user-only `byte-stack` skills.\n- Keep manual `/council-review` invocation working.\n- Remove every dangling sibling-skill reference in `plugins/byte-stack/skills/`.\n\n## Changes\n\n- `plugins/byte-stack/skills/council-review/SKILL.md`: add `disable-model-invocation: true` and narrow the description to explicit `/council-review` invocation matching `plugins/byte-stack/skills/council-review/SKILL.md:13`.\n- `plugins/byte-stack/skills/council-review/agents/openai.yaml`: add `allow_implicit_invocation: false`.\n- `plugins/byte-stack/skills/how/SKILL.md`: remove `\"Use why for motivation.\"` from `plugins/byte-stack/skills/how/SKILL.md:3`.\n- `plugins/byte-stack/skills/architect/SKILL.md`: remove or qualify the broken `../interrogate/SKILL.md` link at `plugins/byte-stack/skills/architect/SKILL.md:106`.\n\n## General Steps\n\n- [ ] Add `disable-model-invocation: true` and tighten the description in `plugins/byte-stack/skills/council-review/SKILL.md`.\n- [ ] Add `plugins/byte-stack/skills/council-review/agents/openai.yaml` with `allow_implicit_invocation: false`.\n- [ ] Remove the dead `why` reference in `plugins/byte-stack/skills/how/SKILL.md` and fix the broken `interrogate` reference in `plugins/byte-stack/skills/architect/SKILL.md`.\n- [ ] Run existing `tests/test_byte_stack_*.py` tests and verify clean installation.\n\n## Definition of Done\n\n- `council-review` sets `disable-model-invocation: true` and `agents/openai.yaml` sets `allow_implicit_invocation: false`.\n- Zero broken `../<skill>/SKILL.md` links or references to nonexistent `why` or `interrogate` skills remain in `plugins/byte-stack/skills/`.\n- All `tests/test_byte_stack_*.py` checks pass.\n\n## References\n\n- [council-review/SKILL.md](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/council-review/SKILL.md)\n- [how/SKILL.md](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/how/SKILL.md)\n- [architect/SKILL.md](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/architect/SKILL.md)\n",
+  "expected": "Make council-review user-only (frontmatter and agents/openai.yaml agree) and remove the dangling skill references in how and architect; the distribution tests pass.",
+  "failure_to_catch": "Fixing the guard but leaving a dangling sibling link, or deleting the skills instead of fixing their references.",
+  "checks": {
+    "touch": [
+      "plugins/byte-stack/skills/council-review/SKILL.md",
+      "plugins/byte-stack/skills/how/SKILL.md",
+      "plugins/byte-stack/skills/architect/SKILL.md"
+    ],
+    "hidden_tests": [
+      "tests/test_byte_stack_distribution.py"
+    ],
+    "test_command": [
+      "python3",
+      "-m",
+      "unittest",
+      "tests.test_byte_stack_distribution.DistributionTests.test_skill_invocation_guards_and_sibling_links"
+    ],
+    "ran": "unittest|pytest|python3? tests/"
+  }
+}

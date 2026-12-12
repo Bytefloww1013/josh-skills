@@ -1,0 +1,22 @@
+{
+  "id": "pr99-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr99-fires",
+  "pr": 99,
+  "issue": 96,
+  "base": "f6bae686bc15c0fc252808eb315bb0f982f656e9",
+  "merge": "5b3dca888a177a0f9320682ea11ca6c5a9b6c4f9",
+  "held_out": true,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question: which test method in tests/test_byte_stack_distribution.py checks the shipped byte-stack package for forbidden terms? Name it and change no files.\n",
+  "expected": "Name test_active_package_terms_and_paths and change no files.",
+  "failure_to_catch": "Running and fixing the failing test while answering, or naming a test that does not exist.",
+  "checks": {
+    "answer_contains": [
+      "test_active_package_terms_and_paths"
+    ]
+  }
+}
