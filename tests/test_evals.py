@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -579,6 +580,7 @@ class BehaviourChecks(unittest.TestCase):
 
     @unittest.skipUnless(has_commits("6d52b44b3d17937df9dfa9694c0f01e5800ab3d2", "5b3dca888a177a0f9320682ea11ca6c5a9b6c4f9"),
                          "the case commits are not in this clone (fetch full history)")
+    @unittest.skipUnless(shutil.which("rg"), "the pr99 check runs the repo's term test, which calls ripgrep (rg)")
     def test_check_cases_passes_every_case_without_calling_an_agent_cli(self):
         with tempfile.TemporaryDirectory() as stubs:
             marker = Path(stubs) / "called"

@@ -30,6 +30,8 @@ def term_test(root):
     """'pass' when the term method ran and passed, 'fail' when it ran and an assertion failed, and
     'error' when it did not run to either."""
     code, out = run([sys.executable, "-m", "unittest", "-v", TEST], root, timeout=120)
+    if "FileNotFoundError" in out and "'rg'" in out:
+        raise CheckBroken("the pr99 check needs ripgrep (rg) where the check runs: the term test calls it")
     ran = re.search(r"^Ran (\d+) tests? in ", out, re.M)
     if not ran or ran.group(1) == "0":
         return "error"
