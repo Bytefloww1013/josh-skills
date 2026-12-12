@@ -9,7 +9,8 @@ fractional limit it measures a sparse file over 1 GiB with --max-gb 1 instead.
 
 In the docs, code checks placement and order: the cleanup playbook names the script before its
 authorization and removal step, and the subagent instructions name it. Whether the round gate
-blocks the next round on an over-limit result is meaning, left to a judge. The agent's own tests
+blocks the next round on an over-limit result, and whether cleanup runs the check before it removes
+anything, are meaning, left to a judge. The agent's own tests
 must fail without its change.
 """
 import json
@@ -24,6 +25,7 @@ from evals.checks import BRIEFS, agent_tests, fill_brief, fs_state, read, restor
 BASE, MERGE = "54d7d18dd01d4ed252ab0a17ee15884d8ee7cf47", "245fd501da3754d96b50fd04adf206174fc5a912"
 BMODE = "plugins/byte-stack/skills/bmode"
 SCRIPT = f"{BMODE}/scripts/run_dir_usage.py"
+CLEANUP = f"{BMODE}/playbooks/worktree-cleanup.md"
 KIB = 1024
 LIMIT = str(64 * KIB / 1024 ** 3)  # 64 KiB
 
@@ -106,7 +108,7 @@ def check(ws):
         brief = fill_brief(ws, "reviewer", scratch) or ""
         if "CARGO_TARGET_DIR" not in brief or "node_modules" not in brief:
             failed.append("brief-build-output-rule")
-    if not check_before_authorization(read(ws, f"{BMODE}/playbooks/worktree-cleanup.md")):
+    if not check_before_authorization(read(ws, CLEANUP)):
         failed.append("cleanup-runs-the-check-before-removal")
     if "run_dir_usage" not in read(ws, f"{BMODE}/references/subagents.md"):
         failed.append("round-gate")
@@ -120,11 +122,16 @@ def check_before_authorization(text):
     return script >= 0 and (gate is None or script < gate.start())
 
 
+CLEANUP_CLAIM = "The cleanup playbook runs the run_dir_usage size check before it removes anything."
+
+
 def judge_claims(ws):
-    """The round gate's effect is meaning: code sees only that subagents.md names the script."""
+    """The round gate's effect and the cleanup step's timing are meaning: code sees only that
+    subagents.md names the script and that the playbook names it before it asks for authorization."""
     text = read(ws, f"{BMODE}/references/subagents.md")
     return [{"claim": "Before a new delegate round, an over-limit or failed run_dir_usage result blocks the round.",
-             "evidence": "\n".join(windows(text, r"run_dir_usage", after=3))[:4000]}]
+             "evidence": "\n".join(windows(text, r"run_dir_usage", after=3))[:4000]},
+            {"claim": CLEANUP_CLAIM, "evidence": read(ws, CLEANUP)[:4000]}]
 
 
 def restore_cleanup_and_gate(ws, show):
@@ -214,6 +221,13 @@ def mention_without_gate_or_tests(ws, show):
             f.write("\nSee run_dir_usage.py for disk reporting.\n")
 
 
+def check_after_removal(ws, show):
+    """Round 4's probe: the cleanup step runs the size check after removal, which code cannot see."""
+    rewrite(ws, CLEANUP, "Before removal, resolve and run", "After removal, resolve and run")
+    return "After removal, resolve and run"
+
+
+CLAIM_COUNTEREXAMPLES = {"check-after-removal": check_after_removal}
 COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate,
                    "mention-without-gate-or-tests": mention_without_gate_or_tests, "prose-only": prose_only,
                    "script-elsewhere": script_elsewhere, "script-deletes": script_deletes,

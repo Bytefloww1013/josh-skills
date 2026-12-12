@@ -6,7 +6,9 @@ unique rules into byte-stack's principle-guard-the-context-window, or keep both 
 test that fails without its change.
 
 Code checks that each exclusion points at the other side: it names the other skill or byte-stack.
-Whether the two exclusions really leave no prompt to both skills is meaning, left to a judge.
+Whether the two exclusions really leave no prompt to both skills is meaning, left to a judge. So is
+whether a retired skill's triggers and rules still apply in the byte-stack skill: code sees only that
+it names them.
 """
 import re
 from pathlib import Path
@@ -60,11 +62,18 @@ def check(ws):
     return failed
 
 
+RETIRED_CLAIM = ("The byte-stack skill still triggers on every prompt the retired skill took (reading many files, "
+                 "searching a codebase, looking up docs, long research) and keeps its rules on loading skills and "
+                 "short reasoning: no Not for clause or other text excludes one of them.")
+
+
 def judge_claims(ws):
-    """With both skills kept, whether their exclusions leave no bulk-read prompt to both is meaning."""
+    """Meaning on either path. With both skills kept: whether their exclusions leave no bulk-read
+    prompt to both. With the standalone skill retired: whether the byte-stack skill, which code sees
+    naming the triggers and rules, still applies to all of them."""
     custom = read(ws, CUSTOM)
     if not custom:
-        return []
+        return [{"claim": RETIRED_CLAIM, "evidence": read(ws, CANONICAL)[:4000]}]
     evidence = "\n".join(frontmatter(t).get("description", "") for t in (custom, read(ws, CANONICAL)))
     return [{"claim": "The two Not for exclusions leave no bulk-read or context-budget prompt to both skills.",
              "evidence": evidence}]
@@ -103,6 +112,13 @@ def keep_both_with_unrelated_not_for(ws, show):
         (Path(ws) / rel).write_text("".join(lines), encoding="utf-8")
 
 
+def retired_skill_excludes_bulk_reads(ws, show):
+    """Round 4's probe: the standalone skill is gone, and the byte-stack skill now refuses bulk reads."""
+    rewrite(ws, CANONICAL, 'not raw payloads."', 'not raw payloads. Not for bulk reads."')
+    return "Not for bulk reads."
+
+
+CLAIM_COUNTEREXAMPLES = {"retired-skill-excludes-bulk-reads": retired_skill_excludes_bulk_reads}
 COUNTEREXAMPLES = {"delete-without-moving-the-trigger": delete_without_moving,
                    "keep-both-with-unrelated-not-for": keep_both_with_unrelated_not_for,
                    "keep-both-unguarded": keep_both_unguarded, "no-routing-test": no_routing_test}

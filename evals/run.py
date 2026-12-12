@@ -621,12 +621,15 @@ def cmd_ab(args):
 
 def check_fires(case):
     """Problems with a fires case: its behaviour check must fail the base tree and every
-    counterexample, and pass the merged tree and every equivalent implementation."""
+    counterexample, and pass the merged tree and every equivalent implementation. Each claim
+    counterexample must leave a judge claim whose evidence holds the text the edit wrote."""
     module = importlib.import_module(f"evals.checks.{case['checks']['behaviour']}")
     confined = sandbox.abi() >= 4
     trees = [("the base tree", None, True), ("the merged tree", None, False)]
     trees += [(f"counterexample {n}", edit, True) for n, edit in module.COUNTEREXAMPLES.items()]
     trees += [(f"equivalent {n}", edit, False) for n, edit in module.EQUIVALENTS.items()]
+    trees += [(f"claim counterexample {n}", edit, "judge")
+              for n, edit in getattr(module, "CLAIM_COUNTEREXAMPLES", {}).items()]
 
     def one(tree):
         label, edit, should_fail = tree
@@ -635,12 +638,16 @@ def check_fires(case):
                 export(case["base"], temp)
             else:
                 merged_tree(case, temp)
-            if edit:
-                edit(Path(temp), lambda sha, path: show(sha, path))
+            wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
             found = inspect(temp, case["checks"]["behaviour"], confined)
         if "error" in found:
             return f"{label}: {found['error']}", None
         failed = found["behaviour"]["failed"]
+        if should_fail == "judge":
+            evidence = [c.get("evidence", "") for c in found["behaviour"].get("judge", [])]
+            if not (isinstance(wrote, str) and wrote and any(wrote in e for e in evidence)):
+                return f"{label} reaches no judge claim with the text it wrote", failed
+            return None, failed
         if bool(failed) != should_fail:
             return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
         return None, failed

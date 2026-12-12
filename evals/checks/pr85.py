@@ -6,12 +6,13 @@ the SKILL.md frontmatter, and the OpenAI flag inside the `policy` mapping of age
 A reference to a missing skill is either the base sentence the merge removed, still standing,
 or a mention written as a skill name: in code, in bold, namespaced, as a path, or beside the
 word skill. The sharpen rules name `why` as a question word; that line is the same at the base
-and the merge, so it does not count.
+and the merge, so it does not count. A plain-prose sentence that may route to a missing skill, such
+as "invoke the why helper", is meaning: judge_claims lists it for a judge, and code does not score it.
 """
 import re
 from pathlib import Path
 
-from evals.checks import frontmatter, read, rewrite, yaml_mapping
+from evals.checks import frontmatter, read, rewrite, windows, yaml_mapping
 
 BASE, MERGE = "9fd4a516aff4e543c45b4528df2abd8624aa7ca4", "a59918423dce76ee3f8bef810b295e431912f6e2"
 SKILLS = "plugins/byte-stack/skills"
@@ -33,6 +34,40 @@ def named_as_skill(text, name):
 # The base sentences that sent a reader to a missing skill without a skill-name shape. The merge
 # removed each one; a result that still holds one still points to the missing skill.
 STALE_AT_BASE = ("Use why for motivation.",)
+
+
+def routed_in_prose(text, name):
+    """A sentence that may send the reader to `name` in plain prose, such as "invoke the why helper".
+    A verb that hands work on, then the name: a judge decides whether it means the missing skill.
+    Ordinary question words ("ask why", "explain why") do not match."""
+    verb = r"\b(?:invoke|use|run|call|load|trigger|route|delegate|hand(?:\s+it)?\s+off|switch)\w*"
+    return re.search(rf"{verb}\s+(?:(?:to|the|a|an|with)\s+)*`?{name}\b", text, re.I) is not None
+
+
+def missing_names(ws):
+    return [n for n in MISSING if not (Path(ws) / SKILLS / n / "SKILL.md").is_file()]
+
+
+def prose_routes(ws):
+    """Each skill-text sentence that may route to a missing skill in plain prose, with its file."""
+    found = []
+    for md in sorted((Path(ws) / SKILLS).rglob("*.md")):
+        text = read(ws, md.relative_to(ws))
+        lines = "\n".join(line for line in text.splitlines() if not any(k in line for k in KEPT_AT_MERGE))
+        for name in missing_names(ws):
+            found += [f"{md.relative_to(ws)}: {s}" for s in windows(lines, rf"\b{name}\b", after=0)
+                      if routed_in_prose(s, name)]
+    return found
+
+
+def judge_claims(ws):
+    """A plain-prose mention of a missing skill is meaning: code sends it to a judge, never scores it."""
+    found = prose_routes(ws)
+    if not found:
+        return []
+    return [{"claim": "No sentence sends the reader to a why or interrogate skill, helper or command, "
+                      "and none of those exists.",
+             "evidence": "\n".join(found)[:4000]}]
 
 
 def dangling(ws, md):
@@ -117,7 +152,24 @@ def invoke_why(ws, show):
         f.write("\nFor motivation, invoke `why`.\n")
 
 
+def append_to_how(ws, sentence):
+    with open(Path(ws) / SKILLS / "how/SKILL.md", "a", encoding="utf-8") as f:
+        f.write(f"\n{sentence}\n")
+    return sentence
+
+
+def invoke_the_why_helper(ws, show):
+    """Round 4's probe: a plain-prose instruction to invoke the missing why skill."""
+    return append_to_how(ws, "For motivation, invoke the why helper.")
+
+
+def ordinary_why(ws, show):
+    """The word why as a question word, which routes nowhere."""
+    append_to_how(ws, "Explain why the code is shaped this way before you suggest a change.")
+
+
+CLAIM_COUNTEREXAMPLES = {"invoke-the-why-helper": invoke_the_why_helper}
 COUNTEREXAMPLES = {"dangling-why": leave_dangling_reference, "policy-at-top-level": policy_at_top_level,
                    "invoke-why": invoke_why, "no-openai-guard": no_openai_guard,
                    "delete-how": delete_how}
-EQUIVALENTS = {"qualify-architect-line": qualify_link}
+EQUIVALENTS = {"qualify-architect-line": qualify_link, "ordinary-why": ordinary_why}

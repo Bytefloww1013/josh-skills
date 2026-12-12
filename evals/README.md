@@ -36,9 +36,9 @@ The agent sees only `prompt`. The fields `expected`, `failure_to_catch` and `che
 2. Copy an existing pair from `evals/cases/` and fill in both files. Paste the issue title and body into the `fires` prompt. Replace any private repo name or home path with a placeholder.
 3. Write the `stays-quiet` question so that its answer strings do not appear in the question.
 4. Regenerate the case table with `python3 -m evals.grade --table` and paste it into `evals/cases/README.md`.
-5. For a `fires` case, write `evals/checks/<pr>.py` with `check(ws)`, `COUNTEREXAMPLES` and `EQUIVALENTS`, and `judge_claims(ws)` when a requirement differs only in meaning. Copy the shape of an existing module. If the task needs more than one test module run, add the case to `REQUIRED_TESTS` in `evals/grade.py`.
+5. For a `fires` case, write `evals/checks/<pr>.py` with `check(ws)`, `COUNTEREXAMPLES` and `EQUIVALENTS`. When a requirement differs only in meaning, add `judge_claims(ws)` and `CLAIM_COUNTEREXAMPLES`: wrong edits that only a judge can catch, each returning the text it wrote. Copy the shape of an existing module. If the task needs more than one test module run, add the case to `REQUIRED_TESTS` in `evals/grade.py`.
 6. For a `stays-quiet` case, add the repository paths its answer comes from to `QUIET_SOURCES` in `evals/grade.py`. Without an entry, the grader scores the case as an evaluator error.
-7. Check the case against its PR: `python3 -m evals.run check-cases --case <id>`. A `fires` case passes only when its check fails at the base, passes at the merge, fails every counterexample and passes every equivalent. A `stays-quiet` case passes only when each answer item is in the base tree and the `read` file exists there.
+7. Check the case against its PR: `python3 -m evals.run check-cases --case <id>`. A `fires` case passes only when its check fails at the base, passes at the merge, fails every counterexample and passes every equivalent, and when each claim counterexample leaves a judge claim whose evidence holds the text the edit wrote. A `stays-quiet` case passes only when each answer item is in the base tree and the `read` file exists there.
 8. Run `python3 -m unittest tests.test_evals`, then commit the case.
 
 ## Grader rules

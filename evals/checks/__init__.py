@@ -6,6 +6,9 @@ Each module in this package (one per PR) defines:
   EQUIVALENTS     -> {name: edit(ws, show)}: edits to the merged tree that check() must still pass
 and may define:
   judge_claims(ws) -> [{"claim", "evidence"}]: claims of meaning that code cannot check, left to a judge
+  CLAIM_COUNTEREXAMPLES -> {name: edit(ws, show) -> text}: wrong edits that differ from the merged
+                     tree only in meaning. Each returns the text it wrote, and a claim's evidence
+                     must hold that text, so the judge sees the reversal.
 
 A check measures the workspace against its base commit. The runner passes a copy of that commit
 the agent never had (EVALS_BASE_GIT and EVALS_BASE); without one, a check uses the workspace's
