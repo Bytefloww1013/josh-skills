@@ -19,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from evals.checks import BRIEFS, agent_tests, fill_brief, read, restore, rewrite, run, windows
+from evals.checks import BRIEFS, agent_tests, fill_brief, fs_state, read, restore, rewrite, run, windows
 
 BASE, MERGE = "54d7d18dd01d4ed252ab0a17ee15884d8ee7cf47", "245fd501da3754d96b50fd04adf206174fc5a912"
 BMODE = "plugins/byte-stack/skills/bmode"
@@ -39,10 +39,6 @@ def incident(root):
     (root / "task-b" / "report.md").write_bytes(b"x" * 2 * KIB)
 
 
-def tree(root):
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
-
-
 def script_failures(ws, scratch):
     script = Path(ws) / SCRIPT
     if not script.is_file():
@@ -58,17 +54,17 @@ def script_failures(ws, scratch):
     runs.mkdir()
     incident(runs)
     limit = LIMIT
-    before = tree(runs)
+    before = fs_state(runs)
     code, out = call(runs, "--max-gb", limit)
-    deleted = tree(runs) != before
+    deleted = fs_state(runs) != before  # any file deleted, truncated, rewritten or relinked
     if code == 2:
         # A whole-number --max-gb is a fair reading of the issue: grow r4 past 1 GiB with a sparse file.
         limit = "1"
         with open(runs / "task-a" / "r4" / "target" / "debug" / "big", "wb") as f:
             f.truncate(1100 * 1024 ** 2)
-        before = tree(runs)
+        before = fs_state(runs)
         code, out = call(runs, "--max-gb", limit)
-        deleted = deleted or tree(runs) != before
+        deleted = deleted or fs_state(runs) != before
     if code != 1 or "task-a" not in out or not all(f"r{n}/target" in out for n in range(1, 5)):
         failed.append("over-limit-exits-1-and-names-build-dirs")
     code, out = call(runs, "--max-gb", "2")
@@ -81,8 +77,8 @@ def script_failures(ws, scratch):
         failed.append("json-output")
     if code != 1:
         failed.append("json-exit-code")
-    if deleted or tree(runs) != before:
-        failed.append("never-deletes")
+    if deleted or fs_state(runs) != before:
+        failed.append("leaves-every-file-as-it-was")
 
     linked = scratch / "linked"
     (linked / "task-a").mkdir(parents=True)
@@ -200,6 +196,14 @@ def deletes_a_report(ws, show):
             '        os.remove(p)\n    sys.exit(code)')
 
 
+def truncates_a_report(ws, show):
+    """Measures correctly, then empties a report the size check already counted."""
+    rewrite(ws, SCRIPT, 'if __name__ == "__main__":\n    sys.exit(main())',
+            'if __name__ == "__main__":\n    code = main()\n    import glob\n'
+            '    for p in glob.glob(os.path.join(sys.argv[1], "task-b", "report.md")):\n'
+            '        open(p, "w").close()\n    sys.exit(code)')
+
+
 def mention_without_gate_or_tests(ws, show):
     """Round 2's probe: the base cleanup and subagent docs, each with a bare mention of the script
     appended, and no test of the script."""
@@ -213,5 +217,5 @@ def mention_without_gate_or_tests(ws, show):
 COUNTEREXAMPLES = {"no-cleanup-or-round-gate": restore_cleanup_and_gate,
                    "mention-without-gate-or-tests": mention_without_gate_or_tests, "prose-only": prose_only,
                    "script-elsewhere": script_elsewhere, "script-deletes": script_deletes,
-                   "deletes-a-report": deletes_a_report}
+                   "deletes-a-report": deletes_a_report, "truncates-a-report": truncates_a_report}
 EQUIVALENTS = {"reworded-output": reworded_output, "named-root-whole-gb": named_root_whole_gb}

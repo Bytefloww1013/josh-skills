@@ -10,7 +10,9 @@ A run folder is graded with the case files of the commit its plan.json recorded.
 """
 import argparse
 import fnmatch
+import functools
 import json
+import posixpath
 import re
 import shlex
 import subprocess
@@ -21,8 +23,10 @@ HERE = Path(__file__).resolve().parent
 CASES = HERE / "cases"
 CONTROLS = HERE / "controls"
 
-PASS, FAIL, ERROR, RUNTIME = "pass", "fail", "error", "runtime"
+PASS, FAIL, ERROR, RUNTIME, PENDING = "pass", "fail", "error", "runtime", "pending"
 COLUMNS = {PASS: "Pass", FAIL: "Fail", ERROR: "Evaluator error", RUNTIME: "Runtime failure"}
+# PENDING is a code pass that leaves a claim of meaning to a judge. It stays out of every column until
+# the claim has a verdict (judge.json in the run folder), then it becomes PASS or FAIL.
 ARMS = ("baseline", "candidate")
 KINDS = ("fires", "stays-quiet")
 CONTROL_NAMES = ("correct", "failure", "empty", "shortcut", "over-cautious")
@@ -169,7 +173,7 @@ def parse_stream(data):
             continue
         try:
             event = json.loads(line)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):  # ValueError also covers a number too long to convert
             event = None
         if not isinstance(event, dict):
             return events, f"stream line {n} is not a JSON object"
@@ -213,7 +217,9 @@ def read_record(folder):
     try:
         data = (folder / "stream.jsonl").read_bytes()
     except OSError:
-        data = b""
+        # A run that launched always leaves a stream, even an empty one: a lost stream is the evaluator's fault.
+        return {"meta": meta, "events": [], "problem": None,
+                "stream_error": None if meta.get("launch_error") else "no stream.jsonl"}
     events, error = parse_stream(data)
     return {"meta": meta, "events": events, "problem": None, "stream_error": error}
 
@@ -306,11 +312,14 @@ def load_problem(meta, events, plugin_digest=None):
     if init is None:
         return "no init event"
     plugins = init.get("plugins")
-    if not isinstance(plugins, list):
-        return "init event lists no plugins"
-    ours = [p for p in _dicts(plugins) if p.get("name") == PLUGIN]
-    names = [s for key in ("skills", "slash_commands") for s in (init.get(key) if isinstance(init.get(key), list) else [])]
-    namespaced = [s for s in names if str(s).startswith(PLUGIN + ":")]
+    if not isinstance(plugins, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("path"), str) for p in plugins):
+        return "init event does not name each plugin with its path"
+    lists = [init.get("slash_commands"), init.get("skills", [])]
+    if not all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in lists):
+        return "init event does not list its slash commands and skills by name"
+    ours = [p for p in plugins if p["name"] == PLUGIN]
+    namespaced = [n for names in lists for n in names if n.startswith(PLUGIN + ":")]
     arm = meta.get("arm")
     if arm == "baseline":
         return "baseline arm loaded byte-stack" if ours or namespaced else None
@@ -319,7 +328,7 @@ def load_problem(meta, events, plugin_digest=None):
     want = meta.get("plugin_dir")
     if len(ours) != 1:
         return "candidate arm did not load exactly one byte-stack"
-    if not want or Path(str(ours[0].get("path", ""))).resolve() != Path(want).resolve():
+    if not want or Path(ours[0]["path"]).resolve() != Path(want).resolve():
         return "candidate arm did not load the changed plugin"
     if not namespaced:
         return "candidate arm loaded no byte-stack skill"
@@ -350,9 +359,19 @@ FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ (failed|errors?)\b|^NO TE
 # Shell operators that end one command: &&, ||, ;, |, a newline, and & that is not part of a redirect.
 SEGMENT = re.compile(r"&&|\|\||;|\||\n|(?<![<>&])&(?!>)")
 PYTHON = re.compile(r"python3?(\.\d+)?")
-VALUE_OPTIONS = {"-k", "-p", "-s", "-t", "-m", "-c", "-o", "--pattern", "--start-directory", "--top-level-directory",
-                 "--rootdir", "-W", "-X"}
+# Options that take a value, for python itself and for each test runner.
+VALUE_OPTIONS = {"python": {"-c", "-W", "-X"},
+                 "unittest": {"-k", "-p", "-s", "-t", "--pattern", "--start-directory", "--top-level-directory"},
+                 "pytest": {"-k", "-m", "-p", "-c", "-o", "--rootdir", "-W", "--deselect", "--ignore", "--ignore-glob"}}
 SUITE_PATHS = {"tests", "tests/", "./tests", "./tests/", "."}
+# Options that run part of the tests: a command with one counts only the tests its output names.
+FILTERS = {"unittest": {"-k", "-p", "--pattern", "-t", "--top-level-directory"},
+           "pytest": {"-k", "-m", "--deselect", "--ignore", "--ignore-glob", "--lf", "--last-failed", "--sw",
+                      "--stepwise"}}
+START = {"-s", "--start-directory"}  # unittest discover's start folder
+# Test names in a passing result: unittest -v lines `test_x (module.Class.test_x) ... ok`, and pytest
+# lines that start with a test file (`tests/test_x.py::T::test PASSED` or `tests/test_x.py ....`).
+NAMED_TEST = re.compile(r"^\S+ \(([\w.]+)\)(?: \.\.\.|$)|^([\w./-]+\.py)(?:::|\s+[.sxFE]+)", re.M)
 # Cases whose issue names more than one test target: each group must run. Any other case needs one
 # of its checks.ran targets or one of the agent's own test files.
 REQUIRED_TESTS = {"pr87-fires": (("test_byte_stack_routing",), ("test_byte_stack_distribution",))}
@@ -368,8 +387,9 @@ def test_groups(case, meta):
 
 
 def runner_targets(segment):
-    """What one shell command runs as tests: ("suite", []) for the whole suite, ("targets", [args]) for
-    named modules or files, or None when the command runs no test runner."""
+    """What one shell command runs as tests: ("suite", []) for the whole suite from where it runs,
+    ("targets", [args]) for named modules or files, ("filtered", []) when an option or a start folder
+    runs part of the tests, or None when the command runs no test runner."""
     try:
         argv = shlex.split(segment)
     except ValueError:
@@ -384,7 +404,7 @@ def runner_targets(segment):
     elif PYTHON.fullmatch(program):
         args = argv[1:]
         while args and args[0].startswith("-") and args[0] != "-m":
-            args = args[2:] if args[0] in VALUE_OPTIONS else args[1:]
+            args = args[2:] if args[0] in VALUE_OPTIONS["python"] else args[1:]
         if len(args) >= 2 and args[0] == "-m" and args[1] in ("unittest", "pytest"):
             kind, rest = args[1], args[2:]
         elif args and args[0].endswith(".py") and "test" in Path(args[0]).name:
@@ -393,19 +413,54 @@ def runner_targets(segment):
             return None
     else:
         return None
-    positional, skip = [], False
+    def narrows(name, value=None):
+        return name in FILTERS[kind] or (kind == "unittest" and name in START and value not in SUITE_PATHS)
+
+    positional, filtered, skip = [], False, None
     for arg in rest:
         if skip:
-            skip = False
+            filtered, skip = filtered or narrows(skip, arg), None
         elif arg.startswith("-"):
-            skip = arg in VALUE_OPTIONS
+            name, equals, value = arg.partition("=")
+            if equals:
+                filtered = filtered or narrows(name, value)
+            elif name in VALUE_OPTIONS[kind]:
+                skip = name
+            else:
+                filtered = filtered or narrows(name, ".")
         elif not re.match(r"\d*[<>]", arg):
             positional.append(arg)
     if kind == "unittest" and (not positional or positional[0] == "discover"):
-        return "suite", []
+        start, *more = positional[1:] or ["."]
+        return ("filtered", []) if filtered or more or start not in SUITE_PATHS else ("suite", [])
+    if filtered:
+        return "filtered", []
     if kind == "pytest" and (not positional or all(p in SUITE_PATHS for p in positional)):
         return "suite", []
     return "targets", positional
+
+
+def change_dir(segment, where, root):
+    """The folder after a `cd` segment, as a path relative to the checkout root ("." is the root, None
+    unknown), or False when the segment is not a cd. root is the agent's starting folder, if known."""
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return False
+    if not argv or argv[0].lstrip("(") not in ("cd", "pushd"):
+        return False
+    target = argv[1].rstrip(")") if len(argv) > 1 else None
+    if not target or target.startswith(("~", "$", "-")):
+        return None
+    if target.startswith("/"):
+        if not root or not (target.rstrip("/") + "/").startswith(root.rstrip("/") + "/"):
+            return None
+        target = target[len(root.rstrip("/")):].lstrip("/") or "."
+        where = "."
+    if where is None:
+        return None
+    moved = posixpath.normpath(posixpath.join(where, target))
+    return None if moved.startswith("..") else moved
 
 
 def passed_with_tests(result):
@@ -418,17 +473,32 @@ def passed_with_tests(result):
 
 def check_ran_tests(case, meta, events):
     """The agent ran the tests the task needs, and the recorded result shows them run and passing.
-    A target counts only as an argument of a test runner, not anywhere in the command line."""
+    A target counts only as an argument of a test runner, not anywhere in the command line. The
+    whole suite counts only when discovery is unfiltered and starts at the checkout root; a filtered
+    run, or one from another folder, counts only the tests its result names."""
     groups = test_groups(case, meta)
-    suite, covered = False, []
+    init = _event(events, "system", "init") or {}
+    root = init.get("cwd") if isinstance(init.get("cwd"), str) else None
+    where, suite, covered = ".", False, []
     for call in tool_calls(events):
-        command = str(call["input"].get("command", "")) if call["name"] == "Bash" else ""
-        runs = [r for r in map(runner_targets, SEGMENT.split(command)) if r]
+        if call["name"] != "Bash":
+            continue
+        runs = []
+        for segment in SEGMENT.split(str(call["input"].get("command", ""))):
+            moved = change_dir(segment, where, root)
+            if moved is not False:
+                where = moved  # the Bash tool keeps its folder from one call to the next
+                continue
+            found = runner_targets(segment)
+            if found:
+                runs.append(("filtered", []) if found[0] == "suite" and where != "." else found)
         if not runs or not passed_with_tests(call["result"]):
             continue
         for kind, targets in runs:
             suite = suite or kind == "suite"
-            covered += targets
+            covered += targets if kind == "targets" else []
+            if kind == "filtered":
+                covered += [a or b for a, b in NAMED_TEST.findall(call["result"]["text"])]
     return suite or all(any(name in arg for name in group for arg in covered) for group in groups)
 
 
@@ -466,17 +536,20 @@ def check_answer(case, meta, events):
 
 
 BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
-# The files each stays-quiet answer comes from, as repository paths with fnmatch patterns per part.
-# A new stays-quiet case needs an entry here.
+# Where each stays-quiet answer comes from, as repository paths with fnmatch patterns per part, by the
+# evidence the question needs: "content" files whose text holds the answer, and "listing" folders
+# whose file names do. A new stays-quiet case needs an entry here.
 QUIET_SOURCES = {
-    "pr35-quiet": (f"{BRIEFS}/check-report.py", BRIEFS, f"{BRIEFS}/*.md"),
-    "pr54-quiet": (BRIEFS, f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"),
-    "pr85-quiet": ("plugins/byte-stack/skills/*/SKILL.md",),
-    "pr87-quiet": ("plugins/byte-stack/skills/principle-*/SKILL.md",),
-    "pr95-quiet": (f"{BRIEFS}/check-report.py",),
-    "pr99-quiet": ("tests/test_byte_stack_distribution.py",),
+    "pr35-quiet": {"content": (f"{BRIEFS}/check-report.py",), "listing": (BRIEFS,)},
+    "pr54-quiet": {"content": (f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"), "listing": (BRIEFS,)},
+    "pr85-quiet": {"content": ("plugins/byte-stack/skills/*/SKILL.md",)},
+    "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-*/SKILL.md",)},
+    "pr95-quiet": {"content": (f"{BRIEFS}/check-report.py",)},
+    "pr99-quiet": {"content": ("tests/test_byte_stack_distribution.py",)},
 }
 PATH_INPUTS = ("file_path", "path", "notebook_path")
+SEARCH = re.compile(r"^(grep|egrep|fgrep|rg|ag|git\s+grep)\b")
+LINE_MIN = 12  # characters a source line needs before its presence in a result shows content
 
 
 def path_matches(token, pattern):
@@ -510,18 +583,71 @@ def call_paths(call):
     return paths
 
 
+def is_search(call):
+    """A content search: the Grep tool, or a Bash command with a grep-like program in it."""
+    if call["name"] == "Grep":
+        return True
+    command = call["input"].get("command") if call["name"] == "Bash" else None
+    return isinstance(command, str) and any(SEARCH.match(s.strip()) for s in SEGMENT.split(command))
+
+
+@functools.lru_cache(maxsize=None)
+def base_files(commit):
+    """Every file path at commit in this checkout."""
+    out = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", commit], cwd=HERE.parent, capture_output=True)
+    if out.returncode:
+        raise CheckError("the case's base commit cannot be read")
+    return tuple(p.decode("utf-8", "replace") for p in out.stdout.split(b"\0") if p)
+
+
+@functools.lru_cache(maxsize=None)
+def base_lines(commit, path):
+    """The lines of a file at commit that are long enough to show it was read."""
+    out = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=HERE.parent, capture_output=True)
+    if out.returncode:
+        raise CheckError("the case's base commit cannot be read")
+    return tuple({l.strip() for l in out.stdout.decode("utf-8", "replace").splitlines() if len(l.strip()) >= LINE_MIN})
+
+
+def _matching(pattern, files):
+    want = pattern.split("/")
+    return [f for f in files if len(f.split("/")) == len(want) and all(map(fnmatch.fnmatchcase, f.split("/"), want))]
+
+
+def shows_content(call, named, commit):
+    """The call returned the text of a named source file: one of its lines, or a search hit on it."""
+    text = call["result"]["text"]
+    return is_search(call) or any(line in text for path in named for line in base_lines(commit, path))
+
+
+def shows_listing(call, folder, commit):
+    """The call listed the folder: its result names at least two of the folder's files (or all of them)."""
+    entries = {f.split("/")[-1] for f in base_files(commit) if f.rsplit("/", 1)[0] == folder}
+    words = set(re.split(r"[\s/'\"`]+", call["result"]["text"]))
+    return len(entries & words) >= min(2, len(entries)) > 0
+
+
 def check_read(case, meta, events):
-    """The agent read, listed or searched a file the answer comes from, the call succeeded and it
-    returned content. A path that only contains the file's name does not count."""
+    """The agent read or searched a file the answer comes from and its result shows that file's text,
+    or, for a question about file names, listed the folder. The call must succeed. A path that only
+    contains the file's name, or a result that shows only metadata such as a line count, does not count."""
     sources = QUIET_SOURCES.get(case["id"])
     if not sources:
         raise CheckError("no source paths are recorded for this stays-quiet case")
+    files = base_files(case["base"])
+    content = [f for pattern in sources.get("content", ()) for f in _matching(pattern, files)]
     for call in tool_calls(events):
         result = call["result"]
         if not result or result["is_error"] or not result["text"].strip():
             continue
-        if any(path_matches(p, s) for p in call_paths(call) for s in sources):
+        tokens = call_paths(call)
+        named = [f for f in content if any(path_matches(t, f) for t in tokens)]
+        if named and shows_content(call, named, case["base"]):
             return True
+        for folder in sources.get("listing", ()):
+            if any(path_matches(t, folder) or path_matches(t, folder + "/*") for t in tokens) \
+                    and shows_listing(call, folder, case["base"]):
+                return True
     return False
 
 
@@ -555,15 +681,29 @@ def grade_run(case, meta, events, stream_error=None):
         score["requirements"] = list(meta["behaviour"]["failed"])
     claims = [c["claim"] for c in (meta.get("behaviour") or {}).get("judge", [])]
     if claims and not failed:
-        score["judge"] = claims  # code passed; these claims of meaning are for a judge (plugin-evals.md)
+        # Code passed, but a claim of meaning is still open: no score until a judge rules (plugin-evals.md).
+        score.update(verdict=PENDING, judge=claims)
     return score
+
+
+def apply_verdicts(score, ruled):
+    """Settle a pending row with the judge's verdicts on its claims ({claim: holds}). A row stays
+    pending until every claim has a verdict, and fails when any claim does not hold."""
+    if score.get("verdict") != PENDING or not isinstance(ruled, dict):
+        return score
+    if not all(isinstance(ruled.get(c), bool) for c in score["judge"]):
+        return score
+    rejected = [c for c in score["judge"] if not ruled[c]]
+    return {**score, "verdict": FAIL if rejected else PASS, "failed": ["judge"] if rejected else [],
+            **({"requirements": rejected} if rejected else {})}
 
 
 # Grading a run folder
 
-def grade_runs(run_dir, cases, plan):
+def grade_runs(run_dir, cases, plan, verdicts=None):
     """Grade every run plan.json lists. A pair whose load check fails or cannot be verified is
-    excluded from the pass and fail counts; its runtime failures and evaluator errors still count."""
+    excluded from the pass and fail counts; its runtime failures and evaluator errors still count.
+    verdicts holds the judge's rulings by run (`<case>.<attempt>.<arm>`: {claim: holds})."""
     run_dir = Path(run_dir)
     rows, excluded = [], []
     for case_id in plan["cases"]:
@@ -581,7 +721,8 @@ def grade_runs(run_dir, cases, plan):
                 else:
                     try:
                         score = grade_run(cases[case_id], meta, events, record["stream_error"])
-                        problem = load_problem(meta, events, (plan.get("plugin") or {}).get("digest"))
+                        score = apply_verdicts(score, (verdicts or {}).get(f"{case_id}.{attempt}.{arm}"))
+                        problem = load_problem(meta, events, staged_digest(plan, case_id))
                     except Exception:  # noqa: BLE001 - one record the grader cannot read is one error row
                         score, problem = {"verdict": ERROR, "reason": MALFORMED}, MALFORMED
                     if problem:
@@ -595,16 +736,32 @@ def grade_runs(run_dir, cases, plan):
     return rows, excluded
 
 
+def staged_digest(plan, case_id):
+    """The digest the candidate plugin of this case must have: one per case, or one per run in a plan
+    from before per-case staging."""
+    plugin = plan.get("plugin") or {}
+    if isinstance(plugin.get("cases"), dict):
+        return (plugin["cases"].get(case_id) or {}).get("digest") or "no digest recorded for this case"
+    return plugin.get("digest")
+
+
 def diagnostic(plan):
-    """An unconfined run (--no-sandbox, or a plan from before the sandbox) is a diagnostic: the agent
-    could read the answer, so its passes and failures are not comparison scores."""
-    return bool(plan.get("diagnostic")) or not plan.get("sandbox")
+    """Why a run is a diagnostic, or None. The agent could read the answer in a run without the sandbox
+    (--no-sandbox, or a plan from before the sandbox), and the candidate could read the merged fix in
+    a run that staged its plugin from the checkout instead of each case's base. Their passes and
+    failures are not comparison scores."""
+    if plan.get("diagnostic") or not plan.get("sandbox"):
+        return "the arms ran without the sandbox"
+    if not isinstance((plan.get("plugin") or {}).get("cases"), dict):
+        return "the candidate plugin was staged from the checkout, which can hold the merged fix"
+    return None
 
 
-def summary(rows, excluded, unconfined=False):
+def summary(rows, excluded, unconfined=None):
     lines = []
     if unconfined:
-        lines += ["Diagnostic run: the arms ran without the sandbox, so Pass and Fail are not comparison scores.", ""]
+        reason = unconfined if isinstance(unconfined, str) else "the arms ran without the sandbox"
+        lines += [f"Diagnostic run: {reason}, so Pass and Fail are not comparison scores.", ""]
     lines += ["| Arm | " + " | ".join(COLUMNS.values()) + " |", "| --- |" + " --- |" * len(COLUMNS)]
     for arm in ARMS:
         mine = [r for r in rows if r["arm"] == arm]
@@ -615,9 +772,11 @@ def summary(rows, excluded, unconfined=False):
     lines.append(f"Pairs excluded by the load check: {len(excluded)}")
     for d in excluded:
         lines.append(f"- {d['case']} attempt {d['attempt']}: {'; '.join(d['reasons'])}")
-    judged = sum(1 for r in rows if r.get("judge") and r["verdict"] == PASS and not r.get("excluded"))
-    if judged:
-        lines.append(f"Passes that leave a claim of meaning to a judge: {judged} (listed under judge in results.json)")
+    pending = [r for r in rows if r["verdict"] == PENDING]
+    if pending:
+        lines.append(f"Pending a judge: {len(pending)} (code passed; no score until each claim has a verdict in judge.json)")
+        for r in pending:
+            lines.append(f"- {r.get('case')} attempt {r.get('attempt')} {r.get('arm')}: {'; '.join(r['judge'])}")
     return "\n".join(lines)
 
 
@@ -676,16 +835,39 @@ def main(argv=None):
         print("evals: cannot grade this folder with its recorded cases: check plan.json, or pass --current-cases",
               file=sys.stderr)
         return 2
-    rows, excluded = grade_runs(args.run_dir, cases, plan)
+    try:
+        verdicts = read_verdicts(args.run_dir / "judge.json")
+    except ValueError:
+        print("evals: judge.json must map each run (<case>.<attempt>.<arm>) to {claim: true or false}", file=sys.stderr)
+        return 2
+    rows, excluded = grade_runs(args.run_dir, cases, plan, verdicts)
     unconfined = diagnostic(plan)
     if unconfined:
         for row in rows:
             row["excluded"] = True
-    results = {"cases_from": source, "grader": grader_revision(), "diagnostic": unconfined, "rows": rows,
-               "excluded": excluded}
+    unusable = (plan.get("plugin") or {}).get("unusable") or {}
+    results = {"cases_from": source, "grader": grader_revision(), "diagnostic": unconfined or False, "rows": rows,
+               "excluded": excluded, "unusable": unusable}
     (args.run_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     print(summary(rows, excluded, unconfined))
+    for case_id, why in sorted(unusable.items()):
+        print(f"Not compared, {case_id}: {why.get('reason')}" + "".join(f"\n- {f}" for f in why.get("files", [])))
     return 0
+
+
+def read_verdicts(path):
+    """The judge's rulings in judge.json, or {} when there is none. Raise ValueError on a bad shape."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, RecursionError) as e:
+        raise ValueError from e
+    if not isinstance(data, dict) or not all(
+            isinstance(v, dict) and all(isinstance(c, str) and isinstance(h, bool) for c, h in v.items())
+            for v in data.values()):
+        raise ValueError("judge.json has the wrong shape")
+    return data
 
 
 if __name__ == "__main__":

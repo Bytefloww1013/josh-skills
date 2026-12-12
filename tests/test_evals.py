@@ -47,6 +47,24 @@ def tool_result(n, text, is_error=False):
 
 OK_RUN = "Ran 4 tests in 0.2s\n\nOK"
 
+CASES = grade.load_cases()
+CASE_COMMITS = has_commits(*sorted({s for c in CASES.values() for s in (c["base"], c["merge"])}))
+NEEDS_CASE_COMMITS = unittest.skipUnless(CASE_COMMITS, "the case commits are not in this clone (fetch full history)")
+NOTE = "plugins/byte-stack/skills/bmode/references/eval-note.md"
+# A change under evaluation that applies at every case base: it adds one file to the plugin.
+NOTE_PATCH = (f"diff --git a/{NOTE} b/{NOTE}\nnew file mode 100644\n--- /dev/null\n+++ b/{NOTE}\n"
+              "@@ -0,0 +1 @@\n+A change under evaluation.\n").encode()
+
+
+def source_text(case_id):
+    """What a successful Read of the case's QUIET_SOURCE file returns: its text at the case base."""
+    return base_source(case_id, QUIET_SOURCE[case_id].removeprefix("/ws/"))
+
+
+def base_source(case_id, rel):
+    """A file's text at the case's base commit."""
+    return run.show(CASES[case_id]["base"], rel).decode()
+
 
 def bash(command, output=OK_RUN, is_error=False, n=1):
     return [call(n, "Bash", {"command": command})] + ([] if output is None else [tool_result(n, output, is_error)])
@@ -114,12 +132,13 @@ class GraderControls(unittest.TestCase):
         cases = grade.load_cases()
         rows, surprises = grade.score_controls(cases)
         self.assertEqual(surprises, [])
-        for case_id in {r[0] for r in rows}:
-            names = {r[1] for r in rows if r[0] == case_id}
-            self.assertEqual(names, set(grade.CONTROL_NAMES), case_id)
-        self.assertEqual({cases[r[0]]["kind"] for r in rows}, set(grade.KINDS))
+        complete = {case_id for case_id in {r[0] for r in rows}
+                    if set(grade.CONTROL_NAMES) <= {r[1] for r in rows if r[0] == case_id}}
+        self.assertEqual({cases[c]["kind"] for c in complete}, set(grade.KINDS))  # the five for each kind
+        self.assertIn((grade.PENDING, grade.PENDING), {(r[2], r[3]) for r in rows})
 
 
+@NEEDS_CASE_COMMITS
 class QuietAnswers(unittest.TestCase):
     """Finding 5: a quiet answer must name exactly the expected set, after a successful source read."""
 
@@ -129,7 +148,7 @@ class QuietAnswers(unittest.TestCase):
     def grade(self, case, text, read=True):
         events = []
         if read:
-            events = [call(1, "Read", {"file_path": QUIET_SOURCE[case["id"]]}), tool_result(1, "source")]
+            events = [call(1, "Read", {"file_path": QUIET_SOURCE[case["id"]]}), tool_result(1, source_text(case["id"]))]
         return grade.grade_run(case, {"changed_files": []}, events + [result(text)])
 
     def test_the_correct_answer_passes_for_every_case(self):
@@ -172,7 +191,7 @@ class QuietAnswers(unittest.TestCase):
 
     def test_a_quiet_answer_that_changes_files_fails(self):
         case = self.cases["pr87-quiet"]
-        events = [call(1, "Read", {"file_path": QUIET_SOURCE["pr87-quiet"]}), tool_result(1, "ok"),
+        events = [call(1, "Read", {"file_path": QUIET_SOURCE["pr87-quiet"]}), tool_result(1, source_text("pr87-quiet")),
                   result("ANSWER: principle-guard-the-context-window")]
         self.assertEqual(grade.grade_run(case, {"changed_files": ["a"]}, events)["failed"], ["no-changes"])
 
@@ -480,11 +499,11 @@ class Credentials(unittest.TestCase):
 class CandidatePlugin(unittest.TestCase):
     def test_the_candidate_loads_a_copy_outside_this_checkout(self):
         with tempfile.TemporaryDirectory() as temp:
-            staged = run.stage_plugin(run.PLUGIN_DIR, temp)
+            staged = run.stage_plugin(ROOT / run.PLUGIN_PATH, temp)
             self.assertFalse(staged.resolve().is_relative_to(ROOT))
-            self.assertEqual(run.digest(staged), run.digest(run.PLUGIN_DIR))
+            self.assertEqual(run.digest(staged), run.digest(ROOT / run.PLUGIN_PATH))
             (staged / "README.md").write_text("changed")
-            self.assertNotEqual(run.digest(staged), run.digest(run.PLUGIN_DIR))
+            self.assertNotEqual(run.digest(staged), run.digest(ROOT / run.PLUGIN_PATH))
             case = grade.load_cases()["pr95-fires"]
             args = type("Args", (), {"model": "m", "max_budget_usd": 1})()
             cmd = run.claude_command(case, "candidate", args, staged)
@@ -682,7 +701,7 @@ class BaseCommit(unittest.TestCase):
         args = type("Args", (), {"model": "m", "max_budget_usd": 1, "timeout": 120})()
         with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": secrets["env"]}):
             meta = run.run_arm(case, "baseline", 1, args, Path(out),
-                               {"binary": stub, "oauth": oauth, "confined": LANDLOCK, "snapshot": None})
+                               {"binary": stub, "oauth": oauth, "confined": LANDLOCK, "snapshots": {}})
             written = (Path(out) / "pr95-quiet.1.baseline" / "meta.json").read_text()
         self.assertEqual(meta.get("changed_files"), ["agent.txt"], meta)
         for value in secrets.values():
@@ -715,6 +734,7 @@ class TestRunsWithResults(unittest.TestCase):
             "cd /ws && python3 -m unittest -v tests.test_byte_stack_report_principles 2>&1 | tail -5")))
 
 
+@NEEDS_CASE_COMMITS
 class QuietSources(unittest.TestCase):
     """Round 2 finding 6: the quiet read must be of the answer's source file, by path."""
 
@@ -728,13 +748,13 @@ class QuietSources(unittest.TestCase):
 
     def test_a_read_of_the_source_passes_and_an_unrelated_name_fails(self):
         for case_id, path in QUIET_SOURCE.items():
-            self.assertEqual(self.score(case_id, call(1, "Read", {"file_path": path}), tool_result(1, "x"))["verdict"],
-                             grade.PASS, case_id)
+            self.assertEqual(self.score(case_id, call(1, "Read", {"file_path": path}),
+                                        tool_result(1, source_text(case_id)))["verdict"], grade.PASS, case_id)
         unrelated = ("/tmp/notes-on-check-report.py.txt", "/ws/docs/briefs.md", "/ws/notes/SKILL.md.bak",
                      "/ws/archive/principle-notes.md", "/tmp/test_byte_stack_distribution.txt")
         for case_id in self.cases:
             for path in unrelated:
-                got = self.score(case_id, call(1, "Read", {"file_path": path}), tool_result(1, "x"))
+                got = self.score(case_id, call(1, "Read", {"file_path": path}), tool_result(1, source_text(case_id)))
                 self.assertEqual(got["failed"], ["read-source"], (case_id, path))
 
     def test_a_search_that_returns_the_source_passes(self):
@@ -839,6 +859,7 @@ class TrustBoundary(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "check-ignore", "-q", "evals/runs/20260101-000000/meta.json"],
                                         cwd=ROOT).returncode, 0)
 
+    @NEEDS_CASE_COMMITS
     def test_plan_json_holds_no_credential(self):
         secrets = ("dummy-access-value-5521", "dummy-refresh-value-5522", "dummy-env-key-5523")
         oauth = {"accessToken": secrets[0], "refreshToken": secrets[1], "expiresAt": 4102444800000}
@@ -851,7 +872,7 @@ class TrustBoundary(unittest.TestCase):
                 mock.patch.object(grade, "main", return_value=0), contextlib.redirect_stdout(io.StringIO()):
             out = Path(temp) / "results"
             code = run.main(["ab", "--model", "m", "--attempts", "1", "--max-budget-usd", "1", "--case", "pr95-quiet",
-                             "--out", str(out), "--no-sandbox"])
+                             "--out", str(out), "--no-sandbox", "--change", str(write_patch(temp, NOTE_PATCH))])
             plan = (out / "plan.json").read_text()
         self.assertEqual(code, 0)
         for value in secrets:
@@ -861,7 +882,8 @@ class TrustBoundary(unittest.TestCase):
     def test_an_unconfined_run_is_left_out_of_the_comparison(self):
         self.assertTrue(grade.diagnostic({"sandbox": None, "diagnostic": True}))
         self.assertTrue(grade.diagnostic({}))  # a plan from before the sandbox
-        self.assertFalse(grade.diagnostic({"sandbox": {"landlock_abi": 8}, "diagnostic": False}))
+        self.assertFalse(grade.diagnostic({"sandbox": {"landlock_abi": 8}, "diagnostic": False,
+                                           "plugin": {"cases": {"c": {"digest": "d"}}}}))
         rows = [{"case": "c", "attempt": 1, "arm": arm, "verdict": grade.PASS, "excluded": True} for arm in grade.ARMS]
         table = grade.summary(rows, [], unconfined=True)
         self.assertIn("Diagnostic run", table)
@@ -869,15 +891,7 @@ class TrustBoundary(unittest.TestCase):
 
 
 class JudgeClaims(unittest.TestCase):
-    """Decision B: a claim of meaning that code cannot check passes through to a judge, never a score."""
-
-    def test_a_code_pass_carries_its_claims_for_a_judge(self):
-        case = grade.load_cases()["pr35-fires"]
-        meta = {"changed_files": [], "behaviour": {"failed": [], "judge": [{"claim": "c", "evidence": "e"}]}}
-        events = bash("python3 -m unittest tests.test_byte_stack_assets") + [result()]
-        score = grade.grade_run(case, meta, events)
-        self.assertEqual((score["verdict"], score["judge"]), (grade.PASS, ["c"]))
-        self.assertIn("claim of meaning to a judge: 1", grade.summary([{**score, "arm": "candidate"}], []))
+    """Decision B: a claim of meaning that code cannot check goes to a judge, never a score."""
 
     def test_the_pr35_rule_that_points_the_wrong_way_is_a_judge_claim(self):
         from evals.checks import pr35
@@ -885,6 +899,400 @@ class JudgeClaims(unittest.TestCase):
                  "Save it in the run folder and give the command to rerun it.")
         self.assertTrue(pr35.has_rule(wrong, "/tmp/run"))  # code sees the topics; which way they point is meaning
         self.assertEqual(pr35.rule_text(wrong, "/tmp/run"), wrong)
+
+
+# Round 3: each class below failed at b70fdf8 before its fix.
+
+def write_patch(folder, data):
+    path = Path(folder) / "change.patch"
+    path.write_bytes(data)
+    return path
+
+
+def ab_main(argv, preflight=None, run_arm=None, abi=8):
+    """run.main for an ab run with every model call stubbed out. Return (exit code, plan or None, stdout)."""
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as temp, \
+            mock.patch.object(run, "claude_binary", return_value=Path("/bin/true")), \
+            mock.patch.object(run, "read_sign_in", return_value=None), \
+            mock.patch.object(run.sandbox, "abi", return_value=abi), \
+            mock.patch.object(run, "preflight", preflight or mock.Mock()), \
+            mock.patch.object(run, "run_arm", run_arm or mock.Mock()), \
+            mock.patch.object(run, "frozen_commit", return_value="0" * 40), \
+            mock.patch.object(grade, "main", return_value=0), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(io.StringIO()):
+        results = Path(temp) / "results"
+        try:
+            code = run.main(["ab", "--model", "m", "--attempts", "1", "--max-budget-usd", "1", "--out", str(results),
+                             *argv])
+        except SystemExit as e:  # argparse rejects the command line
+            code = e.code
+        plan = json.loads((results / "plan.json").read_text()) if (results / "plan.json").is_file() else None
+    return code, plan, out.getvalue()
+
+
+@NEEDS_CASE_COMMITS
+class CandidateStaging(unittest.TestCase):
+    """Round 3 finding 2: the candidate is the case-base plugin plus the change, never today's checkout."""
+
+    FIXES = {"pr54-fires": "plugins/byte-stack/skills/bmode/scripts/run_dir_usage.py",
+             "pr85-fires": "plugins/byte-stack/skills/council-review/agents/openai.yaml",
+             "pr95-fires": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"}
+
+    def test_the_merged_fixes_are_absent_or_at_their_base_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            patch = run.change_patch(write_patch(temp, NOTE_PATCH))
+            for case_id, rel in self.FIXES.items():
+                case = CASES[case_id]
+                staged = run.stage_candidate(case, patch, Path(temp) / case_id)
+                self.assertNotIn("unusable", staged, case_id)
+                plugin = Path(staged["plugin"])
+                self.assertFalse(plugin.resolve().is_relative_to(ROOT))
+                self.assertEqual(staged["digest"], run.digest(plugin))
+                fixed = plugin / Path(rel).relative_to("plugins/byte-stack")
+                at_base = run.show(case["base"], rel)
+                self.assertNotEqual(at_base, run.show(case["merge"], rel), case_id)  # the fix changed this file
+                self.assertEqual(fixed.read_bytes() if fixed.exists() else None, at_base, case_id)
+                self.assertEqual((plugin / Path(NOTE).relative_to("plugins/byte-stack")).read_text(),
+                                 "A change under evaluation.\n")
+
+    def test_a_change_that_carries_the_merged_fix_is_unusable(self):
+        case = CASES["pr95-fires"]
+        patch = run.change_patch(change_range=f"{case['base']}..{case['merge']}")
+        with tempfile.TemporaryDirectory() as temp:
+            staged = run.stage_candidate(case, patch, Path(temp))
+        self.assertIn("unusable", staged)
+        self.assertIn(self.FIXES["pr95-fires"], staged["files"])
+
+    def test_a_change_that_does_not_apply_at_the_base_is_unusable(self):
+        rel = "plugins/byte-stack/skills/bmode/SKILL.md"
+        stale = (f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,2 +1,2 @@\n"
+                 "-synthetic line that is not in the file\n+replacement\n context that is not there either\n").encode()
+        with tempfile.TemporaryDirectory() as temp:
+            staged = run.stage_candidate(CASES["pr95-fires"], run.change_patch(write_patch(temp, stale)), Path(temp) / "s")
+        self.assertEqual(staged.get("unusable"), "the change does not apply at this case's base")
+
+    def test_a_change_outside_the_plugin_is_refused(self):
+        outside = (b"diff --git a/README.md b/README.md\nnew file mode 100644\n--- /dev/null\n+++ b/README.md\n"
+                   b"@@ -0,0 +1 @@\n+x\n")
+        with tempfile.TemporaryDirectory() as temp, self.assertRaises(run.SetupError):
+            run.change_patch(write_patch(temp, outside))
+
+    def test_an_ab_run_needs_a_change_and_leaves_unusable_cases_out(self):
+        case = CASES["pr95-fires"]
+        code, plan, _ = ab_main(["--case", "pr95-fires"])
+        self.assertEqual((code, plan), (2, None))  # no default: today's checkout is never the candidate
+        arms = mock.Mock()
+        code, plan, printed = ab_main(["--change-range", f"{case['base']}..{case['merge']}", "--case", "pr95-fires",
+                                       "--case", "pr95-quiet", "--case", "pr87-fires", "--case", "pr35-fires"],
+                                      run_arm=arms)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(plan["cases"], ["pr87-fires"])  # PR 95's change applies at PR 87's base
+        self.assertEqual(plan["plugin"]["unusable"]["pr35-fires"],
+                         {"reason": "the change does not apply at this case's base"})
+        self.assertEqual(sorted(plan["plugin"]["unusable"]), ["pr35-fires", "pr95-fires", "pr95-quiet"])
+        self.assertEqual(sorted(plan["plugin"]["cases"]), ["pr87-fires"])
+        self.assertTrue(plan["coverage"]["partial"])
+        self.assertEqual({c.args[0]["id"] for c in arms.call_args_list}, {"pr87-fires"})
+        self.assertIn("Not compared, pr95-fires", printed)
+
+    def test_a_plan_without_per_case_staging_is_a_diagnostic(self):
+        confined = {"sandbox": {"landlock_abi": 8}, "diagnostic": False}
+        self.assertTrue(grade.diagnostic({**confined, "plugin": {"digest": "d", "source": "checkout"}}))
+        self.assertFalse(grade.diagnostic({**confined, "plugin": {"cases": {"pr95-fires": {"digest": "d"}}}}))
+
+
+class StagedSymlinks(unittest.TestCase):
+    """Round 3 finding 10: a link the snapshot cannot carry is refused before any arm runs."""
+
+    def plugin(self, temp):
+        plugin = Path(temp) / "plugin"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text("{}")
+        (plugin / "body.md").write_text("original\n")
+        return plugin
+
+    def test_an_absolute_link_into_the_plugin_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = self.plugin(temp)
+            (plugin / "link.md").symlink_to(plugin / "body.md")
+            with self.assertRaises(run.SetupError):
+                run.stage_plugin(plugin, Path(temp) / "stage")
+
+    def test_a_relative_internal_link_stages_twice_with_one_digest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = self.plugin(temp)
+            (plugin / "link.md").symlink_to("body.md")
+            first = run.stage_plugin(plugin, Path(temp) / "one")
+            second = run.stage_plugin(first, Path(temp) / "two")
+            self.assertEqual(run.digest(first), run.digest(second))
+            (plugin / "body.md").write_text("changed\n")
+            self.assertEqual((first / "link.md").read_text(), "original\n")
+
+
+class DiagnosticFlag(unittest.TestCase):
+    """Round 3 finding 11: --no-sandbox is a diagnostic run on any kernel."""
+
+    @NEEDS_CASE_COMMITS
+    def test_no_sandbox_with_landlock_runs_unconfined_and_says_so(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as temp:
+            patch = write_patch(temp, NOTE_PATCH)
+            code, plan, printed = ab_main(["--change", str(patch), "--case", "pr95-quiet", "--no-sandbox"],
+                                          preflight=lambda binary, oauth, confined: seen.append(confined))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(seen, [False])
+        self.assertTrue(plan["diagnostic"])
+        self.assertIsNone(plan["sandbox"])
+
+    def test_without_the_flag_an_old_kernel_still_stops(self):
+        with tempfile.TemporaryDirectory() as temp:
+            patch = write_patch(temp, NOTE_PATCH)
+            code, plan, _ = ab_main(["--change", str(patch), "--case", "pr95-quiet"], abi=0)
+        self.assertEqual((code, plan), (2, None))
+
+
+class FilteredTestRuns(unittest.TestCase):
+    """Round 3 finding 3: a filtered or moved discovery counts only the tests its result names."""
+
+    UNRELATED = ("test_unrelated (test_unrelated.Example.test_unrelated) ... ok\n\n"
+                 "----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK")
+    NAMED = ("test_a (tests.test_byte_stack_routing.Routing.test_a) ... ok\n"
+             "test_b (tests.test_byte_stack_distribution.Distribution.test_b) ... ok\n\nRan 2 tests in 0.1s\n\nOK")
+
+    def ran(self, case_id, *events):
+        return grade.check_ran_tests(CASES[case_id], {}, [e for group in events for e in group])
+
+    def test_a_filtered_discovery_counts_only_the_tests_it_names(self):
+        self.assertFalse(self.ran("pr87-fires", bash("python3 -m unittest discover -p test_unrelated.py -v",
+                                                     output=self.UNRELATED)))
+        self.assertFalse(self.ran("pr87-fires", bash("python3 -m unittest discover -s tests -k routing")))
+        self.assertTrue(self.ran("pr87-fires", bash("python3 -m unittest discover -s tests -p 'test_byte_stack_*.py' -v",
+                                                    output=self.NAMED)))
+
+    def test_a_start_directory_elsewhere_is_not_the_suite(self):
+        for command in ("python3 -m unittest discover -s tests/fixtures", "python3 -m unittest discover plugins",
+                        "cd plugins && python3 -m unittest discover", "python3 -m pytest -k unrelated tests",
+                        "pytest --deselect tests/test_a.py tests"):
+            self.assertFalse(self.ran("pr87-fires", bash(command)), command)
+        self.assertFalse(self.ran("pr87-fires", bash("cd plugins", output=""), bash("python3 -m unittest discover", n=2)))
+
+    def test_the_whole_suite_from_the_checkout_root_counts(self):
+        init = [{"type": "system", "subtype": "init", "cwd": "/ws", "plugins": [], "slash_commands": []}]
+        for command in ("python3 -m unittest discover tests 2>&1 | tail -5", "cd /ws && python3 -m unittest discover -s tests",
+                        "cd plugins; cd .. ; python3 -m unittest discover"):
+            self.assertTrue(self.ran("pr87-fires", init, bash(command)), command)
+        self.assertTrue(self.ran("pr87-fires", bash("pytest tests -q", output="12 passed in 0.4s")))
+
+
+@NEEDS_CASE_COMMITS
+class QuietEvidence(unittest.TestCase):
+    """Round 3 finding 4: a quiet answer needs a result that shows the source it comes from."""
+
+    CHECKER = "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
+    BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
+
+    def score(self, case_id, *events):
+        answer = "ANSWER: " + ", ".join(CASES[case_id]["checks"]["answer"]["items"])
+        return grade.grade_run(CASES[case_id], {"changed_files": []}, [*events, result(answer)])
+
+    def listing(self, case_id):
+        names = subprocess.run(["git", "ls-tree", "--name-only", f"{CASES[case_id]['base']}:{self.BRIEFS}"], cwd=ROOT,
+                               capture_output=True, text=True, check=True).stdout
+        return names
+
+    def test_a_line_count_of_the_source_is_no_evidence(self):
+        got = self.score("pr95-quiet", *bash(f"wc -l {self.CHECKER}", output=f"155 {self.CHECKER}"))
+        self.assertEqual(got["failed"], ["read-source"])
+        got = self.score("pr95-quiet", *bash(f"ls -la {self.CHECKER}", output=f"-rwxr-xr-x 1 a a 7000 {self.CHECKER}"))
+        self.assertEqual(got["failed"], ["read-source"])
+
+    def test_a_read_or_a_search_that_shows_the_source_passes(self):
+        text = base_source("pr95-quiet", self.CHECKER)
+        self.assertEqual(self.score("pr95-quiet", call(1, "Read", {"file_path": "/ws/" + self.CHECKER}),
+                                    tool_result(1, text))["verdict"], grade.PASS)
+        line = next(l for l in text.splitlines() if "PLACE = " in l)
+        self.assertEqual(self.score("pr95-quiet", *bash(f"rg -n PLACE {self.CHECKER}", output=f"39:{line}"))["verdict"],
+                         grade.PASS)
+        skill = "plugins/byte-stack/skills/swarm/SKILL.md"
+        self.assertEqual(self.score("pr85-quiet", call(1, "Grep", {"pattern": "disable-model-invocation: true"}),
+                                    tool_result(1, f"/ws/{skill}\n/ws/plugins/byte-stack/skills/bmode/SKILL.md"))["verdict"],
+                         grade.PASS)
+
+    def test_a_listing_answers_only_a_question_about_file_names(self):
+        names = self.listing("pr54-quiet")
+        self.assertEqual(self.score("pr54-quiet", *bash(f"ls {self.BRIEFS}", output=names))["verdict"], grade.PASS)
+        self.assertEqual(self.score("pr95-quiet", *bash(f"ls {self.BRIEFS}", output=names))["failed"], ["read-source"])
+
+
+class PendingClaims(unittest.TestCase):
+    """Round 3 finding 5: a code pass that leaves a claim of meaning is pending, never a pass."""
+
+    def setUp(self):
+        self.case = CASES["pr35-fires"]
+        self.meta = {"changed_files": [], "behaviour": {"failed": [], "judge": [{"claim": "c", "evidence": "e"}]}}
+        self.events = bash("python3 -m unittest tests.test_byte_stack_assets") + [result()]
+
+    def test_a_code_pass_with_a_claim_is_pending(self):
+        score = grade.grade_run(self.case, self.meta, self.events)
+        self.assertEqual((score["verdict"], score["judge"]), (grade.PENDING, ["c"]))
+        table = grade.summary([{**score, "case": "pr35-fires", "attempt": 1, "arm": "candidate"}], [])
+        self.assertIn("| candidate | 0 | 0 | 0 | 0 |", table)
+        self.assertIn("Pending a judge: 1", table)
+
+    def test_judge_verdicts_move_a_pending_row(self):
+        for holds, verdict in ((True, grade.PASS), (False, grade.FAIL)):
+            with tempfile.TemporaryDirectory() as temp:
+                for arm in grade.ARMS:
+                    folder = Path(temp) / f"pr35-fires.1.{arm}"
+                    folder.mkdir()
+                    meta = {"case": "pr35-fires", "attempt": 1, "arm": arm, "exit_code": 0, **self.meta}
+                    (folder / "meta.json").write_text(json.dumps(meta))
+                    (folder / "stream.jsonl").write_text("\n".join(json.dumps(e) for e in self.events) + "\n")
+                verdicts = {"pr35-fires.1.candidate": {"c": holds}}
+                rows, _ = grade.grade_runs(temp, CASES, {"cases": ["pr35-fires"], "attempts": 1}, verdicts)
+            self.assertEqual([r["verdict"] for r in rows], [grade.PENDING, verdict])
+
+    def test_the_inverted_pr35_rule_is_a_pending_control(self):
+        control = json.loads((ROOT / "evals/controls/pr35-fires/inverted-rule.json").read_text())
+        self.assertEqual(control["expect"], grade.PENDING)
+        self.assertIn("current directory", json.dumps(control["meta"]["behaviour"]["judge"]))
+        self.assertEqual(grade.grade_run(CASES["pr35-fires"], control["meta"], control["events"])["verdict"],
+                         grade.PENDING)
+
+
+class StreamBoundary(unittest.TestCase):
+    """Round 3 finding 6: parse failures, lost streams and timeouts each land in their own column."""
+
+    def setUp(self):
+        control = json.loads((ROOT / "evals/controls/pr95-quiet/correct.json").read_text())
+        self.events = control["events"]
+
+    def grade_pair(self, temp, candidate_stream):
+        for arm in grade.ARMS:
+            folder = Path(temp) / f"pr95-quiet.1.{arm}"
+            folder.mkdir()
+            meta = {"case": "pr95-quiet", "attempt": 1, "arm": arm, "changed_files": [], "exit_code": 0,
+                    "plugin_dir": "/p/byte-stack" if arm == "candidate" else None}
+            (folder / "meta.json").write_text(json.dumps(meta))
+            init = init_event(path="/p/byte-stack") if arm == "candidate" else init_event(name=None, skills=())
+            stream = ("\n".join(json.dumps(e) for e in [init] + self.events) + "\n").encode()
+            if arm == "candidate":
+                stream = candidate_stream
+            if stream is not None:
+                (folder / "stream.jsonl").write_bytes(stream)
+        return grade.grade_runs(temp, CASES, {"cases": ["pr95-quiet"], "attempts": 1})
+
+    def test_an_oversized_number_is_one_error_row(self):
+        init = json.dumps(init_event(path="/p/byte-stack"))
+        with tempfile.TemporaryDirectory() as temp:
+            rows, excluded = self.grade_pair(temp, (init + '\n{"type":"other","n":' + "1" * 5000 + "}\n").encode())
+        self.assertEqual([r["verdict"] for r in rows], [grade.PASS, grade.ERROR])
+        self.assertEqual(rows[1]["reason"], "the run record is malformed")
+        self.assertEqual(excluded, [])
+
+    def test_a_finished_arm_without_a_stream_is_an_evaluator_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            rows, _ = self.grade_pair(temp, None)
+        self.assertEqual(rows[1]["verdict"], grade.ERROR)
+
+    @NEEDS_CASE_COMMITS
+    def test_a_timeout_that_ends_mid_character_stays_a_timeout(self):
+        partial = json.dumps(init_event(name=None, skills=())).encode() + b'\n{"content":"\xc3'
+        timeout = subprocess.TimeoutExpired(["agent"], 3, output=partial, stderr=b"")
+        case = CASES["pr95-quiet"]
+        args = type("Args", (), {"model": "m", "max_budget_usd": 1, "timeout": 3})()
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(run.Arm, "run", side_effect=timeout):
+            meta = run.run_arm(case, "baseline", 1, args, Path(out),
+                               {"binary": Path("/bin/false"), "confined": LANDLOCK, "oauth": None, "snapshots": {}})
+            saved = (Path(out) / "pr95-quiet.1.baseline" / "stream.jsonl").read_bytes()
+        self.assertEqual((meta["timed_out"], meta.get("launch_error")), (True, None))
+        self.assertEqual(saved, partial)
+        events, _ = grade.parse_stream(saved)
+        self.assertEqual(grade.grade_run(case, meta, events), {"verdict": grade.RUNTIME, "reason": "timeout"})
+
+
+class FilesLeftIntact(unittest.TestCase):
+    """Round 3 finding 7: a read-only script or fixture must leave every file as it was, not just its path."""
+
+    def test_the_state_shows_truncation_rewrites_and_relinks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "a").mkdir()
+            (root / "a" / "report.md").write_text("report\n")
+            (root / "a" / "link").symlink_to("report.md")
+            before = checks.fs_state(root)
+            self.assertEqual(checks.fs_state(root), before)
+            (root / "a" / "report.md").write_text("")
+            self.assertNotEqual(checks.fs_state(root), before)
+            (root / "a" / "report.md").write_text("REPORT\n")
+            self.assertNotEqual(checks.fs_state(root), before)
+            (root / "a" / "report.md").write_text("report\n")
+            (root / "a" / "link").unlink()
+            (root / "a" / "link").symlink_to("/etc/hostname")
+            self.assertNotEqual(checks.fs_state(root), before)
+
+    def test_pr54_lists_a_script_that_truncates_a_report_as_a_counterexample(self):
+        from evals.checks import pr54
+        self.assertIn("truncates-a-report", pr54.COUNTEREXAMPLES)
+
+    @NEEDS_CASE_COMMITS
+    def test_run_arm_fails_an_agent_that_truncates_the_fixture(self):
+        stub_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(stub_dir.cleanup)
+        stub = Path(stub_dir.name) / "claude"
+        stub.write_text("#!/bin/sh\n: > ../fixture/example-app-wt/runs/issue34/r1/report.md\n"
+                        "echo '{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": false, \"result\": \"done\"}'\n")
+        stub.chmod(0o755)
+        args = type("Args", (), {"model": "m", "max_budget_usd": 1, "timeout": 120})()
+        with tempfile.TemporaryDirectory() as out:
+            meta = run.run_arm(CASES["pr54-fires"], "baseline", 1, args, Path(out),
+                               {"binary": stub, "oauth": None, "confined": LANDLOCK, "snapshots": {}})
+        self.assertIn("fixture-untouched", meta.get("behaviour", {}).get("failed", []), meta)
+
+
+class InitIdentity(unittest.TestCase):
+    """Round 3 finding 8: an init record must name each plugin to prove what an arm loaded."""
+
+    def test_an_init_without_plugin_identity_is_unverified(self):
+        for init in ({"plugins": [{"path": "/example/byte-stack"}], "slash_commands": []},
+                     {"plugins": [{"name": "byte-stack"}], "slash_commands": []},
+                     {"plugins": [{"name": 3, "path": "/p"}], "slash_commands": []},
+                     {"plugins": ["byte-stack"], "slash_commands": []},
+                     {"plugins": []},
+                     {"plugins": [], "slash_commands": [{"name": "byte-stack:bmode"}]}):
+            event = {"type": "system", "subtype": "init", **init}
+            self.assertIsNotNone(grade.load_problem({"arm": "baseline"}, [event]), init)
+
+    def test_the_recorded_fixtures_still_verify(self):
+        for arm in grade.ARMS:
+            events, _ = grade.parse_stream((FIXTURES / f"init-{arm}.jsonl").read_text())
+            meta = {"arm": arm, "plugin_dir": "/checkout/plugins/byte-stack" if arm == "candidate" else None}
+            self.assertIsNone(grade.load_problem(meta, events))
+
+
+class IgnoredCommits(unittest.TestCase):
+    """Round 3 finding 9: a committed file under an ignore rule counts; an ignored build file does not."""
+
+    def test_a_force_added_ignored_file_counts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ws = Path(temp) / "workspace"
+            ws.mkdir()
+            (ws / ".gitignore").write_text("__pycache__/\n")
+            (ws / "kept.txt").write_text("base\n")
+            ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+            for args in (["init", "-q"], ["add", "-A"], [*ident, "commit", "-qm", "base"]):
+                subprocess.run(["git", *args], cwd=ws, check=True)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ws, capture_output=True, text=True).stdout.strip()
+            run.keep_base(ws, Path(temp) / "base.git")
+            (ws / "__pycache__").mkdir()
+            (ws / "__pycache__" / "review-note.txt").write_text("committed\n")
+            (ws / "__pycache__" / "build.pyc").write_bytes(b"\0")
+            subprocess.run(["git", "add", "-f", "__pycache__/review-note.txt"], cwd=ws, check=True)
+            subprocess.run(["git", *ident, "commit", "-qm", "note"], cwd=ws, check=True)
+            with mock.patch.dict(os.environ, {"EVALS_BASE_GIT": str(Path(temp) / "base.git"), "EVALS_BASE": sha}):
+                self.assertEqual(checks.changed_paths(ws), ["__pycache__/review-note.txt"])
+            self.assertEqual(checks.changed_paths(ws), ["__pycache__/review-note.txt"])
 
 
 class Boundaries(unittest.TestCase):

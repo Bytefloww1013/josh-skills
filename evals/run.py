@@ -2,7 +2,10 @@
 
 Run from the checkout root. An `ab` run makes model calls and costs money; nothing here runs in CI.
   python3 -m evals.run check-cases [--case ID ...]    confirm each case is valid (no model calls)
-  python3 -m evals.run ab --model M --attempts N --max-budget-usd X [--case ID ...]
+  python3 -m evals.run ab --model M --attempts N --max-budget-usd X (--change PATCH | --change-range A..B) [--case ID ...]
+
+The candidate plugin of each case is the plugin at that case's base commit with the change applied,
+never the plugin in this checkout, which can hold the case's merged fix.
 """
 import argparse
 import concurrent.futures
@@ -20,13 +23,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from evals import grade, sandbox
+from evals import checks, grade, sandbox
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 RUNS = HERE / "runs"
-PLUGIN_DIR = ROOT / "plugins" / "byte-stack"
-PLAYBOOKS = PLUGIN_DIR / "skills" / "bmode" / "playbooks"
+PLUGIN_PATH = "plugins/byte-stack"
+PLAYBOOKS = ROOT / PLUGIN_PATH / "skills" / "bmode" / "playbooks"
 PLAYBOOK = re.compile(r"^plugins/byte-stack/skills/bmode/playbooks/([^/]+\.md)$")
 # Files the freeze rule covers: a run refuses to start while any of them has uncommitted changes.
 FROZEN = ["evals/cases", "evals/controls", "evals/checks", "evals/grade.py", "evals/run.py", "evals/sandbox.py"]
@@ -111,6 +114,9 @@ def coverage_notes(coverage):
         notes.append("This run covers only the cases named with --case.")
     if coverage.get("held_out_pending"):
         notes.append("This run covers part of the cases: run the held-out set with --held-out before you decide.")
+    if coverage.get("unusable_cases"):
+        notes.append("Cases left out because they cannot measure this change: "
+                     + ", ".join(coverage["unusable_cases"]) + ".")
     if coverage["playbooks_without_cases"]:
         notes.append("Changed playbooks with no case in this run, so the comparison covers part of the change: "
                      + ", ".join(coverage["playbooks_without_cases"]) + ".")
@@ -165,13 +171,14 @@ def keep_base(workspace, dest):
 
 
 def make_fixture(root):
-    """A small copy of the PR 54 incident: one run folder holding four rounds of build output."""
+    """A small copy of the PR 54 incident: one run folder holding four rounds of build output.
+    Return its state (checks.fs_state), to compare after the agent ran."""
     for n in range(1, 5):
         target = root / "issue34" / f"r{n}" / "target" / "debug"
         target.mkdir(parents=True)
         (target / "app").write_bytes(b"x" * (40 + n) * 1024)
         (root / "issue34" / f"r{n}" / "report.md").write_text("report\n")
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+    return checks.fs_state(root)
 
 
 def check_bin(folder):
@@ -256,7 +263,7 @@ def write_credentials(config, oauth):
         json.dump({"claudeAiOauth": {k: v for k, v in oauth.items() if k != "refreshToken"}}, f)
 
 
-# The candidate plugin: one frozen snapshot per run, copied into each candidate arm
+# The candidate plugin: for each case, the plugin at the case's base with the change applied
 
 def digest(folder):
     """sha256 over every path, mode, symlink target and file body under folder."""
@@ -272,23 +279,99 @@ def digest(folder):
 
 
 def stage_plugin(source, temp):
-    """Copy the candidate plugin out of this checkout.
+    """Copy a plugin folder to temp/plugin/<name>.
 
-    The agent sees the plugin's path when a skill loads. A path inside this checkout would lead it
-    to evals/cases and to the history that holds the merged fix. The copy must hold every byte the
-    arm loads, so a symlink that leads out of the plugin, or a special file, is refused.
+    The copy must hold every byte the arm loads, so a symlink that leads out of the plugin, an
+    absolute symlink (its copy would still point into the source), or a special file is refused.
     """
     source = Path(source)
     for path in source.rglob("*"):
         if path.is_symlink():
-            target = (path.parent / os.readlink(path)).resolve()
-            if not target.is_relative_to(source.resolve()):
+            link = os.readlink(path)
+            if os.path.isabs(link):
+                raise SetupError("the candidate plugin has an absolute symlink: make it relative")
+            if not (path.parent / link).resolve().is_relative_to(source.resolve()):
                 raise SetupError("the candidate plugin has a symlink that leads outside it: copy the target in")
         elif not (path.is_file() or path.is_dir()):
             raise SetupError("the candidate plugin has a file that is neither a regular file nor a folder")
     dest = Path(temp) / "plugin" / source.name
     shutil.copytree(source, dest, symlinks=True)
     return dest
+
+
+def apply_patch(folder, patch, *options):
+    """git apply in folder, a fresh repository of its own, so git never reaches this checkout."""
+    return subprocess.run(["git", "apply", "--include", f"{PLUGIN_PATH}/*", "--whitespace=nowarn", *options, "-"],
+                          cwd=folder, input=patch, capture_output=True)
+
+
+def change_patch(path=None, change_range=None):
+    """The change under evaluation as a git patch: the file at path, or the diff of change_range
+    (A..B) in this checkout. Only its files under plugins/byte-stack/ reach a candidate."""
+    if change_range:
+        old, sep, new = change_range.partition("..")
+        if not (sep and old and new) or new.startswith("."):
+            raise SetupError("--change-range takes two commits as A..B")
+        for ref in (old, new):
+            if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=ROOT,
+                              capture_output=True).returncode:
+                raise SetupError("--change-range names a commit this checkout does not have")
+        patch = git("diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", old, new,
+                    "--", PLUGIN_PATH)
+    else:
+        try:
+            patch = Path(path).read_bytes()
+        except OSError:
+            raise SetupError("--change cannot be read") from None
+    with tempfile.TemporaryDirectory(prefix="evals-change-") as empty:
+        git("init", "-q", cwd=empty)
+        listed = apply_patch(empty, patch, "--numstat")
+    if listed.returncode:
+        raise SetupError("the change is not a patch that git apply can read")
+    if not listed.stdout.strip():
+        raise SetupError("the change touches no file under plugins/byte-stack/")
+    return patch
+
+
+def stage_candidate(case, patch, temp, repo=ROOT):
+    """The candidate plugin for one case: the plugin at the case's base with the change applied.
+
+    Return {"plugin": path, "digest": d}, or {"unusable": fixed text, "files": [...]} when this case
+    cannot measure the change: the change does not apply at the base, makes no difference there, or
+    puts a file of the case's merged fix into the plugin, byte for byte, which would hand the agent
+    the answer. The snapshot is also staged once more, as each arm will stage it, before any arm runs.
+    """
+    tree = Path(temp) / "tree"
+    tree.mkdir(parents=True)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", case["base"], PLUGIN_PATH, cwd=repo))) as tar:
+            tar.extractall(tree, filter="data")
+    except tarfile.TarError:
+        return {"unusable": "the plugin at this case's base cannot be staged"}
+    git("init", "-q", cwd=tree)
+    plugin = tree / PLUGIN_PATH
+    before = digest(plugin)
+    if apply_patch(tree, patch).returncode:
+        return {"unusable": "the change does not apply at this case's base"}
+    if digest(plugin) == before:
+        return {"unusable": "the change makes no difference to the plugin at this case's base"}
+    leaked = []
+    for name in git("diff", "--name-only", "-z", case["base"], case["merge"], "--", PLUGIN_PATH, cwd=repo).split(b"\0"):
+        name = name.decode()
+        merged, path = (show(case["merge"], name, repo), tree / name) if name else (None, None)
+        if merged is None:
+            continue
+        staged = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        if staged == merged and staged != show(case["base"], name, repo):
+            leaked.append(name)
+    if leaked:
+        return {"unusable": "the change puts files of this case's merged fix into the candidate plugin", "files": leaked}
+    snapshot = stage_plugin(plugin, Path(temp) / "snapshot")
+    with tempfile.TemporaryDirectory(prefix="evals-trial-") as trial:
+        if digest(stage_plugin(snapshot, trial)) != digest(snapshot):
+            raise SetupError("the candidate plugin changes when it is copied into an arm")
+    shutil.rmtree(tree)
+    return {"plugin": snapshot, "digest": digest(snapshot)}
 
 
 def claude_binary():
@@ -335,7 +418,8 @@ class Arm:
         return sandbox.confine(read=read, write=write, tcp_ports=[self.proxy.port])
 
     def run(self, argv, plugin_dir=None, timeout=None):
-        return subprocess.run(argv, cwd=self.workspace, env=self.env(), capture_output=True, text=True,
+        """Run argv in the arm. Output stays bytes: a run cut off by its time limit can end mid-character."""
+        return subprocess.run(argv, cwd=self.workspace, env=self.env(), capture_output=True,
                               timeout=timeout, preexec_fn=self.preexec(plugin_dir))
 
 
@@ -371,7 +455,7 @@ def run_arm(case, arm_name, attempt, args, out, run):
                 write_credentials(arm.config, run["oauth"])
             plugin_dir = None
             if arm_name == "candidate":
-                plugin_dir = stage_plugin(run["snapshot"], arm.temp)
+                plugin_dir = stage_plugin(run["snapshots"][case["id"]], arm.temp)
                 meta["plugin_dir"], meta["plugin_digest"] = str(plugin_dir), digest(plugin_dir)
             fixture = before = None
             if FIXTURE in case["prompt"]:
@@ -386,15 +470,15 @@ def run_arm(case, arm_name, attempt, args, out, run):
                 meta["exit_code"], stdout, stderr = proc.returncode, proc.stdout, proc.stderr
             except subprocess.TimeoutExpired as e:
                 meta["timed_out"] = True
-                stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else e.stdout or ""
-                stderr = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr or ""
+                stdout, stderr = e.stdout or b"", e.stderr or b""
             except (OSError, subprocess.SubprocessError):
                 meta["launch_error"] = "launch"
                 return meta
             meta["seconds"] = round(time.time() - began, 1)
             meta["proxy_refused"] = len(proxy.denied)
-            (record / "stream.jsonl").write_text(stdout)
-            (record / "stderr.txt").write_text(stderr)
+            # The bytes as the arm wrote them: the grader parses them, a partial last event included.
+            (record / "stream.jsonl").write_bytes(stdout)
+            (record / "stderr.txt").write_bytes(stderr)
             module = case["checks"]["behaviour"] if case["kind"] == "fires" else None
             found = inspect(arm.workspace, module, run["confined"], extra_write=[arm.fixture],
                             base=(arm.temp / "base.git", meta["base_commit"]))
@@ -405,7 +489,7 @@ def run_arm(case, arm_name, attempt, args, out, run):
                 (record / "diff.patch").write_text(found["diff"])
                 if module:
                     meta["behaviour"] = found["behaviour"]
-                    if before is not None and sorted(str(p.relative_to(fixture)) for p in fixture.rglob("*")) != before:
+                    if before is not None and checks.fs_state(fixture) != before:
                         meta["behaviour"]["failed"] = sorted({*meta["behaviour"]["failed"], "fixture-untouched"})
     except Exception:  # noqa: BLE001 - a broken setup is an evaluator error for this arm, and the run goes on
         meta["launch_error"] = "setup"
@@ -448,41 +532,54 @@ def cmd_ab(args):
     rows, surprises = grade.score_controls(cases)
     if surprises:
         raise SetupError("a grader control scored wrong: run python3 -m evals.grade --controls")
-    confined = sandbox.abi() >= 4
-    if not confined and not args.no_sandbox:
+    abi = sandbox.abi()
+    if abi < 4 and not args.no_sandbox:
         raise SetupError("Landlock (Linux 6.7 or later) is not available, so the agent could read and change "
                          "files outside its workspace. Pass --no-sandbox for a diagnostic run, which the grader "
                          "leaves out of the comparison scores.")
+    confined = abi >= 4 and not args.no_sandbox
+    patch = change_patch(args.change, args.change_range)
     binary = claude_binary()
     oauth = read_sign_in()
     if not covers(oauth, args.timeout + CHECK_TIMEOUT):
         raise SetupError("the Claude sign-in token expires before the first arm could finish: "
                          "start a short claude session to refresh it, then retry")
     cases_commit = frozen_commit()
-    preflight(binary, oauth, confined)
     with tempfile.TemporaryDirectory(prefix="evals-snapshot-") as snap:
-        snapshot = stage_plugin(args.candidate_plugin, snap)
-        plugin = {"digest": digest(snapshot), "source": "checkout" if args.candidate_plugin == PLUGIN_DIR else "custom"}
-        if plugin["source"] == "checkout":
-            plugin["tree"] = git("rev-parse", "HEAD:plugins/byte-stack").decode().strip()
-            plugin["dirty"] = bool(git("status", "--porcelain", "--", "plugins/byte-stack").strip())
+        # Stage every candidate before any model call: a case that cannot measure the change is left out.
+        staged = {c["id"]: stage_candidate(c, patch, Path(snap) / c["id"]) for c in selected}
+        unusable = {k: {"reason": v["unusable"], **({"files": v["files"]} if v.get("files") else {})}
+                    for k, v in staged.items() if "unusable" in v}
+        usable = [c for c in selected if c["id"] not in unusable]
+        coverage["unusable_cases"] = sorted(unusable)
+        coverage["partial"] = coverage["partial"] or bool(unusable)
+        for case_id, why in sorted(unusable.items()):
+            print(f"Not compared, {case_id}: {why['reason']}" + "".join(f"\n- {f}" for f in why.get("files", [])),
+                  flush=True)
+        if not usable:
+            raise SetupError("no selected case can measure this change: see the lines above")
+        preflight(binary, oauth, confined)
+        plugin = {"change": {"source": "range" if args.change_range else "patch", "range": args.change_range,
+                             "sha256": hashlib.sha256(patch).hexdigest()},
+                  "cases": {c["id"]: {"digest": staged[c["id"]]["digest"]} for c in usable}, "unusable": unusable}
         old_umask = os.umask(0o077)
         try:
             out = results_folder(args.out)
             version = subprocess.run([str(binary), "--version"], capture_output=True, text=True).stdout.strip()
             plan = {"cases_commit": cases_commit, "grader": grader_revision(),
                     "head": git("rev-parse", "HEAD").decode().strip(),
-                    "cases": [c["id"] for c in selected], "held_out": args.held_out, "attempts": args.attempts,
+                    "cases": [c["id"] for c in usable], "held_out": args.held_out, "attempts": args.attempts,
                     "coverage": coverage, "model": args.model, "max_budget_usd": args.max_budget_usd,
                     "timeout": args.timeout, "claude_version": version, "plugin": plugin, "tools": TOOLS,
                     "run_rules": RUN_RULES, "diagnostic": not confined,
-                    "sandbox": {"landlock_abi": sandbox.abi(), "model_hosts": list(sandbox.MODEL_HOSTS)} if confined else None}
+                    "sandbox": {"landlock_abi": abi, "model_hosts": list(sandbox.MODEL_HOSTS)} if confined else None}
             # The plan is written before any run, so the attempt count is fixed before results exist.
             (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
             for note in coverage_notes(coverage):
                 print(note, flush=True)
-            run = {"binary": binary, "oauth": oauth, "confined": confined, "snapshot": snapshot}
-            for case in selected:
+            run = {"binary": binary, "oauth": oauth, "confined": confined,
+                   "snapshots": {c["id"]: staged[c["id"]]["plugin"] for c in usable}}
+            for case in usable:
                 for attempt in range(1, args.attempts + 1):
                     for arm in grade.ARMS:
                         print(f"run {case['id']} attempt {attempt} {arm}", flush=True)
@@ -602,15 +699,12 @@ def main(argv=None):
     ab.add_argument("--case", action="append", default=[], help="case id; repeatable")
     ab.add_argument("--changed", nargs="*", default=[], help="changed paths; selects the cases they reach")
     ab.add_argument("--held-out", action="store_true", help="run only the held-out cases")
-    ab.add_argument("--candidate-plugin", type=Path, default=PLUGIN_DIR, help="the changed byte-stack plugin")
+    change = ab.add_mutually_exclusive_group(required=True)
+    change.add_argument("--change", type=Path, help="the change to measure: a git patch of files under plugins/byte-stack/")
+    change.add_argument("--change-range", help="the change to measure: the commits A..B in this checkout")
     ab.add_argument("--out", type=Path, help="results folder (default evals/runs/<time>)")
     ab.add_argument("--no-sandbox", action="store_true", help="diagnostic run without Landlock: graded, but not a comparison")
     args = parser.parse_args(argv)
-    if args.command == "ab":
-        args.candidate_plugin = args.candidate_plugin.resolve()
-        if not (args.candidate_plugin / ".claude-plugin" / "plugin.json").is_file():
-            print("evals: --candidate-plugin is not a Claude plugin folder", file=sys.stderr)
-            return 2
     try:
         return cmd_ab(args) if args.command == "ab" else cmd_check_cases(args)
     except SetupError as e:

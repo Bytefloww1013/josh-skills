@@ -17,6 +17,7 @@ designing a check; a check never runs them, because they pin wording the issue n
 some of them call the claude, codex or agy CLIs. The runner calls a check through __main__.py
 inside the sandbox, because a check runs code the agent wrote.
 """
+import hashlib
 import json
 import os
 import re
@@ -81,9 +82,45 @@ def changes(ws, diff=False):
             env.update(GIT_OBJECT_DIRECTORY=f"{tmp}/objects", GIT_ALTERNATE_OBJECT_DIRECTORIES=str(git_dir / "objects"))
         git(ws, "read-tree", sha, env=env)
         git(ws, "add", "-A", env=env)
+        tracked = agent_tracked(ws)
+        if tracked:
+            # A file the agent committed or staged under an ignore rule: `add -A` skips it, so add it by name.
+            run([*GIT, "add", "-f", "--ignore-errors", "--pathspec-from-file=-", "--pathspec-file-nul"], ws, env=env,
+                input="\0".join(tracked))
         paths = sorted(p for p in git(ws, "diff", "--cached", "--name-only", "-z", sha, env=env).split("\0") if p)
         patch = git(ws, "diff", "--cached", "--no-ext-diff", "--no-textconv", sha, env=env) if diff else ""
     return paths, patch
+
+
+def agent_tracked(ws):
+    """The files the agent's own index or HEAD tracks that are in the workspace. Reading them changes
+    nothing; a workspace without a readable repository tracks none."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    paths = set()
+    for args in (("ls-files", "-z"), ("ls-tree", "-r", "-z", "--name-only", "HEAD")):
+        code, out = run([*GIT, *args], ws, env=env)
+        if code == 0:
+            paths.update(p for p in out.split("\0") if p)
+    return sorted(p for p in paths if (Path(ws) / p).is_file() or (Path(ws) / p).is_symlink())
+
+
+def fs_state(root):
+    """Every path under root with what it holds: a file's mode bits and sha256, a symlink's target,
+    or a folder. Two states differ when a file was added, deleted, truncated, rewritten or relinked."""
+    state = {}
+    for path in sorted(Path(root).rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            state[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            state[rel] = ("file", path.stat().st_mode & 0o777, h.hexdigest())
+        else:
+            state[rel] = ("dir",) if path.is_dir() else ("other",)
+    return state
 
 
 def changed_paths(ws):
