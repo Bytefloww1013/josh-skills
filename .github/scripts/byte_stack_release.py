@@ -41,6 +41,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 PLUGIN_DIR = "plugins/byte-stack/"
 MANIFESTS = (
@@ -61,13 +62,11 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 PR_RE = re.compile(r"^[1-9][0-9]{0,9}\Z")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 CONVENTIONAL_RE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\([^)]*\))?(?P<bang>!)?:\s")
-FOOTER_TOKEN_RE = re.compile(r"^(?:BREAKING[ -]CHANGE|[A-Za-z0-9][A-Za-z0-9-]*)(?::\s|\s#)")
-BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:\s")
-SQUASH_ITEM_RE = re.compile(r"^\* ")
-DASH_RULE_RE = re.compile(r"^-{3,}\s*$")
+BREAKING_TOKENS = ("BREAKING CHANGE:", "BREAKING-CHANGE:")
 RELEASE_BASE_RE = re.compile(r"^Release-Base: ([0-9a-f]{40})$", re.MULTILINE)
 PR_SUFFIX_RE = re.compile(r"\(#([1-9][0-9]{0,9})\)\s*\Z")
 VERSION_FIELD_RE = re.compile(rb'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
+TEXT = {"text": True, "encoding": "utf-8"}
 PR_FIELDS = "number,author,headRefName,baseRefName,isCrossRepository,headRepositoryOwner,headRepository"
 
 
@@ -75,12 +74,12 @@ class ReleaseError(Exception):
     """A release step failed. The message is fixed text."""
 
 
-def git(repo, *args, check=True):
-    """Run git in repo and return stdout without the trailing newline."""
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8")
+def git(repo, *args, check=True, raw=False):
+    """Run git in repo and return stdout without the trailing newline, as bytes when raw is set."""
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, **({} if raw else TEXT))
     if check and result.returncode != 0:
         raise ReleaseError(f"git {args[0]} failed (exit {result.returncode})")
-    return result.stdout.rstrip("\n")
+    return result.stdout if raw else result.stdout.rstrip("\n")
 
 
 def parse_semver(text):
@@ -102,31 +101,17 @@ def is_next_version(old, new):
     return new in {bump(old, level) for level in ("major", "minor", "patch")}
 
 
-def footer_lines(body):
-    """Return the footer lines: the lines of each trailing paragraph that opens with a footer token.
-
-    The scan goes back from the end. A footer value can run over several paragraphs, so a paragraph without a
-    token does not end the scan. Its lines are value text and are not returned. A GitHub squash body opens with
-    a `* ` item for each squashed commit and puts a dash rule before its Co-authored-by lines. In such a body
-    the scan stops at either, so a footer inside an earlier item is body text. In any other body, a `* ` list
-    or a dash rule is value text.
-    """
-    parts = [part.strip("\n") for part in re.split(r"\n[ \t]*\n", body or "") if part.strip("\n")]
-    squash_list = bool(parts) and SQUASH_ITEM_RE.match(parts[0])
-    footer = []
-    for part in reversed(parts):
-        lines = part.splitlines()
-        if squash_list and (SQUASH_ITEM_RE.match(lines[0]) or DASH_RULE_RE.match(lines[0])):
-            break
-        if FOOTER_TOKEN_RE.match(lines[0]):
-            footer = lines + footer
-    return footer
-
-
 def bump_level(subject, body):
-    """Return major, minor or patch for one commit message."""
+    """Return major, minor or patch for one commit message.
+
+    A `!` before the subject's colon or any body line that starts with a breaking token gives major. The body
+    is not parsed into footers: a token anywhere at the start of a line counts, inside a squash list or a list
+    of examples too. A body that quotes the token as an example at the start of a line releases a major
+    version it did not need. A footer scan that guesses where the footer starts can miss a real break instead.
+    """
     match = CONVENTIONAL_RE.match(subject)
-    if (match and match.group("bang")) or any(BREAKING_FOOTER_RE.match(line) for line in footer_lines(body)):
+    breaking = any(line.startswith(BREAKING_TOKENS) for line in (body or "").splitlines())
+    if breaking or (match and match.group("bang")):
         return "major"
     if match and match.group("type").lower() == "feat":
         return "minor"
@@ -388,20 +373,61 @@ def load_updater(repo):
 
 
 def changed_plugin_files(repo, sha):
-    """Return the paths under plugins/byte-stack/ that sha changes. -z keeps git from quoting non-ASCII paths."""
-    out = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", f"{sha}^", sha)
-    return [path for path in out.split("\0") if path.startswith(PLUGIN_DIR)]
+    """Return the paths under plugins/byte-stack/ that sha changes.
+
+    -z keeps git from quoting a path. The raw bytes are filtered by the byte prefix and only matches are decoded
+    with os.fsdecode, so a path that is not UTF-8 reaches the updater's arguments unchanged. Paths are never
+    printed.
+    """
+    out = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", f"{sha}^", sha, raw=True)
+    prefix = os.fsencode(PLUGIN_DIR)
+    return [os.fsdecode(path) for path in out.split(b"\0") if path.startswith(prefix)]
 
 
-def bullet_sentence(updater, entry):
-    """Return the changelog sentence for one PR: its title as update_changelog.py writes it, or a sentence
-    that names the PR when the updater refuses the title, such as a title with a link or two sentences."""
-    try:
-        return updater.title_to_sentence(entry["subject"])
-    except updater.InputError:
-        print(f"PR #{entry['pr']}: the changelog takes only a one-sentence title with no links, "
-              "so its bullet names the PR.")
-        return f"See PR #{entry['pr']} for this change."
+def updater_sentence(repo, updater, version, entry, old):
+    """Return the sentence update_changelog.py writes for one PR, or None when it writes none.
+
+    The updater gets the PR's original subject and runs on a scratch copy of the old changelog, so its exit
+    code, its bullet cap and its output never touch the release branch.
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "CHANGELOG.md"
+        path.write_bytes(old)
+        cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={entry['subject']}"]
+        cmd += ["--changelog", str(path), "--files", *changed_plugin_files(repo, entry["sha"])]
+        if subprocess.run(cmd, capture_output=True).returncode != 0:
+            return None
+        try:
+            _, sections = updater.parse_changelog(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, updater.InputError):
+            return None
+    if sections[0][0] != version or len(sections[0][1]) != 1:
+        return None
+    if updater.find_recorded_pr(sections[:1], entry["pr"]) is None:
+        return None
+    return updater.PR_MARKER_RE.sub("", sections[0][1][0])[2:]
+
+
+def checked_bullet(updater, version, sentence, numbers):
+    """Return the bullet for PRs numbers: sentence when update_changelog.py's parser accepts the bullet in a
+    changelog, else a fixed sentence that names the PRs. sentence is None when the updater wrote none.
+
+    This is the one fallback for every bullet, a PR's own or a shared one, so no title can stop a release.
+    """
+    marker = " ".join(f"#{number}" for number in numbers)
+    if sentence is not None:
+        bullet = f"- {sentence} <!-- {marker} -->"
+        try:
+            sections = updater.parse_changelog(f"{updater.DEFAULT_HEADER}\n## {version}\n\n{bullet}\n")[1]
+        except updater.InputError:
+            sections = None
+        if sections == [(version, [bullet])]:
+            return bullet
+    if len(numbers) == 1:
+        print(f"PR {marker}: update_changelog.py wrote no valid bullet for its title, so the bullet names the PR.")
+        return f"- See PR {marker} for this change. <!-- {marker} -->"
+    print(f"PRs {marker}: their joined titles do not form a valid bullet, so the shared bullet names the PRs.")
+    return f"- See PRs {', '.join(marker.split())} for these changes. <!-- {marker} -->"
 
 
 def lower_first(text):
@@ -414,18 +440,21 @@ def lower_first(text):
 def add_changelog_entries(repo, version, commits):
     """Add one entry for version holding a bullet per PR, and keep every byte of the old changelog.
 
-    update_changelog.py writes each bullet, oldest PR first, and proves the PR is recorded. It renders the
-    whole file in its own form, so only the new entry's bullets are taken from its output, and the entry is
-    inserted into the old bytes before the first version heading. An entry holds at most MAX_BULLETS
-    bullets. Past that, the newest PRs share the top bullet. It joins their sentences with semicolons and
-    lists every PR number in its comment.
+    update_changelog.py runs once for every pending PR, oldest first, and writes its sentence. The entry is
+    inserted into the old bytes before the first version heading. An entry holds at most MAX_BULLETS bullets.
+    Past that, the newest PRs share the top bullet: their sentences joined with semicolons, and every PR number
+    in its comment. Every bullet passes checked_bullet, which names the PRs when the updater wrote no sentence
+    or the parser refuses the bullet.
     """
     updater = load_updater(repo)
     path = Path(repo) / CHANGELOG
     old = path.read_bytes()
     _, old_sections = parse_changelog_bytes(updater, old, "the bump base")
-    if old_sections[0][0] == version:
+    top = old_sections[0][0]
+    if top == version:
         raise ReleaseError(f"the changelog already has a {version} entry")
+    if updater.version_key(top) > updater.version_key(version):
+        raise ReleaseError(f"the changelog's newest entry {top} is above version {version}. Fix it on main and rerun")
     pending, seen = [], set()
     for entry in commits:
         if entry["pr"] not in seen and updater.find_recorded_pr(old_sections, entry["pr"]) is None:
@@ -433,38 +462,15 @@ def add_changelog_entries(repo, version, commits):
             pending.append(entry)
     if not pending:
         raise ReleaseError(f"the changelog has no {version} entry: every PR in the release was already recorded")
-    if len(pending) > updater.MAX_BULLETS:
-        own, shared = pending[:updater.MAX_BULLETS - 1], pending[updater.MAX_BULLETS - 1:]
-    else:
-        own, shared = pending, []
-    for entry in own:
-        files = changed_plugin_files(repo, entry["sha"])
-        title = bullet_sentence(updater, entry)
-        cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={title}"]
-        cmd += ["--changelog", str(Path(repo) / CHANGELOG), "--files", *files]
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
-        if result.returncode == 1:
-            raise ReleaseError(
-                f"update_changelog.py exit 1 for PR #{entry['pr']}: the {version} entry already has "
-                f"{updater.MAX_BULLETS} bullets"
-            )
-        if result.returncode == 2:
-            raise ReleaseError(
-                f"update_changelog.py exit 2 for PR #{entry['pr']}: it refused its arguments or the changelog. "
-                "Fix the changelog on main and rerun"
-            )
-        if result.returncode != 0:
-            raise ReleaseError(f"update_changelog.py exit {result.returncode} for PR #{entry['pr']}")
-    _, sections = updater.parse_changelog((Path(repo) / CHANGELOG).read_text(encoding="utf-8"))
-    if sections[0][0] != version:
-        raise ReleaseError(f"the changelog has no {version} entry after update_changelog.py ran")
-    bullets = sections[0][1]
-    if shared:
-        newest_first = shared[::-1]
-        parts = [bullet_sentence(updater, entry)[:-1] for entry in newest_first]
-        sentence = "; ".join([parts[0], *(lower_first(part) for part in parts[1:])]) + "."
-        numbers = " ".join(f"#{entry['pr']}" for entry in newest_first)
-        bullets = [f"- {sentence} <!-- {numbers} -->", *bullets]
+    written = [(updater_sentence(repo, updater, version, entry, old), [entry["pr"]]) for entry in pending]
+    if len(written) > updater.MAX_BULLETS:
+        written, shared = written[:updater.MAX_BULLETS - 1], written[updater.MAX_BULLETS - 1:][::-1]
+        sentences = [sentence for sentence, _ in shared]
+        joined = None
+        if None not in sentences:
+            joined = "; ".join([sentences[0][:-1], *(lower_first(text[:-1]) for text in sentences[1:])]) + "."
+        written.append((joined, [number for _, numbers in shared for number in numbers]))
+    bullets = [checked_bullet(updater, version, sentence, numbers) for sentence, numbers in reversed(written)]
     cut = first_entry_offset(old)
     new = old[:cut] + entry_bytes(version, bullets) + old[cut:]
     _, sections = parse_changelog_bytes(updater, new, "the release branch")

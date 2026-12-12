@@ -2,8 +2,8 @@
 
 Covers .github/scripts/byte_stack_release.py in temporary git repositories with no network and no gh: the bump
 rules, the plugins/byte-stack/ path filter, the PR number rule, tag repair and bootstrap, the release branch the
-prepare step builds, the changelog entry for a refused title and for more than ten PRs, and the diff guard with
-hostile neighbours of the allowed diff.
+prepare step builds, the changelog entry for a refused title, a failing updater, a non-UTF-8 path and more than ten
+PRs, and the diff guard with hostile neighbours of the allowed diff.
 """
 import contextlib
 import importlib.util
@@ -132,16 +132,23 @@ class BumpRuleTests(unittest.TestCase):
         self.assertEqual(release.bump_level("fix: x (#2)", "We avoided a BREAKING CHANGE: none here."), "patch")
         self.assertEqual(release.bump_level("feat: x (#2)", "breaking change: lower case"), "minor")
 
-    def test_breaking_marker_in_body_prose_is_not_a_footer(self):
-        body = "The docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example."
-        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+    def test_indented_or_quoted_breaking_marker_is_not_a_breaking_line(self):
         body = "Intro.\n\n    BREAKING CHANGE: an indented example.\n\nMore prose after the example."
         self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
         body = "Intro.\n\n> BREAKING CHANGE: a quoted example.\n\nMore prose after the example."
         self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
-        # A body that opens with a token-like line keeps its later prose paragraphs as body text.
-        body = "Note: intro.\n\nThe docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example."
-        self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "patch")
+
+    def test_breaking_marker_at_a_line_start_counts_wherever_it_is(self):
+        # No footer parsing: a body that quotes the token at a line start releases a major version it did not
+        # need. That error is accepted so that a real breaking footer is never missed.
+        cases = [
+            "The docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nThat line is an example.",
+            "Note: intro.\n\nThe docs show how to mark a break:\nBREAKING CHANGE: describe it here.\nMore prose.",
+            "BREAKING CHANGE:\nthe value starts on the next line.",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(release.bump_level("docs: explain breaking changes (#2)", body), "major")
 
     def test_breaking_footer_value_with_a_blank_line_counts(self):
         # A footer value runs to the next footer token or the end of the message, blank lines included.
@@ -156,9 +163,16 @@ class BumpRuleTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(release.bump_level("fix(parser): repair option parsing (#2)", body), "major")
 
-    def test_footer_of_an_inner_squash_item_without_co_authors_does_not_count(self):
-        body = "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair"
-        self.assertEqual(release.bump_level("fix: repair (#2)", body), "patch")
+    def test_breaking_footer_of_an_inner_squash_item_counts(self):
+        # A squashed commit that declared a break puts that break in the release.
+        cases = [
+            "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair",
+            "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair\n\n"
+            "---------\n\nCo-authored-by: A <a@example.invalid>",
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                self.assertEqual(release.bump_level("fix: repair (#2)", body), "major")
 
     def test_breaking_footer_among_other_trailers_counts(self):
         cases = [
@@ -169,14 +183,6 @@ class BumpRuleTests(unittest.TestCase):
         for body in cases:
             with self.subTest(body=body):
                 self.assertEqual(release.bump_level("fix: repair (#2)", body), "major")
-
-    def test_footer_of_an_inner_squash_item_does_not_count(self):
-        # GitHub's squash body lists each commit; only the squash commit's own footer counts.
-        body = (
-            "* feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone.\n\n* fix: repair\n\n"
-            "---------\n\nCo-authored-by: A <a@example.invalid>"
-        )
-        self.assertEqual(release.bump_level("fix: repair (#2)", body), "patch")
 
     def test_bump_and_next_version(self):
         self.assertEqual(release.bump("1.9.9", "major"), "2.0.0")
@@ -217,6 +223,40 @@ class PlanTests(RepoCase):
         body = "Explain the change.\n\nBREAKING CHANGE: Remove the legacy flags.\n\n* --old-name\n* --older-name"
         self.change("fix(parser): drop legacy flags (#2)", body=body)
         self.assertEqual(release.plan_release(self.repo, self.head())["next"], "2.0.0")
+
+    def test_breaking_footer_after_an_opening_asterisk_list_gives_major(self):
+        # A hand-written description can open with a `* ` list, like a GitHub squash body.
+        body = (
+            "* Removes an obsolete flag.\n\n"
+            "BREAKING CHANGE: Stop accepting the legacy flags.\n\n"
+            "* --old-name\n"
+            "* --older-name"
+        )
+        self.change("fix(parser): remove legacy flags (#2)", body=body)
+        self.assertEqual(release.plan_release(self.repo, self.head())["next"], "2.0.0")
+
+    def test_github_default_squash_body_of_a_feat_gives_minor(self):
+        body = (
+            "* feat: add the expand command\n\n"
+            "* fix: repair the resolver\n\n"
+            "Explain the resolver fix.\n\n"
+            "---------\n\n"
+            "Co-authored-by: A <a@example.invalid>\n"
+            "Co-authored-by: B <b@example.invalid>"
+        )
+        self.change("feat(byte-stack): add the expand command (#2)", body=body)
+        self.assertEqual(release.plan_release(self.repo, self.head())["next"], "1.1.0")
+
+    def test_github_default_squash_body_of_a_fix_gives_patch(self):
+        # Inner commit types and an inner `!` do not count: only the squash subject and a breaking token do.
+        body = (
+            "* feat: add a helper\n\n"
+            "* fix!: repair the resolver\n\n"
+            "---------\n\n"
+            "Co-authored-by: A <a@example.invalid>"
+        )
+        self.change("fix(byte-stack): repair the resolver (#2)", body=body)
+        self.assertEqual(release.plan_release(self.repo, self.head())["next"], "1.0.1")
 
     def test_path_filter_ignores_other_paths_and_neighbour_directories(self):
         self.change("feat: root docs (#2)", path="README.md")
@@ -455,30 +495,15 @@ class PrepareTests(RepoCase):
         self.assertEqual(code, 1)
         self.assertIn("is not a valid changelog", err)
 
-    def test_updater_exit_2_fails_with_its_message(self):
-        # A valid changelog whose newest entry is above the next version: the updater refuses it with exit 2.
+    def test_changelog_entry_above_the_next_version_fails(self):
+        # A valid changelog whose newest entry is above the next version: a fixed bullet cannot repair that.
         changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
         entry = "## 1.5.0\n\n- Jump ahead. <!-- #2 -->\n\n"
         later = changelog.replace("## 1.0.0", entry + "## 1.0.0")
         self.commit("docs: add a later entry (#2)", {release.CHANGELOG: later})
         code, _, err = self.run_cli("prepare", "--base", self.change("fix: repair (#3)"))
         self.assertEqual(code, 1)
-        self.assertIn("update_changelog.py exit 2 for PR #3: it refused its arguments or the changelog", err)
-
-    def test_updater_exit_1_fails_with_its_message(self):
-        # The release never asks for more than MAX_BULLETS bullets, so only a stub updater returns exit 1.
-        run = subprocess.run
-
-        def stub(cmd, *args, **kwargs):
-            if str(self.repo / release.UPDATER) in cmd:
-                return subprocess.CompletedProcess(cmd, 1, "", "")
-            return run(cmd, *args, **kwargs)
-
-        base = self.change("fix: repair (#2)")
-        with mock.patch.object(release.subprocess, "run", stub):
-            code, _, err = self.run_cli("prepare", "--base", base)
-        self.assertEqual(code, 1)
-        self.assertIn("update_changelog.py exit 1 for PR #2: the 1.0.1 entry already has 10 bullets", err)
+        self.assertIn("the changelog's newest entry 1.5.0 is above version 1.0.1", err)
 
     def test_more_than_ten_prs_release_with_one_shared_bullet(self):
         for number in range(2, 12):
@@ -499,6 +524,75 @@ class PrepareTests(RepoCase):
         self.assertEqual([updater.find_recorded_pr(sections, number) for number in range(2, 13)], ["1.1.0"] * 11)
         self.assertTrue(new.endswith(old[old.index(b"## 1.0.0"):]))
         release.guard_diff(self.repo, base, self.head(), "1.1.0")
+
+    def test_title_with_a_label_and_a_colon_releases(self):
+        # title_to_sentence turns the subject into "Usage:.", which the updater would read as a second prefix.
+        base = self.change("fix(cli): Usage: (#2)")
+        code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.0.1", out)
+        updater = release.load_updater(self.repo)
+        _, sections = updater.parse_changelog((self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
+        self.assertEqual((sections[0][0], updater.find_recorded_pr(sections[:1], 2)), ("1.0.1", "1.0.1"))
+        release.guard_diff(self.repo, base, self.head(), "1.0.1")
+
+    def test_shared_bullet_that_forms_a_link_falls_back_and_every_pr_runs_the_updater(self):
+        for number in range(2, 11):
+            self.change(f"fix: repair part {number} (#{number})")
+        self.change("fix(parser): recognize the closing token ](url) (#11)")
+        base = self.change("feat(parser): parse an unmatched [ in a label (#12)")
+        calls = []
+        run = subprocess.run
+
+        def track(cmd, *args, **kwargs):
+            if str(self.repo / release.UPDATER) in cmd:
+                calls.append(cmd[2])
+            return run(cmd, *args, **kwargs)
+
+        with mock.patch.object(release.subprocess, "run", track):
+            code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)
+        self.assertEqual(calls, [str(number) for number in range(2, 13)])
+        updater = release.load_updater(self.repo)
+        _, sections = updater.parse_changelog((self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
+        self.assertEqual(len(sections[0][1]), 10)
+        self.assertEqual(sections[0][1][0], "- See PRs #12, #11 for these changes. <!-- #12 #11 -->")
+        self.assertEqual([updater.find_recorded_pr(sections[:1], n) for n in range(2, 13)], ["1.1.0"] * 11)
+        release.guard_diff(self.repo, base, self.head(), "1.1.0")
+
+    def test_any_updater_failure_gives_a_bullet_that_names_the_pr(self):
+        # Exit 2, exit 1, a crash, and exit 0 with no bullet all fall back. No title can stop a release.
+        outcomes = iter([2, 1, 0, 3])
+        run = subprocess.run
+
+        def stub(cmd, *args, **kwargs):
+            if str(self.repo / release.UPDATER) in cmd:
+                return subprocess.CompletedProcess(cmd, next(outcomes), "", "")
+            return run(cmd, *args, **kwargs)
+
+        for number in range(2, 6):
+            base = self.change(f"fix: repair part {number} (#{number})")
+        with mock.patch.object(release.subprocess, "run", stub):
+            code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        changelog = (self.repo / release.CHANGELOG).read_text(encoding="utf-8")
+        expected = "".join(f"- See PR #{n} for this change. <!-- #{n} -->\n" for n in range(5, 1, -1))
+        self.assertIn("## 1.0.1\n\n" + expected + "\n## 1.0.0", changelog)
+        release.guard_diff(self.repo, base, self.head(), "1.0.1")
+
+    def test_prepare_releases_a_pr_that_adds_a_latin_1_path(self):
+        name = os.fsencode(self.repo / "plugins" / "byte-stack" / "legacy-") + b"\xe9.md"
+        with open(name, "wb") as handle:
+            handle.write(b"# Legacy notes\n")
+        base = self.commit("feat: include the legacy notes (#2)")
+        self.assertEqual(
+            release.changed_plugin_files(self.repo, base), [os.fsdecode(b"plugins/byte-stack/legacy-\xe9.md")]
+        )
+        code, out, err = self.run_cli("prepare", "--base", base)
+        self.assertEqual(code, 0, err)
+        self.assertIn("version=1.1.0", out)
+        self.assertIn("<!-- #2 -->", (self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
 
     def test_pr_already_recorded_elsewhere_is_not_dropped_silently(self):
         self.change("fix: repair (#1)")
