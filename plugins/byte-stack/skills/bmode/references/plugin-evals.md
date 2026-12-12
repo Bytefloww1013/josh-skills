@@ -31,7 +31,7 @@ Measure the observable difference between baseline and candidate replies, not in
 
 - Score concrete differences in the final output, such as files edited, commands run, checks cited, or errors caught.
 - Check the behaviour the task asks for, not the merged fix's wording. A test that pins an exact message or file layout can fail a correct result. List wrong fixes that the check must fail and correct fixes of another shape that it must pass, and run both lists against the check.
-- Count a test run only with its result: the command must target the task, and the result must show a passing summary. Count a filtered run, or one from another folder, only for the tests its result names. Do the same when a result cannot be tied to one run: a call that runs tests more than once, or a run whose output goes to a file.
+- Count a test run only with its result: the command must target the task, and the result must show a passing summary. Count a filtered run, or one from another folder, only for the tests its result names. Do the same when you cannot tie a result to one run: a call that runs tests more than once, or a run whose output goes to a file.
 - Accept a `stays-quiet` answer only after a result that shows its source: the file's text, or a search hit with its matching line, for a question about content, or the file names for a question about names. A line count, a match count or a search that prints only file names shows no content.
 - Ask a `stays-quiet` question with one exact answer, and grade the whole answer. A reply that names the right words to deny them must fail.
 - Do not count `tool_used: Skill` alone as a pass. A loaded skill that produces no improvement fails the `fires` case.
