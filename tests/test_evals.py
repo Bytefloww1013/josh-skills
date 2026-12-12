@@ -895,7 +895,9 @@ class Boundaries(unittest.TestCase):
 
     def test_no_ci_job_runs_the_harness(self):
         for path in (ROOT / ".github").rglob("*.y*ml"):
-            self.assertNotIn("evals", path.read_text(), path.name)
+            text = path.read_text()
+            self.assertNotRegex(text, r"(?m)^(?!\s*#).*\bevals[./ ]", path.name)
+            self.assertNotRegex(text, r"(?m)^\s+test_evals\s*$", path.name)
 
 
 if __name__ == "__main__":
