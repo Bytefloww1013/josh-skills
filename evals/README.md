@@ -82,3 +82,5 @@ Compare the arms case by case. A difference of one or two cases on a single atte
 - The workspace has no git history past the base commit, but the agent can still reach the merged fix online. The runner clears `GH_TOKEN` and `GITHUB_TOKEN` and points `GH_CONFIG_DIR` at an empty folder, and the agent gets no web tools. It still has `Bash`, so `curl` can reach GitHub.
 - The baseline arm still sees the repository's own files, including the `plugins/byte-stack/` source. The load check covers what Claude Code loads, not what the agent reads.
 - Plugin hooks run in the candidate arm, because they are part of the plugin.
+- Both arms run with your real home folder. With `Bash`, an agent can still reach an installed byte-stack in the Claude plugin cache and other clones of this repository, and both hold later versions of the fixed files.
+- Merged tests can pin wording that the issue never asks for, such as an exact error message. A `fires` case can then fail an agent that did the right thing. `check-cases` cannot catch this. Before you trust a `hidden-tests` failure, read `hidden-tests.txt` in the run folder.
