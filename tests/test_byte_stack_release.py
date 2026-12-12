@@ -683,6 +683,25 @@ class GhStepTests(RepoCase):
         self.assertIsNone(release.plan_release(self.repo, squash))
         self.assertIn(f"tagged {squash}", out)
 
+    def test_change_outside_the_plugin_during_the_merge_owes_no_release(self):
+        self.prepare_and_push()
+        head = self.head()
+
+        def land_a_docs_change():
+            self.git("checkout", "--quiet", "main")
+            self.change("docs: root readme (#3)", path="README.md")
+            self.git("push", "--quiet", "origin", "main")
+
+        self.github.before_merge = land_a_docs_change
+        code, out, err = self.merge(head)
+        self.assertEqual(code, 0, err)
+        squash = self.origin_rev("refs/heads/main")
+        self.assertNotEqual(self.origin_rev(f"{squash}^"), self.base)
+        self.assertEqual(self.origin_rev("refs/tags/byte-stack-v1.0.1^{commit}"), squash)
+        self.assertIn("main moved during the merge", out)
+        self.git("fetch", "--quiet", "--tags", "origin", "main")
+        self.assertIsNone(release.plan_release(self.repo, squash))
+
     def test_change_that_lands_during_the_merge_is_released_next(self):
         self.prepare_and_push()
         head = self.head()
