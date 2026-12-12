@@ -264,10 +264,12 @@ def tool_calls(events):
 
 
 def reply(events):
+    """The agent's final reply. A finished run's result event always carries it, so a missing or
+    null field is the record's fault (an evaluator error); an empty string is the agent's reply."""
     result = result_event(events)
-    if result is None or not isinstance(result.get("result", ""), str):
+    if result is None or not isinstance(result.get("result"), str):
         raise CheckError("run record has no readable result event")
-    return result.get("result", "")
+    return result["result"]
 
 
 def _need(meta, key, kind):
@@ -396,20 +398,24 @@ START = {"-s", "--start-directory"}  # unittest discover's start folder
 # One test's outcome in visible output. unittest -v prints `test_x (module.Class.test_x) ... ok`, with
 # the status on the next line after a docstring, an indented line with the parameters of a failed
 # subTest, such as `  test_x (module.Class.test_x) (i=1) ... FAIL`, and a `FAIL: test_x (...)` header
-# for each failure. pytest -v prints `tests/test_x.py::T::test[a b] PASSED  [ 50%]`: the test id runs up
-# to the outcome word at the end of the line, before the progress field `[...]` and, after SKIPPED,
-# XFAIL or XPASS, a `(reason)`, so an id may hold spaces, brackets or an outcome word. pytest also
-# prints `FAILED tests/test_x.py::T::test - message` in its summary, or a progress line such as
-# `tests/test_x.py ..F.`. With -s, a test's own output can follow the outcome word, as in
-# `tests/test_x.py::test FAILEDbye`: such a line earns no credit, but one that shows FAILED or ERROR
-# after a space still denies its module (PYTEST_DENIAL).
+# for each failure. pytest -v prints `tests/test_x.py::T::test[a b] PASSED  [ 50%]`: the test id
+# (PYTEST_ID) ends at the first space, or for a parameterized test after its bracketed label, which may
+# hold spaces, an outcome word and one level of nested brackets. Under -vv, `<- tests/base.py` after the
+# id names the file that defines an inherited test, and belongs to the id. The outcome follows the id
+# (PYTEST_OUTCOME), then the progress field `[...]` and, after SKIPPED, XFAIL or XPASS, a `(reason)`.
+# With -s, a test's own output can come before or after the outcome word, as in
+# `tests/test_x.py::test FAILEDbye` or `tests/test_x.py::test FAILED PASSED`: such a line earns no
+# credit, and one that shows FAILED or ERROR after a space past the id denies its module
+# (PYTEST_DENIAL). A line whose id does not parse denies on FAILED or ERROR anywhere after a space.
+# pytest also prints `FAILED tests/test_x.py::T::test - message` in its summary, or a progress line
+# such as `tests/test_x.py ..F.` (PYTEST_LINE).
 UNITTEST_LINE = re.compile(r"^\s*(?:(FAIL|ERROR): )?(\S+) \(([\w.]+)\)(?: [\[(].*?)?(?: \.\.\. ?(.*))?$")
 STATUS_LINE = re.compile(r" \.\.\. ?(.*)$")
-PYTEST_LINE = re.compile(r"^([\w./-]+\.py)::.+\s(?:(PASSED|FAILED|ERROR)|(?:SKIPPED|XFAIL|XPASS)(?: \(.*\))?)"
-                         r"(?:\s+\[[^\]]*\])?\s*$"
-                         r"|^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b"
-                         r"|^([\w./-]+\.py) ([.sxXFE]+)(?:\s|$)")
-PYTEST_DENIAL = re.compile(r"^([\w./-]+\.py)::.*\s(?:FAILED|ERROR)")
+PYTEST_ID = re.compile(r"^([\w./-]+\.py)::[^\s\[]+(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\])?(?: <- [\w./-]+\.py)?(?=\s|$)")
+PYTEST_OUTCOME = re.compile(r"\s+(?:(PASSED|FAILED|ERROR)|(?:SKIPPED|XFAIL|XPASS)(?: \(.*\))?)(?:\s+\[[^\]]*\])?\s*$")
+PYTEST_DENIAL = re.compile(r"\s(?:FAILED|ERROR)")
+PYTEST_LINE = re.compile(r"^(PASSED|FAILED|ERROR) ([\w./-]+\.py)\b|^([\w./-]+\.py) ([.sxXFE]+)(?:\s|$)")
+PYTEST_ANY_ID = re.compile(r"^([\w./-]+\.py)::(.*)")
 # Cases whose issue names more than one test target: each group must run. Any other case needs one
 # of its checks.ran targets or one of the agent's own test files.
 REQUIRED_TESTS = {"pr87-fires": (("test_byte_stack_routing",), ("test_byte_stack_distribution",))}
@@ -569,18 +575,24 @@ def test_outcomes(text):
     for n, line in enumerate(lines):
         # pytest first: its lines start with `<file>.py`, which no unittest line does, but an id such as
         # `test[a (b) (c)]` would otherwise read as a unittest line with no status.
-        py = PYTEST_LINE.match(line)
-        if py:
-            path, status = py.group(1) or py.group(4) or py.group(5), py.group(2) or py.group(3)
-            if py.group(6):
-                status = "FAILED" if set(py.group(6)) & set("FE") else "PASSED" if "." in py.group(6) else None
+        node = PYTEST_ID.match(line)
+        outcome = node and PYTEST_OUTCOME.match(line, node.end())
+        py = None if outcome else PYTEST_LINE.match(line)
+        if outcome or py:
+            if outcome:
+                path, status = node.group(1), outcome.group(1)
+            else:
+                path, status = py.group(2) or py.group(3), py.group(1)
+            if py and py.group(4):
+                status = "FAILED" if set(py.group(4)) & set("FE") else "PASSED" if "." in py.group(4) else None
             if status in ("FAILED", "ERROR"):
                 failed.append(path)
             elif status == "PASSED":
                 passed.append(path)
             continue
-        denial = PYTEST_DENIAL.match(line)
-        if denial:
+        # The rest of a line after its id, or after `::` when the id does not parse.
+        denial = node or PYTEST_ANY_ID.match(line)
+        if denial and PYTEST_DENIAL.search(line, node.end() if node else denial.start(2)):
             failed.append(denial.group(1))
             continue
         unit = UNITTEST_LINE.match(line)
@@ -674,12 +686,15 @@ def check_answer(case, meta, events):
 BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
 # Where each stays-quiet answer comes from, as repository paths with fnmatch patterns per part, by the
 # evidence the question needs: "content" files whose text holds the answer, and "listing" folders
-# whose file names do. A new stays-quiet case needs an entry here.
+# whose file names do. With "guidance", only the lines below the file's frontmatter that hold that
+# word count: the answer is in the body, and the name and description alone do not show it. A new
+# stays-quiet case needs an entry here.
 QUIET_SOURCES = {
     "pr35-quiet": {"content": (f"{BRIEFS}/check-report.py",), "listing": (BRIEFS,)},
     "pr54-quiet": {"content": (f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"), "listing": (BRIEFS,)},
     "pr85-quiet": {"content": ("plugins/byte-stack/skills/*/SKILL.md",)},
-    "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-*/SKILL.md",)},
+    "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",),
+                   "guidance": "bulk"},
     "pr95-quiet": {"content": (f"{BRIEFS}/check-report.py",)},
     "pr99-quiet": {"content": ("tests/test_byte_stack_distribution.py",)},
 }
@@ -731,13 +746,28 @@ def base_files(commit):
     return tuple(p.decode("utf-8", "replace") for p in out.stdout.split(b"\0") if p)
 
 
+def body(lines):
+    """The lines after a leading `---` frontmatter block; all of them when there is none."""
+    if not lines or lines[0].strip() != "---":
+        return lines
+    end = next((n for n, l in enumerate(lines[1:], 1) if l.strip() == "---"), len(lines))
+    return lines[end + 1:]
+
+
 @functools.lru_cache(maxsize=None)
-def base_lines(commit, path):
-    """The lines of a file at commit that are long enough to show it was read."""
+def base_lines(commit, path, guidance=None):
+    """The lines of a file at commit that are long enough to show it was read. With guidance, only
+    the body lines that hold that word, in any case; a source with none is an evaluator error."""
     out = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=HERE.parent, capture_output=True)
     if out.returncode:
         raise CheckError("the case's base commit cannot be read")
-    return tuple({l.strip() for l in out.stdout.decode("utf-8", "replace").splitlines() if len(l.strip()) >= LINE_MIN})
+    lines = out.stdout.decode("utf-8", "replace").splitlines()
+    if guidance:
+        lines = [l for l in body(lines) if guidance in l.lower()]
+    found = tuple({l.strip() for l in lines if len(l.strip()) >= LINE_MIN})
+    if guidance and not found:
+        raise CheckError("the source's guidance lines are not in the case's base commit")
+    return found
 
 
 def _matching(pattern, files):
@@ -745,12 +775,12 @@ def _matching(pattern, files):
     return [f for f in files if len(f.split("/")) == len(want) and all(map(fnmatch.fnmatchcase, f.split("/"), want))]
 
 
-def shows_content(call, named, commit):
+def shows_content(call, named, commit, guidance=None):
     """The call returned the text of a named source file: one of its lines, whole, anywhere in the
     result. A read shows them, and so does a search hit, also behind a path or line-number prefix. A
-    count, a file name or other metadata does not."""
+    count, a file name or other metadata does not. With guidance, the line must be one that holds it."""
     text = call["result"]["text"]
-    return any(line in text for path in named for line in base_lines(commit, path))
+    return any(line in text for path in named for line in base_lines(commit, path, guidance))
 
 
 def shows_listing(call, folder, commit):
@@ -775,7 +805,7 @@ def check_read(case, meta, events):
             continue
         tokens = call_paths(call)
         named = [f for f in content if any(path_matches(t, f) for t in tokens)]
-        if named and shows_content(call, named, case["base"]):
+        if named and shows_content(call, named, case["base"], sources.get("guidance")):
             return True
         for folder in sources.get("listing", ()):
             if any(path_matches(t, folder) or path_matches(t, folder + "/*") for t in tokens) \

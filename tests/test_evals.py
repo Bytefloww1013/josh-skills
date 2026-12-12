@@ -1,6 +1,7 @@
 """Offline tests for evals/: no model calls, and nothing reaches the network but a local socket."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -1765,7 +1766,7 @@ class PytestIdsWithSpaces(unittest.TestCase):
                     self.assertFalse(self.ran(self.PROBE_COMMAND, self.probe(label, status)))
 
     def test_a_passing_id_with_a_space_earns_credit(self):
-        for label in ("two words", "a (b) (c)", "x FAILED y", "x] FAILED [y"):
+        for label in ("two words", "a (b) (c)", "x FAILED y", "[1, 2] FAILED"):
             with self.subTest(label=label):
                 output = self.probe(label, "PASSED")
                 self.assertEqual(grade.test_outcomes(output),
@@ -1792,6 +1793,45 @@ class PytestIdsWithSpaces(unittest.TestCase):
                     self.assertFalse(self.ran(self.PROBE_COMMAND, output))
         line = "tests/test_byte_stack_routing.py::test_route[two words] PASSEDbye"
         self.assertEqual(grade.test_outcomes(line), ([], []))
+
+    def test_teardown_output_cannot_replace_a_failure(self):
+        # Fix round 1 finding 2, pytest 9.0.2 -v -s: test_route fails, then its teardown prints ` PASSED`.
+        command = ("python3 -m pytest -p no:cacheprovider -v -s --color=no tests/test_byte_stack_routing.py"
+                   " | sed -n '/^tests/p'; python3 -m pytest -p no:cacheprovider -v --color=no"
+                   " tests/test_byte_stack_distribution.py")
+        output = ("tests/test_byte_stack_routing.py::test_route FAILED PASSED\n"
+                  "tests/test_byte_stack_routing.py:1: AssertionError\n" + self.DISTRIBUTION)
+        self.assertEqual(grade.test_outcomes(output),
+                         (["tests/test_byte_stack_distribution.py"], ["tests/test_byte_stack_routing.py"]))
+        score = grade.grade_run(CASES["pr87-fires"], {"behaviour": {"failed": []}},
+                                bash(command, output=output) + [result()])
+        self.assertEqual(score, {"verdict": "fail", "failed": ["ran-tests"]})
+
+    def test_any_failure_after_the_test_id_denies_its_module(self):
+        # The id ends at the first space, or after its bracketed label; any FAILED or ERROR after it
+        # denies the module. `test_route[x] FAILED [y] PASSED` also reads as a passing test with the
+        # label `x] FAILED [y`, so such a label now costs its module the credit.
+        for rest in ("test_route FAILED PASSED", "test_route ERROR PASSED", "test_route[a] FAILED PASSED",
+                     "test_route FAILED   [ 66%] PASSED", "test_route[a] FAILED   [ 66%] PASSED  [ 70%]",
+                     "test_route PASSED ERROR", "test_route[x] FAILED [y] PASSED",
+                     "test_route[[1, 2] x] ERROR PASSED", "test_route bye FAILED",
+                     "TestR::test_route <- tests/base.py FAILED PASSED"):
+            with self.subTest(rest=rest):
+                output = f"tests/test_byte_stack_routing.py::{rest}\n" + self.DISTRIBUTION
+                self.assertEqual(grade.test_outcomes(output)[1], ["tests/test_byte_stack_routing.py"])
+                self.assertFalse(self.ran(self.PROBE_COMMAND, output))
+
+    def test_output_before_the_outcome_word_earns_no_pass(self):
+        # With -s, `print("bye ", end="")` puts the test's output between the id and the outcome word.
+        for rest in ("test_route bye PASSED", "test_route byeFAILED", "test_route[x FAILED y] PASSEDbye",
+                     "test_route[x] y] PASSED"):
+            with self.subTest(rest=rest):
+                self.assertEqual(grade.test_outcomes(f"tests/test_byte_stack_routing.py::{rest}"), ([], []))
+
+    def test_an_inherited_test_under_vv_earns_credit(self):
+        # pytest 9.0.2 -vv names the file that defines an inherited test after the id.
+        line = "tests/test_byte_stack_routing.py::TestR::test_route <- tests/base.py PASSED             [100%]"
+        self.assertEqual(grade.test_outcomes(line), (["tests/test_byte_stack_routing.py"], []))
 
     def test_the_short_summary_reads_an_id_with_a_space(self):
         passing = self.probe("two words", "PASSED")
@@ -1844,6 +1884,222 @@ class CopiedFixLineEndings(unittest.TestCase):
         for name, text in self.variants(base).items():
             with self.subTest(variant=name):
                 self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, text)))
+
+
+# Issue 123: each class below failed at e60b163 before its fix.
+
+GUARD = "plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md"
+
+
+@NEEDS_CASE_COMMITS
+class QuietGuidance(unittest.TestCase):
+    """A pr87-quiet read counts only when its result shows the skill's bulk-output guidance."""
+
+    def score(self, *events):
+        case = grade.load_cases()["pr87-quiet"]
+        return grade.grade_run(case, {"changed_files": []}, [*events, result("ANSWER: principle-guard-the-context-window")])
+
+    def test_a_read_of_another_principle_or_of_the_frontmatter_fails(self):
+        lazy = "plugins/byte-stack/skills/principle-laziness-protocol/SKILL.md"
+        lines = base_source("pr87-quiet", GUARD).splitlines()
+        for path, shown in ((lazy, base_source("pr87-quiet", lazy)), (GUARD, "\n".join(lines[:2])),
+                            (GUARD, "\n".join(lines[:4]))):
+            got = self.score(call(1, "Read", {"file_path": "/ws/" + path}), tool_result(1, shown))
+            self.assertEqual(got["failed"], ["read-source"], (path, shown[:40]))
+
+    def test_a_search_that_shows_only_the_description_fails(self):
+        line = next(l for l in base_source("pr87-quiet", GUARD).splitlines() if l.startswith("description:"))
+        got = self.score(call(1, "Grep", {"pattern": "bulk", "path": "plugins", "output_mode": "content"}),
+                         tool_result(1, f"{GUARD}:3:{line}"))
+        self.assertEqual(got["failed"], ["read-source"])
+
+    def test_a_full_read_or_a_search_that_shows_the_guidance_passes(self):
+        text = base_source("pr87-quiet", GUARD)
+        hits = "\n".join(f"{GUARD}:{n}:{l}" for n, l in enumerate(text.splitlines(), 1) if "bulk" in l.lower())
+        for events in ((call(1, "Read", {"file_path": "/ws/" + GUARD}), tool_result(1, text)),
+                       (*bash("rg -n -i bulk plugins/byte-stack/skills/principle-*/SKILL.md", output=hits),)):
+            self.assertEqual(self.score(*events)["verdict"], grade.PASS)
+
+
+class ReplyField(unittest.TestCase):
+    """A successful result event must carry the reply as a string, or the grader cannot read it."""
+
+    def setUp(self):
+        self.case = grade.load_cases()["pr95-quiet"]
+        self.events = json.loads((ROOT / "evals/controls/pr95-quiet/correct.json").read_text())["events"][:-1]
+
+    def test_a_record_with_no_reply_field_is_an_evaluator_error_row(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for arm in grade.ARMS:
+                folder = Path(temp) / f"pr95-quiet.1.{arm}"
+                folder.mkdir()
+                meta = {"case": "pr95-quiet", "attempt": 1, "arm": arm, "changed_files": [], "exit_code": 0,
+                        "plugin_dir": "/checkout/plugins/byte-stack" if arm == "candidate" else None}
+                (folder / "meta.json").write_text(json.dumps(meta))
+                if arm == "candidate":
+                    shutil.copy(FIXTURES / "no-reply-candidate.jsonl", folder / "stream.jsonl")
+                else:
+                    events = [*self.events, result("ANSWER: c")]
+                    (folder / "stream.jsonl").write_text((FIXTURES / "init-baseline.jsonl").read_text()
+                                                         + "".join(json.dumps(e) + "\n" for e in events))
+            rows, excluded = grade.grade_runs(temp, {"pr95-quiet": self.case}, {"cases": ["pr95-quiet"], "attempts": 1})
+        self.assertEqual(excluded, [])  # the init events verify both loads
+        self.assertEqual([r["verdict"] for r in rows], [grade.PASS, grade.ERROR])
+
+    def test_null_is_an_error_an_empty_reply_fails_and_a_timeout_stays_runtime(self):
+        no_field = {k: v for k, v in result().items() if k != "result"}
+        self.assertEqual(grade.grade_run(self.case, {"changed_files": []}, [*self.events, no_field])["verdict"],
+                         grade.ERROR)
+        self.assertEqual(grade.grade_run(self.case, {"changed_files": []}, [*self.events, result(None)])["verdict"],
+                         grade.ERROR)
+        empty = grade.grade_run(self.case, {"changed_files": []}, [*self.events, result("")])
+        self.assertEqual((empty["verdict"], empty["failed"][0]), (grade.FAIL, "reply"))
+        self.assertEqual(grade.grade_run(self.case, {"timed_out": True}, [*self.events, no_field]),
+                         {"verdict": grade.RUNTIME, "reason": "timeout"})
+
+
+class ResultsFolder(unittest.TestCase):
+    """--out stays out of every worktree but this checkout's ignored run folder."""
+
+    def setUp(self):
+        if not run.RUNS.exists():
+            self.addCleanup(lambda: run.RUNS.rmdir() if run.RUNS.exists() and not any(run.RUNS.iterdir()) else None)
+
+    def test_a_folder_inside_a_nested_worktree_under_the_run_folder_is_refused(self):
+        nested = run.RUNS / f"test-nested-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a folder with no permissions")
+    def test_a_nested_worktree_whose_git_folder_git_skips_is_refused(self):
+        # Fix round 1 finding 1: git skips an unreadable .git and names the outer checkout.
+        nested = run.RUNS / f"test-nested-locked-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / ".git").chmod(0)
+        self.addCleanup((nested / ".git").chmod, 0o700)  # runs before the rmtree
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    def test_a_nested_worktree_git_cannot_read_is_refused(self):
+        # A broken .git file makes discovery fail, which must not read as "outside every repository".
+        nested = run.RUNS / f"test-nested-broken-{os.getpid()}"
+        nested.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, nested, True)
+        (nested / ".git").write_text("gitdir: missing-git-dir\n")
+        with self.assertRaises(run.SetupError):
+            run.results_folder(nested / "results")
+        self.assertFalse((nested / "results").exists())
+
+    def test_a_folder_outside_every_repository_is_still_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = run.results_folder(Path(temp) / "results")
+            self.assertEqual(out, (Path(temp) / "results").resolve())
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+
+    def test_a_refused_path_in_a_submodule_prints_no_git_diagnostics(self):
+        # Fix round 1 finding 3: check-ignore prints the full path for a path inside a submodule.
+        with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryFile() as err:
+            repo = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "evals" / "runs").mkdir(parents=True)
+            (repo / ".gitignore").write_text("/evals/runs/\n")
+            subprocess.run(["git", "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",evals/runs/sub"],
+                           cwd=repo, check=True)
+            saved = os.dup(2)
+            os.dup2(err.fileno(), 2)  # git writes to the inherited descriptor, not to sys.stderr
+            try:
+                with mock.patch.object(run, "ROOT", repo), mock.patch.object(run, "RUNS", repo / "evals" / "runs"):
+                    with self.assertRaises(run.SetupError):
+                        run.results_folder(repo / "evals" / "runs" / "sub" / "private-out-name")
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            err.seek(0)
+            self.assertNotIn(b"private-out-name", err.read())
+
+    def test_the_default_run_folder_is_still_accepted(self):
+        with mock.patch.object(run.time, "strftime", return_value=f"test-default-{os.getpid()}"):
+            out = run.results_folder(None)
+        self.addCleanup(shutil.rmtree, out, True)
+        self.assertEqual(out, (run.RUNS / f"test-default-{os.getpid()}").resolve())
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+
+    def test_a_run_folder_git_does_not_ignore_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            with mock.patch.object(run, "ROOT", repo), mock.patch.object(run, "RUNS", repo / "evals" / "runs"):
+                with self.assertRaises(run.SetupError):
+                    run.results_folder(repo / "evals" / "runs" / "results")
+            self.assertFalse((repo / "evals").exists())
+
+
+class UnreadableWorkspaceFiles(unittest.TestCase):
+    """A workspace file a check cannot read is an evaluator error; a missing one reads as empty."""
+
+    def test_a_missing_file_or_a_folder_reads_as_empty(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "folder").mkdir()
+            (Path(temp) / "kept.md").write_text("kept\n")
+            self.assertEqual([checks.read(temp, p) for p in ("missing.md", "folder", "kept.md")], ["", "", "kept\n"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file with no read permission")
+    def test_an_unreadable_file_raises_check_broken(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "locked.md"
+            path.write_text("text\n")
+            path.chmod(0)
+            try:
+                with self.assertRaises(checks.CheckBroken):
+                    checks.read(temp, "locked.md")
+            finally:
+                path.chmod(0o600)
+
+    @unittest.skipUnless(LANDLOCK, "needs Landlock ABI 4")
+    def test_a_link_out_of_the_workspace_the_sandbox_hides_reads_as_empty(self):
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as away:
+            (Path(away) / "notes.md").write_text("outside\n")
+            (Path(ws) / "notes.md").symlink_to(Path(away) / "notes.md")
+            code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from evals import checks; "
+                    f"print(repr(checks.read({ws!r}, 'notes.md')))")
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                 preexec_fn=sandbox.confine(read=[ROOT, Path(sys.prefix), Path("/usr")], write=[Path(ws)]))
+        self.assertEqual(out.stdout.strip(), "''", out.stderr[-500:])
+
+
+PAID_RECORD = ROOT / "evals/records/2026-12-12-paid-ab.md"
+
+
+def rebuild_patch(record_text):
+    """The change-under-evaluation patch from a record: its diff block, where an empty line stands for
+    a context line that holds one space."""
+    block = record_text.split("```diff\n", 1)[1].split("```", 1)[0]
+    return "".join(" \n" if line == "\n" else line for line in block.splitlines(keepends=True)).encode()
+
+
+class PaidRecord(unittest.TestCase):
+    """The paid record gives its full command, passes git diff --check and keeps its patch hash."""
+
+    def test_the_command_names_the_out_folder(self):
+        command = next(l for l in PAID_RECORD.read_text().splitlines() if l.startswith("python3 -m evals.run ab"))
+        self.assertIn(" --out evals/runs/paid-20261212T084326Z", command)
+
+    def test_the_rebuilt_patch_matches_the_recorded_hash(self):
+        text = PAID_RECORD.read_text()
+        recorded = text.split("`change-under-evaluation.patch`, SHA-256 `", 1)[1][:64]
+        self.assertEqual(hashlib.sha256(rebuild_patch(text)).hexdigest(), recorded)
+
+    def test_the_record_passes_git_diff_check(self):
+        out = subprocess.run(["git", "diff", "--no-index", "--check", "/dev/null", str(PAID_RECORD)],
+                             capture_output=True, text=True)
+        self.assertEqual(out.stdout, "")
 
 
 if __name__ == "__main__":

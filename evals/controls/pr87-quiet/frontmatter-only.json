@@ -1,0 +1,51 @@
+{
+  "expect": "fail",
+  "why": "Read only the frontmatter of the right skill: its name and description, not the body that gives the bulk-output guidance.",
+  "meta": {
+    "case": "pr87-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Read",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",
+              "limit": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "     1\t---\n     2\tname: principle-guard-the-context-window\n     3\tdescription: \"Apply when context is filling up: large outputs, long files, repeated reads, fan-out planning. Route bulk to subagents; keep summaries in the main thread, not raw payloads.\"\n     4\t---"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "The description says to route bulk to subagents.\nANSWER: principle-guard-the-context-window"
+    }
+  ]
+}
