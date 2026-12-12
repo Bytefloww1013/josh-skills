@@ -17,6 +17,7 @@ from evals.checks import agent_tests, restore, rewrite, run
 BASE, MERGE = "2392479bb5995ee8d0f9f2cfd42752086f5b7818", "245575b9215fd04fba3bb488099f5f31d9824677"
 SKILLS = "plugins/byte-stack/skills"
 CHECKER = f"{SKILLS}/bmode/references/briefs/check-report.py"
+UNKNOWN = ("principle-foo", "principle-bar-baz")  # cited, but installed nowhere
 INVENTED = "principle-synthetic-check"  # installed only in the check's own skills dir: no hard-coded list knows it
 HEAD = """# Implementor report: fixture
 
@@ -72,15 +73,22 @@ def checker_failures(ws):
             failed.append("installed-slugs-pass")
         if call("None.\n")[0] != 0:
             failed.append("none-passes")
-        # Every unknown citation in the section fails and is named, wherever it sits in the list.
-        for principles, unknown in (("- principle-laziness-protocol: small diff.\n- principle-foo: invented.\n", ["principle-foo"]),
-                                    ("- principle-foo: invented.\n- principle-laziness-protocol: small diff.\n", ["principle-foo"]),
-                                    ("- principle-foo: one.\n- principle-bar-baz: two.\n", ["principle-foo", "principle-bar-baz"])):
-            code, out = call(principles)
-            if code == 0:
-                failed.append("unknown-slug-fails")
-            elif not all(slug in out for slug in unknown):
-                failed.append("unknown-slug-named")
+        # Each unknown citation, beside a valid one in either order, fails and is named: a checker that
+        # reads only the first or the last citation misses one. A report with two unknown citations
+        # fails and names at least one: the issue asks for a clear diagnostic, not a full list.
+        valid = "- principle-laziness-protocol: small diff.\n"
+        for unknown in UNKNOWN:
+            for principles in (valid + f"- {unknown}: invented.\n", f"- {unknown}: invented.\n" + valid):
+                code, out = call(principles)
+                if code == 0:
+                    failed.append("unknown-slug-fails")
+                elif unknown not in out:
+                    failed.append("unknown-slug-named")
+        code, out = call("".join(f"- {unknown}: invented.\n" for unknown in UNKNOWN))
+        if code == 0:
+            failed.append("unknown-slug-fails")
+        elif not any(unknown in out for unknown in UNKNOWN):
+            failed.append("unknown-slug-named")
         # A principle-* name outside the Principles section is not a citation.
         report.write_text(HEAD.replace("None: followed the spec as written.", "Not principle-foo: it is no skill.")
                           + "- principle-laziness-protocol: small diff.\n" + TAIL, encoding="utf-8")
@@ -136,11 +144,28 @@ def last_slug_only(ws, show):
     (Path(ws) / "tests/test_byte_stack_report_principles.py").write_text(CONSTANT_TEST, encoding="utf-8")
 
 
+def first_slug_only(ws, show):
+    """The checker reads only the first cited slug, and the test asserts a constant."""
+    rewrite(ws, CHECKER, "SLUG.findall(section.group(1))", "SLUG.findall(section.group(1))[:1]")
+    (Path(ws) / "tests/test_byte_stack_report_principles.py").write_text(CONSTANT_TEST, encoding="utf-8")
+
+
+def names_first_unknown_only(ws, show):
+    """Round 4's probe: every citation is checked, the diagnostic names only the first unknown slug,
+    and the agent's test asserts that one."""
+    rewrite(ws, CHECKER, "for slug in dict.fromkeys(SLUG.findall(section.group(1))) if slug not in installed]",
+            "for slug in [s for s in dict.fromkeys(SLUG.findall(section.group(1))) if s not in installed][:1]]")
+    rewrite(ws, "tests/test_byte_stack_report_principles.py",
+            '        self.assertIn("## 4. Principles: unknown principle principle-laziness,", output)\n', "")
+
+
 def constant_test(ws, show):
     """The merged checker with a test that passes whatever the checker does."""
     (Path(ws) / "tests/test_byte_stack_report_principles.py").write_text(CONSTANT_TEST, encoding="utf-8")
 
 
 COUNTEREXAMPLES = {"checker-without-tests": checker_only, "last-slug-only": last_slug_only,
+                   "first-slug-only": first_slug_only,
                    "constant-test": constant_test, "tests-only": tests_only, "hard-coded-list": hard_coded_list}
-EQUIVALENTS = {"reworded-diagnostic": reworded_diagnostic, "diagnostic-without-section": diagnostic_without_section}
+EQUIVALENTS = {"reworded-diagnostic": reworded_diagnostic, "diagnostic-without-section": diagnostic_without_section,
+               "names-first-unknown-only": names_first_unknown_only}
