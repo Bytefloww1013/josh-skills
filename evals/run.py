@@ -369,12 +369,43 @@ def carries_fix(base, merged, staged):
     return bool(new_lines & added)
 
 
+def fix_pieces(case, repo=ROOT):
+    """The text the case's merged fix put under the plugin: each file it changed, whole as merged, and
+    each block of lines one of its hunks added, without blank lines at the block's edges. A piece
+    shorter than FIX_LINE_MIN is left out, as it could match unrelated text."""
+    names = git("diff", "--name-only", "-z", case["base"], case["merge"], "--", PLUGIN_PATH, cwd=repo).split(b"\0")
+    pieces = [show(case["merge"], name.decode(), repo) for name in names if name]
+    diff = git("diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", case["base"],
+               case["merge"], "--", PLUGIN_PATH, cwd=repo)
+    block, header = [], True
+    for line in diff.split(b"\n") + [b"diff --git"]:
+        if header or not line.startswith(b"+"):
+            while block and not block[-1].strip():
+                block.pop()
+            while block and not block[0].strip():
+                block.pop(0)
+            pieces.append(b"\n".join(block))
+            block = []
+            header = line.startswith(b"diff --git") or (header and not line.startswith(b"@@"))
+        else:
+            block.append(line[1:])
+    return [p for p in pieces if p and len(p.strip()) >= FIX_LINE_MIN]
+
+
+def plugin_files(plugin):
+    """Every regular file under plugin, as {path relative to the repository: bytes}."""
+    root = plugin.parent.parent
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(plugin.rglob("*"))
+            if p.is_file() and not p.is_symlink()}
+
+
 def stage_candidate(case, patch, temp, repo=ROOT):
     """The candidate plugin for one case: the plugin at the case's base with the change applied.
 
     Return {"plugin": path, "digest": d}, or {"unusable": fixed text, "files": [...]} when this case
     cannot measure the change: the change does not apply at the base, makes no difference there, or
-    may carry part of the case's merged fix (carries_fix), which would hand the agent the answer. The
+    may carry part of the case's merged fix, which would hand the agent the answer: it edits the fix's
+    lines (carries_fix), or a file it adds or changes gains one of the fix_pieces, at any path. The
     snapshot is also staged once more, as each arm will stage it, before any arm runs.
     """
     tree = Path(temp) / "tree"
@@ -386,7 +417,7 @@ def stage_candidate(case, patch, temp, repo=ROOT):
         return {"unusable": "the plugin at this case's base cannot be staged"}
     git("init", "-q", cwd=tree)
     plugin = tree / PLUGIN_PATH
-    before = digest(plugin)
+    before, base_files = digest(plugin), plugin_files(plugin)
     if apply_patch(tree, patch).returncode:
         return {"unusable": "the change does not apply at this case's base"}
     if digest(plugin) == before:
@@ -403,6 +434,13 @@ def stage_candidate(case, patch, temp, repo=ROOT):
     if leaked:
         return {"unusable": "the change edits lines of this case's merged fix, so the candidate could hold the answer",
                 "files": leaked}
+    # At any path: a file the change adds or changes must not gain a whole merged file or a hunk of the fix.
+    pieces = fix_pieces(case, repo)
+    copied = [name for name, body in plugin_files(plugin).items() if body != base_files.get(name)
+              and any(p in body and p not in base_files.get(name, b"") for p in pieces)]
+    if copied:
+        return {"unusable": "the change copies text of this case's merged fix into a plugin file, "
+                            "so the candidate could hold the answer", "files": copied}
     snapshot = stage_plugin(plugin, Path(temp) / "snapshot")
     with tempfile.TemporaryDirectory(prefix="evals-trial-") as trial:
         if digest(stage_plugin(snapshot, trial)) != digest(snapshot):

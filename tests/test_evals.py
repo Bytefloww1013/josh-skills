@@ -1595,5 +1595,37 @@ class TestResultsTiedToTheirRun(unittest.TestCase):
                 self.assertTrue(self.ran(command), command)
 
 
+@NEEDS_CASE_COMMITS
+class FixAtAnotherPath(unittest.TestCase):
+    """Round 5 finding 2: a change that copies a case's merged fix to a new plugin path is unusable."""
+
+    CHECKER = "plugins/byte-stack/skills/bmode/references/briefs/check-report.py"
+    COPY = "plugins/byte-stack/skills/bmode/references/briefs/validate-report.py"
+    HELPER = "plugins/byte-stack/skills/bmode/references/briefs/principles.py"
+
+    def stage(self, patch):
+        with tempfile.TemporaryDirectory() as temp:
+            return run.stage_candidate(CASES["pr95-fires"], run.change_patch(write_patch(temp, patch)), Path(temp) / "s")
+
+    def test_the_merged_checker_beside_the_original_is_unusable(self):
+        merged = run.show(CASES["pr95-fires"]["merge"], self.CHECKER)
+        staged = self.stage(file_patch(self.COPY, None, merged))
+        self.assertIn("unusable", staged)
+        self.assertEqual(staged["files"], [self.COPY])
+
+    def test_one_fix_hunk_in_a_new_file_is_unusable(self):
+        case = CASES["pr95-fires"]
+        merged = run.show(case["merge"], self.CHECKER).decode()
+        start = merged.index("def principle_problems(")
+        hunk = merged[start:merged.index("\n\n\n", start) + 1]  # the function the fix added, whole
+        self.assertNotIn(hunk, run.show(case["base"], self.CHECKER).decode())
+        staged = self.stage(file_patch(self.HELPER, None, f"import re\n\n\n{hunk}".encode()))
+        self.assertEqual(staged.get("files"), [self.HELPER])
+
+    def test_the_base_checker_at_a_new_path_stays_usable(self):
+        base = run.show(CASES["pr95-fires"]["base"], self.CHECKER)
+        self.assertNotIn("unusable", self.stage(file_patch(self.COPY, None, base)))
+
+
 if __name__ == "__main__":
     unittest.main()
