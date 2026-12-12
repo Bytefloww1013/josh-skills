@@ -365,8 +365,9 @@ SUMMARY_COUNT = re.compile(r"^Ran (\d+) tests? in |\b(\d+) passed\b", re.M)
 FAILED = re.compile(r"^FAILED \(|^(FAIL|ERROR): |\b\d+ (failed|errors?)\b|^NO TESTS RAN", re.M)
 # Shell operators that end one command: &&, ||, ;, |, a newline, and & that is not part of a redirect.
 SEGMENT = re.compile(r"&&|\|\||;|\||\n|(?<![<>&])&(?!>)")
-# The same operators but |: what is left is one pipeline, whose commands | joins.
-PIPELINE = re.compile(r"&&|\|\||;|\n|(?<![<>&])&(?!>)")
+# The same operators but | and |&: what is left is one pipeline, whose commands | or |& joins.
+PIPELINE = re.compile(r"&&|\|\||;|\n|(?<![<>&|])&(?!>)")
+PIPE = re.compile(r"\|&?")
 # An output redirect to a file or a closed stream (>f, 2>f, &>f, >>f, >&-): any > but a copy onto
 # another stream such as 2>&1 or >&2, which keeps the output in view.
 TO_FILE = re.compile(r">>?\s*(?!&\d)")
@@ -560,7 +561,7 @@ def check_ran_tests(case, meta, events):
             continue
         runs, hidden = [], False
         for pipeline in PIPELINE.split(str(call["input"].get("command", ""))):
-            stages = pipeline.split("|")
+            stages = PIPE.split(pipeline)
             for n, segment in enumerate(stages):
                 moved = change_dir(segment, where, root)
                 if moved is not False:

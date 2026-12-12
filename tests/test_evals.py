@@ -1576,7 +1576,8 @@ class TestResultsTiedToTheirRun(unittest.TestCase):
 
     def test_a_run_whose_output_goes_to_a_file_counts_only_named_tests(self):
         for tail in (" > out.log", " 2> err.log", " &> all.log", " >> out.log 2>&1", " > /dev/null 2>&1", " >&-",
-                     " 2>&1 | tee out.log", " 2>&1 | cat > out.log"):
+                     " 2>&1 | tee out.log", " 2>&1 | cat > out.log",
+                     " |& tee out.log", " |& cat > out.log"):
             with self.subTest(tail=tail):
                 self.assertFalse(self.ran(self.REQUIRED + tail))
                 self.assertFalse(self.ran("python3 -m unittest discover" + tail))
