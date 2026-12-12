@@ -8,7 +8,7 @@ Implements:
 - Error gate: wrong exit code or changed normalized stdout digest sets category to 0.
 - Within-run distribution-free 95% CI using exact binomial order statistics
   (l=184, u=197 at n=200; l=90, u=100 at n=100 for p=0.95).
-- Between-run noise floor: eps_c = max(2.0, 1.5 * IQR) across 8 A/A calibration scans,
+- Between-run noise floor: eps_c = max(2.0, 6.0 * IQR) across 8 A/A calibration scans,
   plus a pairwise A/A fence check.
 - Regression rule: C^opt < H_c - eps_c or error gate trips -> exit 1.
 - Raise rule: no regressions and C^pes > H_c + eps_c -> raise to C^point; never lower.
@@ -340,7 +340,7 @@ def compute_epsilon(
     point_scores: Sequence[float],
     *,
     min_epsilon: float = 2.0,
-    iqr_multiplier: float = 1.5,
+    iqr_multiplier: float = 6.0,
 ) -> float:
     """Between-run noise tolerance eps_c = max(min_epsilon, iqr_multiplier * IQR)."""
     return max(float(min_epsilon), float(iqr_multiplier) * iqr(point_scores))

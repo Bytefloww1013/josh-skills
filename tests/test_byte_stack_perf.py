@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import shutil
 import socket
 import stat
@@ -367,9 +368,9 @@ class ScoringAndPolicyTests(unittest.TestCase):
 
     def test_epsilon_and_calibration_pair_check(self) -> None:
         self.assertEqual(score_mod.compute_epsilon([70.0, 70.2, 70.1, 70.3, 70.0, 70.2, 70.1, 70.2]), 2.0)
-        # Spread with IQR = 4.0 -> 1.5 * 4.0 = 6.0 > 2.0.
+        # Spread with IQR = 7.0 -> 6.0 * 7.0 = 42.0 > 2.0.
         spread = [60.0, 62.0, 64.0, 66.0, 68.0, 70.0, 72.0, 74.0]
-        self.assertGreater(score_mod.compute_epsilon(spread), 2.0)
+        self.assertAlmostEqual(score_mod.compute_epsilon(spread), 42.0, places=9)
 
         def make_run(val: float) -> dict:
             return {
@@ -386,6 +387,62 @@ class ScoringAndPolicyTests(unittest.TestCase):
         noisy_runs[7] = make_run(70.0)
         failures = score_mod.calibration_pair_check(noisy_runs, eps)
         self.assertTrue(any(f["kind"] == "false_regression" for f in failures))
+
+    def test_calibration_pair_check_normal_draws_at_new_vs_old_multiplier(self) -> None:
+        cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
+        cfg_multiplier = float(cfg["iqr_multiplier"])
+        cfg_min_eps = float(cfg["min_epsilon"])
+        n_runs = int(cfg["calibration_runs"])
+        self.assertEqual(n_runs, 8)
+
+        groups = ("HOOK_HOT",)
+        metrics = ("L",)
+        seeds = 200
+        default_passes = 0
+        config_passes = 0
+        legacy_passes = 0
+
+        for seed in range(seeds):
+            rng = random.Random(seed)
+            scores = [rng.gauss(70.0, 1.5) for _ in range(n_runs)]
+            runs = [
+                {"HOOK_HOT": {"L": {"point": s, "opt": s, "pes": s, "error_gate": False}}}
+                for s in scores
+            ]
+            eps_default = {"HOOK_HOT": {"L": score_mod.compute_epsilon(scores)}}
+            eps_config = {
+                "HOOK_HOT": {
+                    "L": score_mod.compute_epsilon(
+                        scores,
+                        min_epsilon=cfg_min_eps,
+                        iqr_multiplier=cfg_multiplier,
+                    )
+                }
+            }
+            eps_legacy = {"HOOK_HOT": {"L": score_mod.compute_epsilon(scores, iqr_multiplier=1.5)}}
+
+            if not score_mod.calibration_pair_check(runs, eps_default, groups=groups, metrics=metrics):
+                default_passes += 1
+            if not score_mod.calibration_pair_check(runs, eps_config, groups=groups, metrics=metrics):
+                config_passes += 1
+            if not score_mod.calibration_pair_check(runs, eps_legacy, groups=groups, metrics=metrics):
+                legacy_passes += 1
+
+        self.assertGreaterEqual(
+            default_passes / seeds,
+            0.90,
+            f"default compute_epsilon passed only {default_passes}/{seeds} seeds",
+        )
+        self.assertGreaterEqual(
+            config_passes / seeds,
+            0.90,
+            f"config.json iqr_multiplier={cfg_multiplier} passed only {config_passes}/{seeds} seeds",
+        )
+        self.assertLess(
+            legacy_passes / seeds,
+            0.50,
+            f"legacy 1.5x IQR passed {legacy_passes}/{seeds} seeds",
+        )
 
     def test_policy_regression_blocks_raises_even_if_composite_rises(self) -> None:
         baseline_scores = {g: {m: 70.0 for m in score_mod.METRICS} for g in score_mod.GROUPS}

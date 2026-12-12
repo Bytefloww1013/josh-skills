@@ -30,7 +30,7 @@ Local state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/`
 python3 tests/perf/scan.py calibrate --runs 8
 ```
 
-Calibration computes frozen anchors with per-metric floors (`g = max(0.5 * p50, floor)` where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`; `k = max(4 * p95, 8 * g)`), per-category noise fences (`eps_c = max(2.0, 1.5 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
+Calibration computes frozen anchors with per-metric floors (`g = max(0.5 * p50, floor)` where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`; `k = max(4 * p95, 8 * g)`), per-category noise fences (`eps_c = max(2.0, 6.0 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. Because the pairwise check compares every two runs, the fence must span the full range of eight runs, about 2.5 IQRs at the median and up to 4 or more, not Tukey's 1.5 outlier distance from a quartile. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
 
 2. Initialize the local baseline (`init` refuses to overwrite an existing `baseline.json` unless `--force` is passed):
 
