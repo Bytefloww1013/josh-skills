@@ -28,10 +28,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: Bytefloww1013/ByteMark@1974a3f2832194d2c95a10a84efa281b136c5d63 # v2.0.0
+      - uses: Bytefloww1013/ByteMark@d6c37abcf9fe2c2e76857a0ed5962b9bf12422bd # live harness test (#68)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         with:
+          engine: harness
           fail-on-risk: "4"
+          fail-job-on-risk: "false"
           status-context: "bytemark/review"
