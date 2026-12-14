@@ -632,8 +632,7 @@ def reset_case(case: str, root: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
     elif case == "hook_prompt_trigger":
-        for name in ("perf-trig-0001.json", "perf-trig-0001.budget", "perf-trig-0001.budget.lock", "perf-trig-0001.wrap-up"):
-            (state_dir / name).unlink(missing_ok=True)
+        (state_dir / "perf-trig-0001.json").unlink(missing_ok=True)
     elif case == "hook_precompact":
         _write_json(
             state_dir / "perf-prec-0001.json",
