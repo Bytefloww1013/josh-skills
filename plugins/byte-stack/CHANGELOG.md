@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.2.0
+
+- Remove the coordinator budget from the handoff guard. <!-- #130 -->
+
 ## 1.1.0
 
 - Add an on-demand evals harness for byte-stack changes built from real PRs. <!-- #124 -->
