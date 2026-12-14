@@ -20,16 +20,8 @@ One script for every event (dispatches on hook_event_name):
                                  runs it too, but never PreCompact, so it has no marker and does nothing.
   UserPromptSubmit, PostToolUse  the main transcript shows a compaction since the guard armed (SessionStart didn't run, before
                                  Claude Code 2.1.323): re-arm it (delete the state), and paste the handoff
-Coordinator budget (josh-skills #49): a main thread with 2 or more Task, Agent or MCP *delegate* calls is a coordinator. Its
-handoff point is min(handoff, COORDINATOR_AT) (default 200000; 0 turns the budget off), with one CONTEXT BUDGET notice at 60% and
-one at 85%. At 100% the pending block above runs, and the guard writes <session_id>.wrap-up: from then on PreToolUse denies Task,
-Agent and MCP delegate tools for the rest of the session, after a compaction too, so the next issue starts in a fresh session
-(josh-skills #25). Delete the marker to clear it. A session that becomes a coordinator after an ordinary handoff, past its budget,
-gets the marker and a CONTEXT BUDGET 100% notice once, its saved handoff kept. The role, the notices sent and the output ledger
-live in <session_id>.budget; each change to it runs under an flock on <session_id>.budget.lock (parallel hooks lost updates).
   PostToolUse                    a Bash result over HANDOFF_OUTPUT_AT bytes (default 4096; 0 turns the cap off) is cut to its first
-                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput). The bytes kept of each Bash and Read
-                                 result add up in the ledger the budget notices print.
+                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput).
   PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A report under a
                                  runs/ or reports/ folder with a valid ## Summary block (summary_block, as check-report.py): a
                                  whole-file Read is narrowed to the block, and a Bash cat or sed that prints more than
@@ -46,13 +38,13 @@ name the notices give) or this session's own Write or Edit made it. handoff/ is 
 newest file there is often another session's (Nov 13 2026: a parallel session's handoff-20261113-003000.md was recorded, and
 pasted back, in place of this session's 001459).
 State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or set HANDOFF_AT=0 to switch the whole guard off
-(budget, wrap-up, output caps and report gate included).
+(output caps and report gate included).
 The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py, registered in its hooks/hooks.json,
 so every project that enables the plugin has the guard. A project may also commit a byte-identical copy at
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (for example, where cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
 """
-import contextlib, json, math, os, re, shlex, subprocess, sys, time
+import json, math, os, re, shlex, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -79,12 +71,7 @@ SHELL_KEYWORDS = {"do"}  # stripped so the command after it is checked: `for p i
 RESUME_MAX_CHARS = 9000  # hook additionalContext is capped near 10k
 GIT_OK = {"status", "log", "diff", "add", "commit", "rev-parse", "show", "branch", "check-ignore"}
 KEEP = 3  # handoffs kept on disk where handoff/ is gitignored or outside git (the user's rule, Oct 19 2026)
-# Coordinator budget (josh-skills #49). On Dec 4 2026 a coordinator ran an issue queue in one session from 53.5k to a 372k
-# compaction; the guard's only signal came at 366k. 200000 is 55% of that rescue point and would have fired four hours earlier.
-COORDINATOR_AT = 200_000
-TIERS = (60, 85)        # CONTEXT BUDGET notices, in percent of the budget; 100% is the pending block
-DELEGATES = 2           # main-thread delegate calls that make a session a coordinator
-OUTPUT_AT = 4096        # Bash result cap in bytes: first 3/4 and last 1/4 (in that session Bash was 82% of 540 KB tool output)
+OUTPUT_AT = 4096        # Bash result cap in bytes: first 3/4 and last 1/4 (in a Dec 4 2026 session Bash was 82% of 540 KB tool output)
 READ_LINES = 200        # Read cap in lines
 REPORT_SED_LINES = 60   # the most lines of a report with a ## Summary block a Bash read may print (sed range, head, tail)
 SUMMARY_MAX = 12        # lines in a ## Summary block, from its first non-blank line to its last (as check-report.py)
@@ -367,86 +354,6 @@ def env_switch(name, default):
     return int(value) if value.isdigit() else default
 
 
-def is_delegate(tool):
-    """Task, Agent, or an MCP tool with delegate in its name (a host's delegate_task). TaskStop, task_cancel and the like aren't."""
-    return tool in ("Task", "Agent") or (tool.startswith("mcp__") and "delegate" in tool.lower())
-
-
-def wrap_up_file(sid):
-    return STATE_DIR / f"{sid}.wrap-up"
-
-
-def load_budget(sid):
-    """The sidecar that outlives the state file (which both compaction paths delete): role, notices sent, output ledger."""
-    try:
-        side = json.loads((STATE_DIR / f"{sid}.budget").read_text())
-        return side if isinstance(side, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_budget(sid, side):
-    """Write the sidecar whole (temp file, then rename): parallel tool calls run their hooks at the same time, and a torn read
-    would come back empty and drop the role and the notices sent."""
-    tmp = STATE_DIR / f"{sid}.budget.{os.getpid()}"
-    tmp.write_text(json.dumps(side))
-    os.replace(tmp, STATE_DIR / f"{sid}.budget")
-
-
-@contextlib.contextmanager
-def budget_lock(sid):
-    """Hold the session's sidecar for one load, change and save. Two hooks that load the same sidecar would each save it without
-    the other's change: 40 parallel Bash results kept 151552 of the 163840 bytes in the ledger. An flock on a file beside the
-    sidecar; no lock where fcntl is missing (Windows). Never take it twice in one run: the second flock would wait on the first."""
-    try:
-        import fcntl
-    except ImportError:
-        yield
-        return
-    with open(STATE_DIR / f"{sid}.budget.lock", "a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
-
-
-def count_delegates(transcript, side):
-    """Count main-thread delegate tool_use blocks, reading on from where the last scan stopped (side["scanned"], a byte offset of
-    a whole line). Sticky: once DELEGATES is reached the session stays a coordinator. Returns True for a coordinator."""
-    if side.get("coordinator"):
-        return True
-    try:
-        with open(transcript, "rb") as f:
-            size = f.seek(0, 2)
-            start = side.get("scanned", 0) if side.get("scanned", 0) <= size else 0
-            f.seek(start)
-            chunk = f.read()
-    except (OSError, TypeError):
-        return False
-    end = chunk.rfind(b"\n") + 1
-    count = side.get("delegates", 0) if start else 0
-    for line in chunk[:end].splitlines():
-        if b'"tool_use"' not in line or not (b'"Task"' in line or b'"Agent"' in line or b"delegate" in line.lower()):
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if e.get("type") != "assistant" or e.get("isSidechain"):
-            continue
-        content = (e.get("message") or {}).get("content")
-        count += sum(1 for c in content if isinstance(c, dict) and c.get("type") == "tool_use" and is_delegate(str(c.get("name", "")))) if isinstance(content, list) else 0
-    side.update(scanned=start + end, delegates=count, coordinator=count >= DELEGATES)
-    return side["coordinator"]
-
-
-def kb(n):
-    return f"{n / 1024:.1f} KB"
-
-
-def ledger_text(side):
-    cut = f", {kb(side['cut'])} cut by the {kb(env_switch('HANDOFF_OUTPUT_AT', OUTPUT_AT))} cap" if side.get("cut") else ""
-    return f"tool output this session {kb(side.get('kept', 0))}{cut}"
-
-
 def cut_text(text, budget):
     """text cut to at most budget UTF-8 bytes: the first 3/4 and the last 1/4 around a truncated marker. (text, bytes cut)."""
     raw = text.encode("utf-8", "replace")
@@ -459,36 +366,25 @@ def cut_text(text, budget):
     return raw[:head].decode("utf-8", "ignore") + note.format(gone) + raw[len(raw) - tail:].decode("utf-8", "ignore"), gone
 
 
-def cap_output(data, sid):
-    """PostToolUse of Bash or Read: cut a Bash result over the cap (stdout and stderr share it, stderr keeps up to a quarter) and add
-    the bytes kept to the ledger. Every other key of the result (interrupted, isImage, ...) is sent back as it came."""
+def cap_output(data):
+    """PostToolUse of Bash: cut a result over the cap (stdout and stderr share it, stderr keeps up to a quarter). Every other key
+    of the result (interrupted, isImage, ...) is sent back as it came."""
     tool, resp = data.get("tool_name"), data.get("tool_response")
-    if tool not in ("Bash", "Read") or not isinstance(resp, dict):
+    if tool != "Bash" or not isinstance(resp, dict):
         return
     cap = env_switch("HANDOFF_OUTPUT_AT", OUTPUT_AT)
-    if tool == "Read":
-        kept, gone = len(str((resp.get("file") or {}).get("content", "")).encode()), 0
-    else:
-        out, err = str(resp.get("stdout") or ""), str(resp.get("stderr") or "")
-        size_out, size_err = len(out.encode()), len(err.encode())
-        gone = 0
-        if cap and not resp.get("isImage") and size_out + size_err > max(cap, 1024):
-            cap = max(cap, 1024)
-            err_room = min(size_err, cap // 4)
-            out_room = cap - err_room
-            if size_out < out_room:
-                err_room = cap - size_out
-            new_out, cut_out = cut_text(out, out_room)
-            new_err, cut_err = cut_text(err, err_room)
-            gone = cut_out + cut_err
-            if gone:
-                say("PostToolUse", None, updatedToolOutput={**resp, "stdout": new_out, "stderr": new_err})
-                out, err = new_out, new_err
-        kept = len(out.encode()) + len(err.encode())
-    with budget_lock(sid):
-        side = load_budget(sid)
-        side.update(kept=side.get("kept", 0) + kept, cut=side.get("cut", 0) + gone)
-        save_budget(sid, side)
+    out, err = str(resp.get("stdout") or ""), str(resp.get("stderr") or "")
+    size_out, size_err = len(out.encode()), len(err.encode())
+    if cap and not resp.get("isImage") and size_out + size_err > max(cap, 1024):
+        cap = max(cap, 1024)
+        err_room = min(size_err, cap // 4)
+        out_room = cap - err_room
+        if size_out < out_room:
+            err_room = cap - size_out
+        new_out, cut_out = cut_text(out, out_room)
+        new_err, cut_err = cut_text(err, err_room)
+        if cut_out + cut_err:
+            say("PostToolUse", None, updatedToolOutput={**resp, "stdout": new_out, "stderr": new_err})
 
 
 # A copy of check-report.py's summary_block (this file runs alone where a project commits it, so it can't import that one);
@@ -783,18 +679,10 @@ def main():
     sfile = STATE_DIR / f"{sid}.json"
     state = json.loads(sfile.read_text()) if sfile.exists() else {"status": "off"}
 
-    if event == "PreToolUse":
-        # Wrap-up first: it holds for the rest of the session, through a compaction, with no transcript read.
-        marker = wrap_up_file(sid)
-        if is_delegate(data.get("tool_name", "")) and marker.exists():
-            deny(f"Coordinator wrap-up: this session passed its context budget and handed off, so {data.get('tool_name')} is blocked for the rest of "
-                 "the session (josh-skills #25). Finish the current issue here (reads, edits, checks and merges still work), then start the next "
-                 f"issue in a fresh session. To clear it, delete {marker}.")
-            return
-        if gate_reads(data):
-            return
+    if event == "PreToolUse" and gate_reads(data):
+        return
     if event == "PostToolUse":
-        cap_output(data, sid)
+        cap_output(data)
 
     transcript = data.get("transcript_path", "")
     if event == "PreCompact":
@@ -864,59 +752,13 @@ def main():
             pre_tool(data, state, root)
         return
 
-    status = state["status"]
-    if status in ("off", "done") and event in ("UserPromptSubmit", "PostToolUse"):
+    if state["status"] == "off" and event in ("UserPromptSubmit", "PostToolUse"):
         autocompact, handoff_at, _, _ = thresholds(model, root, ceiling)
-        # A coordinator's budget is the lower of the handoff point and COORDINATOR_AT. The transcript is scanned for delegate
-        # calls only from 60% of that budget on, and incrementally, so a short session never reads it. The scan goes on after an
-        # ordinary handoff (done): a session that becomes a coordinator then, past its budget, gets the wrap-up once (side["wrapped"],
-        # so deleting the marker still clears it). Load, decide and save under one lock, so parallel hooks send each notice once.
-        coord_at = env_switch("COORDINATOR_AT", COORDINATOR_AT)
-        budget = min(handoff_at, coord_at) if coord_at else handoff_at
-        scan = bool(coord_at) and tokens >= budget * TIERS[0] // 100
-        with budget_lock(sid) if scan else contextlib.nullcontext():
-            side = load_budget(sid) if scan else {}
-            was = dict(side)
-            coordinator = scan and count_delegates(transcript, side)
-            marker = wrap_up_file(sid)
-            if status == "done":
-                if coordinator and tokens >= budget and not side.get("wrapped"):
-                    # Publish the marker first: if its write fails, wrapped stays unset and the next hook retries.
-                    marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget, after a handoff\n")
-                    side["wrapped"] = True
-                    save_budget(sid, side)
-                    return say(event, f"CONTEXT BUDGET 100%: this session became a coordinator ({side.get('delegates')} delegate calls) after its handoff, "
-                                      f"and its context ({tokens} tokens) is past the {budget}-token coordinator budget (COORDINATOR_AT; {ledger_text(side)}). "
-                                      "The saved handoff stands. Task, Agent and MCP delegate tools are blocked for the rest of the session, after a "
-                                      "compaction too: finish the current issue here (reads, edits, checks and merges still work), then start the next one "
-                                      f"in a fresh session (josh-skills #25). Delete {marker} to clear that.")
-            else:
-                budget = budget if coordinator else handoff_at
-                if tokens >= budget:
-                    now = time.time()
-                    path = str(handoff_path(root, sid))
-                    sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": budget, "path": path}))
-                    wrap = ""
-                    if coordinator:
-                        marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M:%S} context {tokens} of a {budget}-token coordinator budget\n")
-                        side["wrapped"] = True
-                        save_budget(sid, side)
-                        wrap = (f" This session is a coordinator ({side.get('delegates')} delegate calls) and reached its {budget}-token budget (COORDINATOR_AT; "
-                                f"{ledger_text(side)}): after the handoff, Task, Agent and MCP delegate tools stay blocked for the rest of the session, "
-                                f"after a compaction too. Finish the current issue, then start the next one in a fresh session (josh-skills #25). "
-                                f"Delete {marker} to clear that.")
-                    return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.{wrap}")
-                if coordinator:
-                    tier = max((t for t in TIERS if tokens >= budget * t // 100 and t not in side.get("tiers", [])), default=None)
-                    if tier:
-                        side["tiers"] = sorted(set(side.get("tiers", [])) | {t for t in TIERS if t <= tier})
-                        save_budget(sid, side)
-                        step = ("keep reports to their ## Summary (check-report.py --summary) and run each next issue in a fresh child or session (josh-skills #25)"
-                                if tier < TIERS[-1] else "start no new issue in this context: finish the current one, then hand off")
-                        return say(event, f"CONTEXT BUDGET {tier}%: context is {tokens} of this coordinator's {budget}-token budget ({budget - tokens} left; "
-                                          f"{ledger_text(side)}). Next: {step}. At 100% a handoff is required and delegate tools stay blocked for the rest of the session.")
-            if side != was:
-                save_budget(sid, side)
+        if tokens >= handoff_at:
+            now = time.time()
+            path = str(handoff_path(root, sid))
+            sfile.write_text(json.dumps({"status": "pending", "since": now, "armed": now, "root": root, "at": handoff_at, "path": path}))
+            return say(event, f"HANDOFF REQUIRED: context is {tokens} tokens; autocompact runs at {autocompact}. Pause the current task at a safe point and run the {SKILL} skill: write exactly {path} with the Write tool (that exact suffix marks it as this session's), check it and commit only that file (skip the commit if handoff/ is gitignored). Other tools are blocked until then; afterwards carry on with the task.")
 
     if state["status"] == "pending" and event == "PostToolUse":
         # This session's own Write or Edit of a handoff marks that file as its own, whatever it is named.
