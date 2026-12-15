@@ -1,5 +1,5 @@
 {
-  "description": "Handoff guard, plugin-drift guard and claims gate: asks for a byte-handoff 35k tokens before autocompact and pastes it back after compaction, warns once per session and version when an installed byte-stack copy lags the current install, blocks writing versioned byte-stack cache paths into scripts, and re-runs a post's claims before gh posts an issue, PR or comment body.",
+  "description": "Handoff guard, plugin-drift guard and claims gate: asks for a byte-handoff 35k tokens before autocompact and pastes it back after compaction, warns once per session and version when an installed byte-stack copy lags the current install or the newest marketplace release, blocks writing versioned byte-stack cache paths into scripts, and re-runs a post's claims before gh posts an issue, PR or comment body.",
   "hooks": {
     "SessionStart": [
       {

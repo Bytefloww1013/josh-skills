@@ -5,6 +5,12 @@
   and differs from the current install record (or has .orphaned_at), print a
   plain-text warning once per session and installed version naming the versions,
   changed bmode files, and the assets.py check command.
+- SessionStart / UserPromptSubmit: when the loaded copy's plugin.json version is
+  older than the newest byte-stack its marketplace offers, print a plain-text
+  warning once per session and newest version with the update commands. The newest
+  version is the higher of the marketplace clone's checkout and its remote HEAD,
+  which a `git fetch` reads at most once per BYTE_STACK_UPDATE_CHECK_HOURS (default
+  24; 0 turns the check off), so a stale clone still shows a newer release.
 - PreToolUse (Write|Edit): deny writing a local versioned byte-stack cache path into
   a script file; warn for Markdown, briefs and cache-shaped paths of unclear origin.
 - PreToolUse (Bash): deny only a literal write (echo/printf or a heredoc redirected
@@ -24,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -141,6 +148,102 @@ def handle_session_or_prompt(assets, data):
         "(or run /reload-plugins), apply any new gate, and from then on run record, resolve "
         "and check with the new root's scripts/assets.py."
     )
+
+
+def manifest_version(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data.get("version") if isinstance(data, dict) else None
+
+
+def plugin_source_dir(clone, plugin="byte-stack"):
+    """The plugin's folder inside a marketplace clone, from .claude-plugin/marketplace.json."""
+    try:
+        listing = json.loads((clone / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        entry = next(e for e in listing.get("plugins", []) if isinstance(e, dict) and e.get("name") == plugin)
+    except (OSError, ValueError, StopIteration, AttributeError):
+        return None
+    source = entry.get("source")
+    if not isinstance(source, str) or not source.startswith("./"):
+        return None
+    return source[2:].strip("/")
+
+
+def remote_version(assets, clone, rel, marketplace):
+    """Newest version on the clone's remote HEAD, fetched at most once per BYTE_STACK_UPDATE_CHECK_HOURS."""
+    try:
+        hours = float(os.environ.get("BYTE_STACK_UPDATE_CHECK_HOURS", "24"))
+    except ValueError:
+        hours = 24.0
+    if hours <= 0 or not (clone / ".git").exists():
+        return None
+    state = assets.claude_config_dir() / "plugin-drift-state" / f"latest-{re.sub(r'[^0-9A-Za-z._-]', '_', marketplace)}.json"
+    try:
+        cached = json.loads(state.read_text(encoding="utf-8"))
+        if time.time() - float(cached.get("checked", 0)) < hours * 3600:
+            return cached.get("version")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    version = None
+    try:
+        git = ["git", "-C", str(clone)]
+        fetched = subprocess.run(git + ["fetch", "--quiet", "origin", "HEAD"], capture_output=True, timeout=4,
+                                 env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        if fetched.returncode == 0:
+            shown = subprocess.run(git + ["show", f"FETCH_HEAD:{rel}/.claude-plugin/plugin.json"],
+                                   capture_output=True, text=True, timeout=2)
+            if shown.returncode == 0:
+                version = manifest_version(shown.stdout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"checked": time.time(), "version": version}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return version
+
+
+def handle_outdated(assets, data):
+    """Warn once per session and newest version when the loaded byte-stack is older than its marketplace offers."""
+    plugin_root = loaded_plugin_root()
+    parts = assets.cache_path_components(plugin_root)
+    if parts is None:
+        return
+    marketplace, plugin = parts[0], parts[1]
+    loaded = assets._manifest_version(plugin_root)
+
+    def numeric_key(version):
+        key = assets._codex_version_sort_key(version) if isinstance(version, str) else (0,)
+        return key[1] if key[0] == 1 else None
+
+    loaded_key = numeric_key(loaded)
+    clone = assets.claude_config_dir() / "plugins" / "marketplaces" / marketplace
+    rel = plugin_source_dir(clone, plugin)
+    if loaded_key is None or rel is None:
+        return
+    candidates = [assets._manifest_version(clone / rel), remote_version(assets, clone, rel, marketplace)]
+    newer = [(numeric_key(v), v) for v in candidates if numeric_key(v) and numeric_key(v) > loaded_key]
+    if not newer:
+        return
+    latest = max(newer)[1]
+    key = f"outdated:{latest}"
+    sfile = state_file_for(assets, data.get("session_id"))
+    handled = load_handled(sfile)
+    if key in handled:
+        return
+    records = assets.discover_claude_installs(cli_fallback=False)
+    current = assets.effective_claude_install(records, session_project(data))
+    scope = (current or {}).get("scope") or "user"
+    print(
+        f"byte-stack is out of date: this session loaded {plugin} {loaded}, but the {marketplace} marketplace offers {latest}. "
+        f"The old copy's hooks and skills keep running until you update. Run `claude plugin marketplace update {marketplace}` "
+        f"and `claude plugin update {plugin}@{marketplace} --scope {scope}` (from the project folder for a project scope), "
+        f"then restart the session. Refresh other harness copies too (for example Antigravity's with `agy plugin install`)."
+    )
+    save_handled(sfile, handled + [key])
 
 
 def byte_stack_pins(assets, text):
@@ -443,7 +546,9 @@ def main():
         return
     event = data.get("hook_event_name")
     if event in ("SessionStart", "UserPromptSubmit"):
-        handle_session_or_prompt(load_assets(), data)
+        assets = load_assets()
+        handle_session_or_prompt(assets, data)
+        handle_outdated(assets, data)
         return
     if event != "PreToolUse" or os.environ.get("BYTE_STACK_ALLOW_PINNED_PATHS", "").strip() == "1":
         return
