@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.3.0
+
+- Warn when the installed byte-stack is older than the marketplace release. <!-- #134 -->
+
 ## 1.2.0
 
 - Remove the coordinator budget from the handoff guard. <!-- #130 -->
