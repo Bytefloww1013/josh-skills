@@ -189,11 +189,11 @@ def remote_version(assets, clone, rel, marketplace):
     version = None
     try:
         git = ["git", "-C", str(clone)]
-        fetched = subprocess.run(git + ["fetch", "--quiet", "origin", "HEAD"], capture_output=True, timeout=6,
+        fetched = subprocess.run(git + ["fetch", "--quiet", "origin", "HEAD"], capture_output=True, timeout=4,
                                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         if fetched.returncode == 0:
             shown = subprocess.run(git + ["show", f"FETCH_HEAD:{rel}/.claude-plugin/plugin.json"],
-                                   capture_output=True, text=True, timeout=3)
+                                   capture_output=True, text=True, timeout=2)
             if shown.returncode == 0:
                 version = manifest_version(shown.stdout)
     except (OSError, subprocess.SubprocessError):

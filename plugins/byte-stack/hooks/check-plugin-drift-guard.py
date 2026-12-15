@@ -8,8 +8,8 @@ Runs the hook in an isolated temporary HOME/CLAUDE_CONFIG_DIR and verifies:
   changed files, and the assets.py check command)
 - silence when loaded == installed or on a source checkout
 - one outdated-install warning per session and newest version when the marketplace
-  clone or its cached remote HEAD offers a newer byte-stack; BYTE_STACK_UPDATE_CHECK_HOURS=0
-  turns the remote check off
+  clone or its remote HEAD offers a newer byte-stack (a real fetch from a local origin,
+  cache expiry and a failed fetch); BYTE_STACK_UPDATE_CHECK_HOURS=0 turns the remote check off
 - PreToolUse Write|Edit: deny local pins in scripts, warn in Markdown/briefs and
   for cache-shaped fragments of unclear origin, allow placeholders and
   BYTE_STACK_ALLOW_PINNED_PATHS=1
@@ -351,6 +351,45 @@ def main():
         rc, out, _ = invoke({"hook_event_name": "SessionStart", "session_id": "out-4", "cwd": str(project)}, plugin_root=cur_root,
                             extra_env={"BYTE_STACK_UPDATE_CHECK_HOURS": "0"})
         check("BYTE_STACK_UPDATE_CHECK_HOURS=0 turns the remote check off", rc == 0 and out == "", repr(out))
+
+        # Real fetch: the marketplace clone is a git clone of a local origin that moves ahead.
+        def git(*args, cwd):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                           cwd=cwd, check=True, capture_output=True, env={**base_env, "GIT_CONFIG_NOSYSTEM": "1"})
+
+        upstream = tmp / "upstream"
+        (upstream / ".claude-plugin").mkdir(parents=True)
+        (upstream / ".claude-plugin" / "marketplace.json").write_text(
+            json.dumps({"plugins": [{"name": "byte-stack", "source": "./plugins/byte-stack"}]}), encoding="utf-8")
+        up_manifest = upstream / "plugins" / "byte-stack" / ".claude-plugin" / "plugin.json"
+        up_manifest.parent.mkdir(parents=True)
+
+        def publish(version):
+            up_manifest.write_text(json.dumps({"version": version}), encoding="utf-8")
+            git("add", "-A", cwd=upstream)
+            git("commit", "-q", "-m", version, cwd=upstream)
+
+        git("init", "-q", cwd=upstream)
+        publish("1.4.0")
+        shutil.rmtree(clone)
+        git("clone", "-q", str(upstream), str(clone), cwd=tmp)
+        publish("1.8.0")
+        latest_state = state_dir / "latest-josh-skills.json"
+        latest_state.unlink(missing_ok=True)
+        rc, out, _ = invoke({"hook_event_name": "SessionStart", "session_id": "out-5", "cwd": str(project)}, plugin_root=cur_root)
+        cached = json.loads(latest_state.read_text(encoding="utf-8"))
+        check("A real fetch finds a release newer than the clone's checkout and caches it",
+              rc == 0 and "offers 1.8.0" in out and cached.get("version") == "1.8.0", f"{out!r} {cached!r}")
+        publish("1.9.0")
+        latest_state.write_text(json.dumps({"checked": _time.time() - 25 * 3600, "version": "1.8.0"}), encoding="utf-8")
+        rc, out, _ = invoke({"hook_event_name": "SessionStart", "session_id": "out-6", "cwd": str(project)}, plugin_root=cur_root)
+        check("An expired cache fetches again", rc == 0 and "offers 1.9.0" in out, repr(out))
+        git("remote", "set-url", "origin", str(tmp / "missing-origin"), cwd=clone)
+        latest_state.write_text(json.dumps({"checked": _time.time() - 25 * 3600, "version": "1.9.0"}), encoding="utf-8")
+        rc, out, _ = invoke({"hook_event_name": "SessionStart", "session_id": "out-7", "cwd": str(project)}, plugin_root=cur_root)
+        cached = json.loads(latest_state.read_text(encoding="utf-8"))
+        check("A failed fetch stays silent and records no version",
+              rc == 0 and out == "" and cached.get("version") is None, f"{out!r} {cached!r}")
 
     print(f"RESULT: {'PASS' if not failed else f'FAIL ({failed} failed)'}")
     return 1 if failed else 0
