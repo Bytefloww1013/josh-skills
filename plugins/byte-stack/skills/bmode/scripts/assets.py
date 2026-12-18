@@ -172,14 +172,18 @@ def lookup_key(kind, key):
 
 
 def resolve(cwd, kind, key, owner=SKILL):
-    parts = validate_key(kind, lookup_key(kind, key))
-    for source, base in roots(cwd, kind, owner):
-        path = checked(base, parts)
-        try:
-            inspect_file(path, kind)
-        except FileNotFoundError:
-            continue
-        return source, path
+    keys = [lookup_key(kind, key)]
+    if kind == "references" and "." not in key.rsplit("/", 1)[-1]:
+        keys.append(f"{key}.md")
+    for candidate in keys:
+        parts = validate_key(kind, candidate)
+        for source, base in roots(cwd, kind, owner):
+            path = checked(base, parts)
+            try:
+                inspect_file(path, kind)
+            except FileNotFoundError:
+                continue
+            return source, path
     raise KeyError(key)
 
 
@@ -1073,6 +1077,9 @@ def main():
     rec.add_argument("--out", type=Path, required=True, help="manifest JSON output path")
     rec.add_argument("--watch", type=Path, nargs="+", action="extend", default=[], help="external rule file(s) to hash")
     rec.add_argument("--project", type=Path, default=None, help=PROJECT_HELP)
+    root = commands.add_parser("root", help="print the loaded skill directory")
+    root.add_argument("--project", type=Path, help="accepted for compatibility with check")
+    root.error = _fixed_usage_error("root")
     chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
@@ -1083,12 +1090,23 @@ def main():
     rec.error, chk.error = _fixed_usage_error("record"), _fixed_usage_error("check")
     args, extra = parser.parse_known_args()
     if extra:
-        if args.command in ("record", "check"):
+        if args.command in ("record", "check", "root"):
             _fixed_usage_error(args.command)(None)
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
-    owner = args.owner.resolve()
-    if not (owner / "SKILL.md").is_file():
+    try:
+        owner = args.owner.resolve()
+        installed = (owner / "SKILL.md").is_file()
+    except (OSError, RuntimeError):
+        parser.exit(2, "cannot resolve installed skill directory\n")
+    if not installed:
+        if args.command == "root":
+            parser.exit(2, "missing installed skill for --owner\n")
         parser.error("missing installed skill for --owner")
+    if args.command == "root":
+        if "\n" in str(owner) or "\r" in str(owner):
+            parser.exit(2, "cannot print skill directory on one line\n")
+        print(owner)
+        return
     kind = getattr(args, "kind", "playbooks")
     # The Claude Code project selects the install; --cwd still anchors relative paths and repo assets.
     project = args.cwd / (getattr(args, "project", None) or os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or ".")
