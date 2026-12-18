@@ -33,7 +33,20 @@ A CHECK is one of the read-only forms below and nothing else. The checker matche
 
 The executable is found on the system `PATH` (`/usr/bin`, `/bin`, `/usr/local/bin`, `/opt/homebrew/bin`), never a path in the claim. `git` runs as `git --no-pager -c core.fsmonitor=false`, and `rg` as `rg --no-config`. Any other flag, a `--flag=value` the form doesn't list, a pipe, `&&`, `;`, a redirection or a `$(...)` is refused. A failure names the claims line, its kind and the form (`claims line 2: CHECK (git grep) did not pass: exit 1`), never the claim's text, command or output.
 
-Coverage: every URL, `#N` or `owner/repo#N`, RUSTSEC, CVE or GHSA id, version-like token, commit SHA (7 to 40 hex characters with a digit and a letter) and `path:line` (also `.github/CODEOWNERS:9`, and `Makefile:8` when the checkout tracks a file of that name) in the title or body must appear as the same whole token on a claim line: `1.0.210` on a claim line does not cover `1.0.21` in the body. Dates, `host:port` and plain numbers are not tokens. Prose facts with none of these tokens go in as `JUDGEMENT` lines.
+Coverage: every URL, `#N` or `owner/repo#N`, RUSTSEC, CVE or GHSA id, version-like token, commit SHA (7 to 40 hex characters with a digit and a letter) and `path:line` (also `.github/CODEOWNERS:9`, and `Makefile:8` when the checkout tracks a file of that name) in the title or body must appear as the same whole token on a claim line: `1.0.210` on a claim line does not cover `1.0.21` in the body. Dates, `host:port` and integers are not tokens. Prose facts with none of these tokens go in as `JUDGEMENT` lines.
+
+A bare two-part decimal such as `0.87` counts as a version, as do `Rust 1.80` and `Python 3.12`. For a measurement, add `%` or its unit. Otherwise, add a claim line that names the version.
+
+The checker recognizes `%`, `s`, `ms`, `us`, `µs` (micro sign), `μs` (Greek mu), `ns`, `KiB`, `MiB`, `GiB`, `KB`, `MB`, `GB`, `x`, and `×` immediately after the decimal or one space later.
+
+A measurement ends at the end of the text, whitespace, a straight or curly quote, a backtick, or one of `,;:)]}!?`. A single period also ends it if the next character is neither a letter, a digit, nor an underscore.
+
+- Percentages, times, and byte counts can take `/s`, `/ms`, `/op`, `/req`, `/sec`, `/call`, or `/iter` before the measurement ends.
+- In a range, `-`, `–`, or `..` introduces a second integer or decimal with its own unit. The same ending rules apply to that endpoint.
+
+For example, `12.5%.`, `1.5 ms/op`, and `1.2 s-2 s` are measurements. The versions in `TLS 1.3 x-509` and `Go 1.22 x/crypto` need claims.
+
+A `v` prefix, three or more numeric parts, or a pre-release suffix always marks a version, even with a unit or `%`. Examples include `v1.2%`, `1.2.3 ms`, and `1.2-rc1`.
 
 ## Worked examples
 

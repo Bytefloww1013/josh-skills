@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -202,6 +203,133 @@ class CheckerTests(Fixture):
         self.assertIn("timed out", result["claims"][0]["why"])
         result = self.check(body="x\n", title="", claims_text=line, budget=0.5)
         self.assertIn("budget", result["claims"][0]["why"])
+
+    def test_tokens_skip_decimal_measurements(self):
+        for unit in ("%", "s", "ms", "us", "\u00b5s", "\u03bcs", "ns",
+                     "KiB", "MiB", "GiB", "KB", "MB", "GB", "x", "×"):
+            for space in ("", " "):
+                with self.subTest(unit=unit, space=space):
+                    self.assertEqual(claims.tokens(f"12.5{space}{unit}, 0.87{space}{unit}"), [])
+            with self.subTest(unit=unit):
+                self.assertEqual(claims.tokens(f"1.5 {unit}2"), [("version", "1.5")])
+
+    def assertVersions(self, text, *expected):
+        with self.subTest(text=text):
+            result = self.check(body=text, title="", claims_text="NO CLAIMS\n", names=frozenset())
+            self.assertEqual([t for k, t in claims.tokens(text) if k == "version"], list(expected))
+            self.assertEqual([u["token"] for u in result["uncovered"] if u["kind"] == "version"], list(expected))
+
+    def test_measurement_endings(self):
+        for end in " \t\n,;:)]}!?'\"‘’“”`":
+            self.assertVersions("1.5 ms" + end)
+        for text in ("12.5%.", "1.5 ms.", "(1.5 ms)", "1.5x,", "1.5 MB/s", "1.5MB/s", "1.5 KiB/s",
+                     "1.5 ms/op", "1.5 s/req", "1.5%/s", "1.5 µs/op", "1.5 μs/op", "1.5 µs", "1.5 μs",
+                     "1.5x", "1.5 x", "1.5×", "1.5 ×", "1.2%-1.5%", "1.2%–1.5%", "1.2%-5%",
+                     "1.2ms-1.5ms", "1.2 ms-1.5 ms", "1.2 ms-1.5 ms.", "1.2 s-2 s", "1.2 s-1.5 s",
+                     "1.2 ms - 1.5 ms", "1.2%..1.5%", "1.2 ms: latency", "1.2 ms;", "(1.2 ms)",
+                     "`1.2 ms`", "1.2 s:foo", "1.2 x:1", "1.2 s:10", "1.2 us region", "Helm 3.12 ns default",
+                     "Node 20.11 x 2"):
+            self.assertVersions(text)
+        for denominator in ("s", "ms", "op", "req", "sec", "call", "iter"):
+            self.assertVersions("1.5 ms/" + denominator)
+            self.assertVersions("1.5 ms/" + denominator + "x", "1.5")
+            self.assertVersions("1.5 x/" + denominator, "1.5")
+            self.assertVersions("1.5 ×/" + denominator, "1.5")
+
+    def test_invalid_measurement_endings(self):
+        for suffix in (" KB-5034441", " KB-123", " us-2", " s-1", " ms-2", " GB-1", " x-1", " x--flag",
+                       " s--verbose", " x-_foo", " s-_bar", " x-é", " s-über", " ns-lookup", " us-west-2",
+                       " us/eu", " s/foo/bar", " s/foo/bar/", " x/y", " ms/foo.py:10", " s/foo.py:10",
+                       " ms.foo", " us.example.com", " s.2", " x.y", "%.5", "%.foo", "×.5", " x86",
+                       " x86_64", " x64", " s3", " ms2", " x2", "%5", " %5", "×2", " ×2", "%foo", "×foo",
+                       "%é", " x_more", " scripts", " seconds", "  ms", "  %", "  x", "  ×", "  KB", " KB2",
+                       " MB_max", " x=5", " s=true", " x@latest", " s[0]", " x(1)", " %%", " %s", " ms..foo",
+                       " ms_", " s#3", " s.rs:10", " s\u0301", " ms\u0301", " x\u0301", " μs\u0301",
+                       "\u00a0ms", "\u2009ms", "\tms", "\nms", "％", " µ", " μ", " ms-5", " ms–5", " ms..5"):
+            self.assertVersions("1.2" + suffix, "1.2")
+        # A preceding dot already prevents the second number from starting a version.
+        self.assertVersions("1.2 ms..1.5 msfoo", "1.2")
+        for separator in ("-", "–"):
+            self.assertVersions("1.2 ms" + separator + "1.5 msfoo", "1.2", "1.5")
+        for text, version in (("TLS 1.3 x-509", "1.3"), ("OpenSSL 1.1 x-509", "1.1"),
+                              ("Windows 1.2 KB-5034441", "1.2"), ("API 2.0 us-1", "2.0"), ("Fly 1.2 us-2", "1.2"),
+                              ("HTTP 1.1 x-forwarded-for", "1.1"), ("Express 4.19 x-powered-by", "4.19"),
+                              ("nginx 1.25 x-accel-redirect", "1.25"), ("CDK 2.15 us-east-1", "2.15"),
+                              ("AWS 1.2 us-west-2", "1.2"), ("DOS 6.22 ms-dos", "6.22"),
+                              ("Scheme 1.2 s-expr", "1.2"), ("TLS 1.3 s-maxage", "1.3"),
+                              ("**1.2%**", "1.2"), ("*1.2 ms*", "1.2"), ("1.5 µ", "1.5"), ("1.5 μ", "1.5")):
+            self.assertVersions(text, version)
+        for package in ("tools", "crypto", "net", "sys"):
+            self.assertVersions("Go 1.22 x/" + package, "1.22")
+
+    def test_no_claims_covers_measurements_only(self):
+        body = "Both runs took 1.5 μs (1.5 µs). Throughput rose by 12.5% to 1.5 MB/s."
+        self.assertTrue(self.check(body=body, title="", claims_text="NO CLAIMS\n")["ok"])
+        result = self.check(body=body + " HTTP 1.1 x-forwarded-for", title="", claims_text="NO CLAIMS\n")
+        self.assertFalse(result["ok"])
+        self.assertEqual([(u["kind"], u["token"]) for u in result["uncovered"]], [("version", "1.1")])
+
+    def test_tokens_keep_versions_next_to_units(self):
+        for version in ("v1.2", "1.2.3", "1.2.3.4"):
+            for suffix in ("", "%", " %", " ms", "ms", "KB", " MiB", "×", "\u03bcs"):
+                with self.subTest(version=version, suffix=suffix):
+                    self.assertEqual(claims.tokens(version + suffix), [("version", version)])
+
+        for suffix in ("", " ms", "%", "\u03bcs"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(claims.tokens("1.2-rc1" + suffix), [("version", "1.2-rc1")])
+
+    def test_attached_unit_boundaries(self):
+        for text in ("foo-1.2.3s.bak", "foo-1.2.3.bak", "v1.2ms.log", "1.2.3x.y", "1.2.3s.4", "v1.2s.3",
+                     "foo-1.2.3s-1.bak", "v1.2ms-2.log", "pkg-1.2.3s-0", "1.2.3s-2.tar.gz", "1.2.3s-foo",
+                     "v1.2ms-foo", "v1.2s..bak", "1.2.3s/bar", "v1.2x/foo", "1.2.3s_", "1.2.3s-1",
+                     "1.2.3s--bar", "1.2.3s-é", "1.2x86", "1.2s3", "1.2ms2", "1.2x2", "1.2x_more",
+                     "1.2µ", "1.2μ", "_1.2 ms_", "v1.2ms/opx", "v1.2x/s", "v1.2.log", "1.2x3.4",
+                     "1.0.2u", "9.6p1", "3.12a1", "1.2.x"):
+            self.assertVersions(text)
+        for text, version in (("v1.2ms", "v1.2"), ("1.2.3ms", "1.2.3"), ("v1.2%", "v1.2"),
+                              ("1.2.3 ms", "1.2.3"), ("1.2-rc1μs", "1.2-rc1"), ("1.0.2s", "1.0.2"),
+                              ("1.1.1s", "1.1.1"), ("v1.2μs", "v1.2"), ("1.2.3μs", "1.2.3")):
+            self.assertVersions(text, version)
+
+    def test_measurements_next_to_versions(self):
+        self.assertVersions("1.2×3.4", "1.2", "3.4")
+        self.assertVersions("1.2 x 3.4", "3.4")
+        self.assertVersions("1.5×/2.0×", "1.5")
+        self.assertVersions("1.2.3s:10", "1.2.3")
+        for ending in ("%", " ms"):
+            self.assertVersions("1.2-1.5" + ending, "1.2-1.5")
+            self.assertVersions("1.2–1.5" + ending, "1.2")
+        for text in ("1.2-rc1ms", "1.2-rc1ms.bak", "1.2-rc1s", "1.2-rc1KB"):
+            self.assertVersions(text, text)
+        self.assertVersions("1.2-rc1-ms", "1.2-rc1")
+        self.assertVersions("1.2-rc1μs.bak", "1.2")
+        for version in ("1.2-rc1", "v1.2-rc1", "1.2.3-rc1"):
+            for suffix in ("%", " ms", "μs", "×"):
+                self.assertVersions(version + suffix, version)
+
+    def test_prerelease_backtracks_to_a_complete_unit(self):
+        self.assertEqual(claims.tokens("1.2-rcms..٢s"), [("version", "1.2-rcm")])
+        self.assertEqual(claims.tokens("1.2-rcµs"), [("version", "1.2-rc")])
+        rng = random.Random(138)
+        for _ in range(64):
+            version = rng.choice(("1.2", "v1.2", "1.2.3"))
+            tag = rng.choice(("-rc", "-rc.1", "-beta", "-a."))
+            unit = rng.choice(("s", "KB", "MiB", "x", "µs", "μs"))
+            # A non-ASCII digit can start the second endpoint but cannot extend the prerelease.
+            tail = unit + ".." + rng.choice(("٢", "३", "４")) + rng.choice(("s", " ms/op", "×", "%"))
+            text = version + tag + tail
+            with self.subTest(text=text):
+                self.assertEqual(claims.tokens(text), [("version", version + tag)])
+                self.assertEqual(claims.tokens(text + ".bak"), [("version", version)])
+
+    def test_tokens_keep_ambiguous_decimals(self):
+        for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more", " MB_max", "  GB", " kB",
+                       "×2", "  ×", "%5", "%foo", "  %", "\tms", "\nms", " \u00b5", " \u03bc"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(claims.tokens("1.5" + suffix), [("version", "1.5")])
+        self.assertEqual(claims.tokens("0.87, Rust 1.80, Python 3.12, 10.0.0.1:5432"),
+                         [("version", "0.87"), ("version", "1.80"), ("version", "3.12")])
 
     def test_tokens_skip_dates_ports_ids_and_hex_words(self):
         text = "On 2026-12-04 at localhost:8080, example.com:443 and 10.0.0.1:5432, comment 7424761427 said deadbeef."
