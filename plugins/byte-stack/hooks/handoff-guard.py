@@ -507,21 +507,49 @@ def stream_path(word):
                 or re.search(r"(?:^|[\s=\"'<>&])/(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/[^\s\"'`;|&)]+/fd/\d+)(?=$|[^A-Za-z0-9_./-])", word))
 
 
-def join_continuations(cmd):
-    """Remove backslash-newline continuations outside quotes and comments; bash joins no other line ending. report_reads lexes
-    each line of str.splitlines on its own with shlex, so quotes and comments end at each of its line breaks here too, and an
-    unquoted # starts a comment, also mid-word."""
-    if "\\" not in cmd or "\n" not in cmd:
-        return cmd
-    # A backslash-newline inside double quotes stays: bash joins it, but the gate reads the lines apart, and a quote that runs
-    # onto the next line makes shlex refuse that line (#179).
-    eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
-    parts = [rf"'[^'{eol}]*'?",                       # single-quoted text, ended by its quote or the line break
-             rf'"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?',  # double-quoted text with escapes, ended the same way
-             rf"#[^{eol}]*",                          # a comment, to the line break
-             r"\\\n",                                 # a continuation: the only match removed
-             r"\\."]                                   # any other escaped character, kept
-    return re.sub("|".join(parts), lambda m: "" if m[0] == "\\\n" else m[0], cmd)
+def shell_lines(cmd, multiline=True, join=True):
+    """Keep quoted newlines in a word. Only an unquoted # at a word boundary starts a comment."""
+    if "#" not in cmd and "\n" not in cmd:
+        return cmd.splitlines()
+    lines, parts = [], []
+    quote, boundary = "", True
+    for raw in cmd.splitlines(keepends=True):
+        line = raw.splitlines()[0]
+        i = 0
+        continued = False
+        while i < len(line):
+            c = line[i]
+            if c == "\\" and quote != "'":
+                if join and i == len(line) - 1 and raw.endswith("\\\n"):
+                    parts.append(line[:i])
+                    continued = True
+                    break
+                boundary = False
+                i += 2
+                continue
+            if quote:
+                if c == quote:
+                    quote = ""
+            elif c == "#" and boundary:
+                line = line[:i]
+                break
+            else:
+                if c in "'\"":
+                    quote = c
+                boundary = c in " \t;&|()<>"
+            i += 1
+        if continued:
+            continue
+        parts.append(line)
+        if quote and multiline:
+            parts.append(raw[len(line):])
+            continue
+        lines.append("".join(parts))
+        parts.clear()
+        quote, boundary = "", True
+    if parts:
+        lines.append("".join(parts))
+    return lines
 
 
 def procsub(word):
@@ -613,18 +641,17 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
-def report_reads(cmd, joined=False, trim=True):
+def report_reads(commands, trim=True):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
     is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
     whose stdout goes to a file is left out unless a stage redirects stdout to a stream, passes a stream path, or uses a substitution."""
-    if not joined:
-        cmd = join_continuations(cmd)
     import shlex
-    for line in cmd.splitlines():
+    for line in commands:
         if trim and (len(line) - len(line.rstrip("\\"))) % 2:  # shlex refuses a line ending in a lone backslash: drop it to read the rest
             line = line[:-1]
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lex.commenters = ""
             lex.whitespace_split = True
             tokens = list(lex)
         except ValueError:
@@ -705,17 +732,28 @@ def gate_reads(data):
         cmd = str(inp.get("command", ""))
         if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
             return False
-        joined = join_continuations(cmd)
-        # The joined command, and when the join changed it, each line on its own as main read it. A join can turn a read into an
-        # argument of a wrapper the gate does not model, such as `time`, `timeout` or a backtick command, so a read found
-        # either way is gated.
-        for text, trim in [(joined, True)] + ([(cmd, False)] if joined != cmd else []):
+        # Keep checking physical lines too. A wrapper such as time can hide a continued cat,
+        # and an apostrophe in a heredoc can make later commands look quoted.
+        logical = shell_lines(cmd)
+        passes = [(logical, True)]
+        if len(logical) < len(cmd.splitlines()):
+            separate = shell_lines(cmd, multiline=False)
+            if separate != logical:
+                passes.append((separate, True))
+            if "\\\n" in cmd:
+                passes.append((shell_lines(cmd, multiline=False, join=False), False))
+        for commands, trim in passes:
             here = cwd
-            lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)  # `cd DIR && ...`: paths after it are DIR's
+            first = next((i for i, line in enumerate(commands) if line.strip()), None)
+            if first is None:
+                continue
+            text = commands[first]
+            lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)
             if lead:
                 import shlex
-                here, text = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), text[lead.end():]
-            for kind, f, lines in report_reads(text, joined=True, trim=trim):
+                here = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0])))
+                commands[first] = text[lead.end():]
+            for kind, f, lines in report_reads(commands, trim=trim):
                 found = report_summary(f, here)
                 if found and (lines is None or lines > REPORT_SED_LINES):
                     what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
