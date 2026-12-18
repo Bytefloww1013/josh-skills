@@ -487,7 +487,7 @@ def summary_advice(path, block):
 def sed_lines(script):
     """Lines a `sed -n` script prints when every part is a numeric `N` or `N,Mp`; None when a part has no numeric bound."""
     total = 0
-    for part in filter(None, (s.strip() for s in script.split(";"))):
+    for part in filter(None, (s.strip() for s in re.split(r"[;\n]", script))):
         m = re.fullmatch(r"(\d+)(?:,(\d+))?p", part)
         if not m:
             return None
@@ -509,18 +509,24 @@ def stream_path(word):
 
 def shell_lines(cmd, multiline=True, join=True):
     """Keep quoted newlines in a word. Only an unquoted # at a word boundary starts a comment."""
-    if "#" not in cmd and "\n" not in cmd:
-        return cmd.splitlines()
-    lines, parts = [], []
+    if "#" not in cmd and "\n" not in cmd and "$'" not in cmd:
+        return [cmd] if cmd else []
+    lines, parts, nesting, docs = [], [], [], []
     quote, boundary = "", True
-    for raw in cmd.splitlines(keepends=True):
-        line = raw.splitlines()[0]
+    physical = cmd.split("\n")
+    source = iter(enumerate(physical))
+    for n, line in source:
         i = 0
         continued = False
         while i < len(line):
             c = line[i]
             if c == "\\" and quote != "'":
-                if join and i == len(line) - 1 and raw.endswith("\\\n"):
+                if quote == "$'" and line.startswith("\\'", i):
+                    # shlex needs a literal apostrophe outside single quotes.
+                    parts.append(line[:i] + "'\\''")
+                    line, i = line[i + 2:], 0
+                    continue
+                if join and i == len(line) - 1 and n + 1 < len(physical):
                     parts.append(line[:i])
                     continued = True
                     break
@@ -528,24 +534,61 @@ def shell_lines(cmd, multiline=True, join=True):
                 i += 2
                 continue
             if quote:
-                if c == quote:
+                if c == quote[-1]:
                     quote = ""
-            elif c == "#" and boundary:
+            elif c == "#" and boundary and "${" not in nesting:
+                if "`" in nesting:
+                    end = re.search(r"(?<!\\)`", line[i:])
+                    if end:
+                        line = line[:i] + line[i + end.start():]
+                        continue
                 line = line[:i]
                 break
             else:
+                boundary = c in " \t;&|()<>"
+                pair = line[i:i + 2]
                 if c in "'\"":
                     quote = c
-                boundary = c in " \t;&|()<>"
+                elif pair == "$'":
+                    quote = pair
+                    i += 1
+                elif pair in ("$(", "<(", ">(", "${"):
+                    nesting.append(pair)
+                    boundary = pair != "${"
+                    i += 1
+                elif c == "(":
+                    nesting.append("((" if i and line[i - 1] == "(" else c)
+                elif c == ")" and nesting and nesting[-1].endswith("("):
+                    boundary = nesting.pop() == "("
+                elif c == "}" and nesting and nesting[-1] == "${":
+                    nesting.pop()
+                elif c == "`":
+                    if nesting and nesting[-1] == c:
+                        nesting.pop()
+                    else:
+                        nesting.append(c)
+                        boundary = True
+                elif (pair == "<<" and "((" not in nesting and "${" not in nesting
+                      and not line.startswith("<<<", i) and (not i or line[i - 1] != "<")):
+                    doc = re.match(r"""<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^ \t;&|()<>'"]+))""", line[i:])
+                    if doc:
+                        docs.append((doc[1], next(x for x in doc.groups()[1:] if x is not None)))
+                        i += doc.end() - 1
+                        boundary = False
             i += 1
         if continued:
             continue
         parts.append(line)
         if quote and multiline:
-            parts.append(raw[len(line):])
+            parts.append("\n")
             continue
         lines.append("".join(parts))
         parts.clear()
+        for strip, delimiter in docs:
+            for _, body in source:
+                if (body.lstrip("\t") if strip else body) == delimiter:
+                    break
+        docs.clear()
         quote, boundary = "", True
     if parts:
         lines.append("".join(parts))
@@ -732,11 +775,10 @@ def gate_reads(data):
         cmd = str(inp.get("command", ""))
         if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
             return False
-        # Keep checking physical lines too. A wrapper such as time can hide a continued cat,
-        # and an apostrophe in a heredoc can make later commands look quoted.
+        # Check physical lines too. A wrapper such as time can hide a continued cat.
         logical = shell_lines(cmd)
         passes = [(logical, True)]
-        if len(logical) < len(cmd.splitlines()):
+        if len(logical) < cmd.count("\n") + 1:
             separate = shell_lines(cmd, multiline=False)
             if separate != logical:
                 passes.append((separate, True))
@@ -744,22 +786,19 @@ def gate_reads(data):
                 passes.append((shell_lines(cmd, multiline=False, join=False), False))
         for commands, trim in passes:
             here = cwd
-            first = next((i for i, line in enumerate(commands) if line.strip()), None)
-            if first is None:
-                continue
-            text = commands[first]
-            lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)
-            if lead:
-                import shlex
-                here = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0])))
-                commands[first] = text[lead.end():]
-            for kind, f, lines in report_reads(commands, trim=trim):
-                found = report_summary(f, here)
-                if found and (lines is None or lines > REPORT_SED_LINES):
-                    what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
-                            else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
-                    return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
-                                f"{summary_advice(found[0], found[2])}")
+            for text in commands:
+                lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)
+                if lead:
+                    import shlex
+                    here = str(Path(here, os.path.expanduser(shlex.split(lead.group(1))[0])))
+                    text = text[lead.end():]
+                for kind, f, lines in report_reads([text], trim=trim):
+                    found = report_summary(f, here)
+                    if found and (lines is None or lines > REPORT_SED_LINES):
+                        what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
+                                else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
+                        return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
+                                    f"{summary_advice(found[0], found[2])}")
         return False
     if tool != "Read" or not inp.get("file_path"):
         return False
