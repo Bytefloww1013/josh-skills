@@ -28,7 +28,7 @@ def playbook_text(key):
     """Return the resolved playbook body and the skill and principle names it declares."""
     try:
         _, path, entries = expand_playbook(pathlib.Path.cwd(), key)
-    except KeyError:
+    except (KeyError, ValueError):
         sys.exit(f"unknown playbook: {key}")
     _, body = parse_frontmatter(path.read_text(encoding="utf-8"), str(path))
     parts = [body.strip()]
