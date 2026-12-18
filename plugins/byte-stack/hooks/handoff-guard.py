@@ -45,8 +45,7 @@ so every project that enables the plugin has the guard. A project may also commi
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (for example, where cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
 """
-import json, math, os, re, shlex, subprocess, sys, time
-from datetime import datetime
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 
 # Where Claude Code autocompacts (the /context panel shows the gap as the 33k "Autocompact buffer"), read from its 2.1.323
@@ -109,6 +108,7 @@ def parse_window(val):
         n = float(m.group(1)) * {"": 1, "k": 1_000, "m": 1_000_000}[m.group(2).lower()]
     else:
         return None
+    import math
     if not math.isfinite(n) or n <= 0:
         return None
     return int(min(max(n, 100_000), 1_000_000))
@@ -206,6 +206,7 @@ def usage_tokens(u):
 
 
 def epoch(stamp):
+    from datetime import datetime
     try:
         return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
     except ValueError:
@@ -278,6 +279,7 @@ def session_tag(sid):
 def handoff_path(root, sid):
     """The exact file the notices name. While pending, the allowlist refuses the skill's own step-1 commands (`cd`, a heredoc,
     `root=$(...)`), and a model whose `date` was denied made up the time: 3 of 4 delegate handoffs had one (Nov 14 2026)."""
+    from datetime import datetime
     return Path(root, "handoff", f"handoff-{datetime.now():%Y%m%d-%H%M%S}-{session_tag(sid)}.md")
 
 
@@ -435,6 +437,7 @@ def report_summary(path, cwd):
 
 
 def summary_advice(path, block):
+    import shlex
     quoted = shlex.quote(str(path))
     if CHECK_REPORT.is_file():
         return (f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {quoted}. "
@@ -454,8 +457,18 @@ def sed_lines(script):
     return total
 
 
+def stream_path(word):
+    """True when word names /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N, or /proc/<anything>/fd/N."""
+    if "/dev/" not in word and "/proc/" not in word:
+        return False
+    p = word.split("=", 1)[-1]
+    p = os.path.normpath(p[2:] if len(p) > 2 and p[0] == "-" and p[2] == "/" else p)
+    return bool(re.fullmatch(r"/{1,2}(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/.+/fd/\d+)", p)
+                or re.search(r"(?:^|[^A-Za-z0-9_./-])/(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/[^\s\"'`;|&)]+/fd/\d+)(?=$|[^A-Za-z0-9_./-])", word))
+
+
 def strip_redirects(words):
-    """Return the command and stdout's last destination (file, fd, or None for no redirect).
+    """Return the command and stdout's last destination (file, fd, procsub, or None for no redirect).
     shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
     kept, stdout, i = [], None, 0
     while i < len(words):
@@ -464,7 +477,10 @@ def strip_redirects(words):
             fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
             target = words[i + 1] if i + 1 < len(words) else ""
             if fd == "1" or op.startswith("&"):
-                stdout = "fd" if op in (">&", "<&") and (target.removesuffix("-").isdigit() or target == "-") else "file"
+                stdout = ("procsub" if target.startswith((">(", "<("))
+                          else None if not target
+                          else "fd" if op == "<&" or (op == ">&" and (target.removesuffix("-").isdigit() or target == "-")) or stream_path(target)
+                          else "file")
             i += 2
             continue
         kept.append(op)
@@ -480,7 +496,8 @@ def only_stderr_to_file(words):
         if op in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
             target = words[i + 1] if i + 1 < len(words) else ""
             # As in strip_redirects, the fd is the word kept before the operator, never an earlier redirect's target.
-            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith("&")):
+            if not (kept and kept[-1] == "2" and op in (">", ">>") and target
+                    and not target.startswith(("&", ">(", "<(")) and not stream_path(target)):
                 return False
             kept.pop()
             seen, i = True, i + 2
@@ -535,7 +552,10 @@ def piped_lines(words):
 def report_reads(cmd):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
     is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
-    whose stdout goes to a file is left out."""
+    whose stdout goes to a file is left out unless a stage in the pipeline can still write to stderr or the terminal."""
+    if "\\" in cmd:
+        cmd = re.sub(r"(?m)^(?!\s*#)([^\n]*?)(?<!\\)((?:\\\\)*)\\\r?\n", r"\1\2", cmd)
+    import shlex
     for line in cmd.splitlines():
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -558,23 +578,28 @@ def report_reads(cmd):
                 seg = []
             else:
                 seg.append(tok)
-        for n, (words, _, _) in enumerate(segs):
-            words, stdout = strip_redirects(words)
-            if stdout == "file" or not words or words[0] not in ("cat", "sed"):
+        for n, (raw_words, _, _) in enumerate(segs):
+            words, stdout = strip_redirects(raw_words)
+            if not words or words[0] not in ("cat", "sed"):
                 continue
-            limits = []
-            last = n
-            destination = None
-            # A read sent to another fd bypasses the pipe, including any final file redirect.
-            while stdout != "fd" and last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
+            leaked = stdout == "file" and any(stream_path(w) for w in raw_words)
+            if stdout == "file" and not leaked:
+                continue
+            limits, last, destination = [], n, None
+            # A read redirected off the pipe bypasses downstream stages, including any final file redirect.
+            while stdout is None and last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
+                leaked |= segs[last][1] == "|&" or (last > n and destination in ("fd", "procsub"))
                 last += 1
                 stage, separator, substitution = segs[last]
                 plain, destination = strip_redirects(stage)
                 redirected = separator == "|&" or (plain != stage and not only_stderr_to_file(stage))
                 limits.append(None if redirected or substitution else piped_lines(plain))
             if destination == "file":
-                continue
-            cap = min(limits) if limits and None not in limits else None
+                leaked |= any(stream_path(w) for s, _, _ in segs[n:last + 1] for w in s)
+                if not leaked:
+                    continue
+            unbounded = stdout == "procsub" or (stdout == "file" or destination == "file") and leaked
+            cap = None if unbounded else (min(limits) if limits and None not in limits else None)
             if words[0] == "cat":
                 for w in words[1:]:
                     if not w.startswith("-"):
@@ -598,8 +623,8 @@ def report_reads(cmd):
                     else:
                         files.append(w)
                 if not inplace:
-                    lines = sed_lines(";".join(scripts)) if quiet else None
-                    if limits:
+                    lines = None if unbounded else (sed_lines(";".join(scripts)) if quiet else None)
+                    if not unbounded and limits:
                         lines = cap if lines is None or cap is None else min(lines, cap)
                     for f in files:
                         yield "sed", f, lines
@@ -610,8 +635,13 @@ def gate_reads(data):
     tool, inp, cwd = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
     if tool == "Bash":
         cmd = str(inp.get("command", ""))
+        if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
+            return False
+        if "\\" in cmd:
+            cmd = re.sub(r"(?m)^(?!\s*#)([^\n]*?)(?<!\\)((?:\\\\)*)\\\r?\n", r"\1\2", cmd)
         lead = cmd.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", cmd)  # `cd DIR && ...`: paths after it are DIR's
         if lead:
+            import shlex
             cwd, cmd = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), cmd[lead.end():]
         for kind, f, lines in report_reads(cmd):
             found = report_summary(f, cwd)
@@ -697,6 +727,7 @@ def resume_text(path):
 def summary_instructions(state):
     """What to tell the compaction's summarizer (PreCompact stdout): continue from the saved handoff, or stand in for it."""
     if state:
+        from datetime import datetime
         path = state["handoff"]
         at = datetime.fromtimestamp(Path(path).stat().st_mtime).strftime("%H:%M:%S")
         return (f"Instructions from the handoff guard: this session saved a handoff at {path} ({at}); it is pasted back after this "
@@ -774,6 +805,7 @@ def main():
             if path and Path(path).exists():
                 text = resume_text(path)
                 if state.get("defers"):
+                    from datetime import datetime
                     saved = datetime.fromtimestamp(Path(path).stat().st_mtime).strftime("%H:%M:%S")
                     text += (f"\n\nThe guard saw this handoff saved at {saved} while the compaction waited for it: don't write it again, "
                              f"whatever the summary above says. It was written in a hurry, so the {SKILL} skill's step 2 checks may not have run: "
