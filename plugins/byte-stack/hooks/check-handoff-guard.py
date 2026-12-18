@@ -556,7 +556,7 @@ else:
     summary = f"sed -n '5,8p' {shlex.quote(str(report))}"
     advice = (summary, "Read", "offset=5", "limit=4")
 for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (resolved from cwd)", "cat runs/task/report.md"),
-                   ("an 80-line sed range", "sed -n '1,80p' runs/task/report.md"), ("a sed with no numeric bound", "sed -n '/Summary/,$p' runs/task/report.md"),
+                   ("an 80-line sed range", "sed -n '1,80p' runs/task/report.md"), ("a sed read with no line limit", "sed -n '/Summary/,$p' runs/task/report.md"),
                    ("a sed without -n", "sed 's/a/b/' runs/task/report.md"), ("a cat after `cd DIR &&`", "cd runs && cat task/report.md"),
                    ("a cat after a quoted `cd`", "cd 'runs/task' && cat report.md"), ("a cat with only stderr redirected", "cat runs/task/report.md 2>/dev/null"),
                    ("a cat with stderr sent to stdout", "cat runs/task/report.md 2>&1"), ("an 80-line sed sent to stderr", "sed -n '1,80p' runs/task/report.md >&2"),
@@ -592,6 +592,7 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("head sent to stderr", "cat runs/task/report.md | head -80 >&2"),
                    ("head sent to stderr before tail", "cat runs/task/report.md | head -80 >&2 | tail -20"),
                    ("head with stderr sent to stdout", "cat runs/task/report.md | head -20 2>&1 | tail -20"),
+                   ("head with stdout and stderr sent to a file then piped", "cat runs/task/report.md | head -80 2>/dev/null >&2 | tail -20"),
                    ("head with both streams piped", "cat runs/task/report.md | head -20 |& tail -20"),
                    ("a count sent to stderr", "cat runs/task/report.md | wc -l >&2"),
                    ("an unsupported head flag", "cat runs/task/report.md | head -q -20"),
@@ -625,7 +626,9 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a grep count after another flag", "cat runs/task/report.md | grep -i -c detail"),
                  ("an rg count with separate flags", "cat runs/task/report.md | rg -c -F detail"),
                  ("an rg count with a pattern that starts with a dash", "cat runs/task/report.md | rg -c -- -detail"),
-                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30")):
+                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30"),
+                 ("head -20 with its stderr sent to a file", "cat runs/task/report.md | head -20 2>/dev/null"),
+                 ("a grep count with -e", "cat runs/task/report.md | grep -c -e detail")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
 

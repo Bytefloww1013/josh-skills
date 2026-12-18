@@ -472,6 +472,20 @@ def strip_redirects(words):
     return kept, stdout
 
 
+def only_stderr_to_file(words):
+    """True when every redirection in words sends stderr (fd 2) to a file, so stdout stays in the pipe."""
+    seen, i = False, 0
+    while i < len(words):
+        if words[i] in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
+            target = words[i + 1] if i + 1 < len(words) else ""
+            if not (i and words[i - 1] == "2" and words[i] in (">", ">>") and target and not target.startswith("&")):
+                return False
+            seen, i = True, i + 2
+            continue
+        i += 1
+    return seen
+
+
 def piped_lines(words):
     """Return 0 for counts, the line limit for head or tail, or None for an unbounded or unknown stage."""
     if not words:
@@ -481,7 +495,7 @@ def piped_lines(words):
         return 0 if all(re.fullmatch(r"-[clLmw]+|--(?:bytes|chars|lines|max-line-length|words)", w) for w in args) else None
     if name in ("rg", "grep") and args:
         *flags, pattern = args
-        if flags and flags[-1] == "--":
+        if flags and flags[-1] in ("--", "-e", "--regexp"):
             flags.pop()
         elif pattern.startswith("-"):
             return None
@@ -552,8 +566,8 @@ def report_reads(cmd):
                 last += 1
                 stage, separator, substitution = segs[last]
                 plain, destination = strip_redirects(stage)
-                redirected = separator == "|&" or plain != stage
-                limits.append(None if redirected or substitution else piped_lines(stage))
+                redirected = separator == "|&" or (plain != stage and not only_stderr_to_file(stage))
+                limits.append(None if redirected or substitution else piped_lines(plain))
             if destination == "file":
                 continue
             cap = min(limits) if limits and None not in limits else None
@@ -598,7 +612,7 @@ def gate_reads(data):
         for kind, f, lines in report_reads(cmd):
             found = report_summary(f, cwd)
             if found and (lines is None or lines > REPORT_SED_LINES):
-                what = (("a whole-file cat" if kind == "cat" else "a sed with no numeric bound") if lines is None
+                what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
                         else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
                 return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
                             f"{summary_advice(found[0], found[2])}")
