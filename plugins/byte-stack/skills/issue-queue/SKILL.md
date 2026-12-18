@@ -74,6 +74,7 @@ Merge a PR only when all of these are true:
 - The user approved merges for this queue.
 - `python3 "<pr_review_status.py path>" <PR URL> > <run dir>/pr<N>-status.txt` exits 0 on the head SHA the child returned.
 - Every required check passes on that head SHA.
+- Every finding from the child's reviews and the PR's reviews has a disposition, no escalation stop applies, and any fix pass that changed runtime behavior or test expectations has a fresh review, per `bmode`'s `playbooks/autopilot-full.md` steps 6 through 8. If a stop applies, leave the PR open and ask the user.
 - `python3 "<bmode directory>/scripts/assets.py" --cwd <clone> check --manifest <run dir>/manifest.json --project <session project dir>` exits 0 right before the merge call (if it exits 1, follow `bmode`'s `playbooks/autopilot-full.md` drift steps with the new root's `assets.py`, apply any changed gate, and repeat both checks).
 
 Merge with squash and pin the merge to the head SHA. Under T3, call `pull_request_merge` with `repository`, `number`, `method: "squash"`, and `expectedHeadSha`. Otherwise, run `gh pr merge <URL> --squash --match-head-commit <SHA>`.
