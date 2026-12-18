@@ -224,6 +224,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
     run_samples: list[dict[str, dict[str, Any]]] = []
     with tempfile.TemporaryDirectory(prefix="bs-perf-calib-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         for run_idx in range(runs):
             _check_load_average(float(cfg["max_load_avg"]))
@@ -354,6 +355,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     selected_benches = _select_benchmarks(cfg, all_categories)
 
     with tempfile.TemporaryDirectory(prefix="bs-perf-init-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         samples = samp_mod.sample_benchmarks(
             selected_benches,
@@ -463,6 +465,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     selected_benches = _select_benchmarks(cfg, selected_categories)
 
     with tempfile.TemporaryDirectory(prefix="bs-perf-run-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         samples = samp_mod.sample_benchmarks(
             selected_benches,

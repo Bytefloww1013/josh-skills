@@ -338,6 +338,24 @@ def _scout_report_text() -> str:
     )
 
 
+def tracked_plugin(plugin_src: Path, tmp_root: Path) -> Path:
+    """Copy tracked working files into the run's temporary directory. Use non-Git sources in place."""
+    worktree = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], cwd=plugin_src, capture_output=True
+    )
+    if worktree.stdout.strip() != b"true":
+        return plugin_src
+
+    dest = tmp_root / "byte-stack"
+    dest.mkdir()
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=plugin_src)
+    for name in tracked.split(b"\0")[:-1]:
+        relative = Path(os.fsdecode(name))
+        (dest / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(plugin_src / relative, dest / relative, follow_symlinks=False)
+    return dest
+
+
 def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     """Build all deterministic fixtures under `root` and return a path descriptor dict."""
     if root.is_symlink():
@@ -728,6 +746,7 @@ def generate_expected(
     import sampler as samp_mod
 
     with tempfile.TemporaryDirectory(prefix="bs-perf-expected-") as tmp:
+        plugin_src = tracked_plugin(plugin_src, Path(tmp))
         fixture_root = Path(tmp) / "fixtures"
         fixture_info = build_fixtures(fixture_root, plugin_src)
         digest = fixture_content_digest(fixture_root)

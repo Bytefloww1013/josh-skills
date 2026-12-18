@@ -293,6 +293,25 @@ class FixturesTests(unittest.TestCase):
             self.assertNotIn(hostile, err.getvalue())
             self.assertNotIn(d, err.getvalue())
 
+    def test_generate_expected_ignores_untracked_plugin_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            repo = Path(d)
+            plugin = repo / PLUGIN_SRC.relative_to(ROOT)
+            tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "plugins/byte-stack"], cwd=ROOT)
+            subprocess.run(
+                ["git", "checkout-index", f"--prefix={repo}/", "-z", "--stdin"], cwd=ROOT, input=tracked, check=True
+            )
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "-f", "plugins"], cwd=repo, check=True)
+            clean = fix_mod.generate_expected(plugin)
+
+            briefs = plugin / "skills/bmode/references/briefs"
+            (briefs / "check-final.out").write_text("local output\n", encoding="utf-8")
+            cache = briefs / "__pycache__"
+            cache.mkdir()
+            (cache / "local.pyc").write_bytes(b"local bytecode")
+            self.assertEqual(fix_mod.generate_expected(plugin), clean)
+
     def test_expected_command_generates_valid_expected_json(self) -> None:
         cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
         expected_disk = json.loads((PERF_DIR / "expected.json").read_text(encoding="utf-8"))

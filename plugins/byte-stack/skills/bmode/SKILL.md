@@ -57,6 +57,10 @@ After a verified task in a Git worktree runs repeatable repo-specific steps or c
 Never prompt on read-only Q&A (`investigation.md`), one-offs, unverified or interrupted runs, `byte-agent` delegates, headless runs, or when `.byte-stack/.no-capture-prompt` exists.
 Only after the user opts in, resolve `references/capture-playbook.md` and run `scripts/capture_playbook.py` (`--dry-run` first).
 
+## Cleanup
+
+At the end of the run, list any worktrees, branches, run folders, or other temporary files it created. Append `Clean up the worktrees and temporary files this run created? (y/N)` once on its own line. Never prompt for read-only Q&A, `byte-agent` delegates, headless runs, or when the run created nothing. Remove nothing without a yes. On yes, resolve and follow the `worktree-cleanup` playbook.
+
 ## Delegation
 
 Use an available delegate only when permitted. Give it the absolute target worktree, the installed bmode directory, its playbook key, scope, expected result and allowed actions. It must resolve assets in its assigned checkout. Inherit the host selection unless the user or applicable repo policy specifies a supported target. Report an unavailable explicitly requested target. For a structured scout, implementation or review brief, resolve `references/subagents.md` and follow it.
