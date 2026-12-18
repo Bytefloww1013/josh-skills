@@ -676,6 +676,9 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat continued at a CRLF onto a short head", "cat runs/task/report.md \\\r\n| head -20"),
                    ("a continued cat after a vertical tab in a quote", "echo 'a\x0bb' \\\n&& cat runs/task/report.md \\\n  | cat"),
                    ("a continued cat to stderr after a line separator in a quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md \\\n| tee /dev/stderr > /dev/null'),
+                   ("a cat through a sed that writes to /dev/stderr, then to a file", "cat runs/task/report.md | sed -n 'w /dev/stderr' > /tmp/out.txt"),
+                   ("a cat through sh -c to /dev/stderr, then to a file", "cat runs/task/report.md | sh -c 'cat >/dev/stderr' > /tmp/out.txt"),
+                   ("a cat through an awk print to /dev/stderr, then to a file", "cat runs/task/report.md | awk '{print > \"/dev/stderr\"}' > /tmp/out.txt"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")
@@ -719,7 +722,9 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a single-quoted hash count continued onto head", "cat runs/task/report.md | grep -c '#' \\\n| head -20"),
                  ("a double-quoted hash count continued onto head", 'cat runs/task/report.md | grep -c "#" \\\n| head -20'),
                  ("a cat continued onto a file redirect", "cat runs/task/report.md \\\n  > /dev/null"),
-                 ("a quoted >( word with a short head", 'cat ">(x)" runs/task/report.md | head -5')):
+                 ("a quoted >( word with a short head", 'cat ">(x)" runs/task/report.md | head -5'),
+                 ("a sed that rewrites a /dev/stderr string, to a file", "cat runs/task/report.md | sed 's#/dev/stderr#x#' > /tmp/out.txt"),
+                 ("a sed with | delimiters around /dev/stdout, to a file", "cat runs/task/report.md | sed 's|/dev/stdout|x|' > /tmp/out.txt")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
 
