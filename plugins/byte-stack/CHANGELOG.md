@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.6
+
+- Inline the playbook in implementor briefs instead of a versioned bmode path. <!-- #182 -->
+
 ## 1.7.5
 
 - Judge only the current run of each check in pr_review_status. <!-- #180 -->
