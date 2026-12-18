@@ -167,6 +167,11 @@ class AssetTests(unittest.TestCase):
         link.symlink_to(self.temp / "outside")
         for key in ("linked.md", "linked"):
             self.assertEqual(self.assets("resolve", "references", key, code=2), f"symlink in asset path: {link}\n")
+        # A symlinked exact key is refused, not skipped in favour of its regular <key>.md.
+        exact_link = self.bundle / "references/pair"
+        (self.bundle / "references/pair.md").write_text("Reference")
+        exact_link.symlink_to(self.temp / "outside")
+        self.assertEqual(self.assets("resolve", "references", "pair", code=2), f"symlink in asset path: {exact_link}\n")
 
     def test_script_workflow_helper_and_unsafe_keys(self):
         self.run_command([sys.executable, INIT], self.nested)
@@ -430,6 +435,22 @@ class DriftAndPinTests(unittest.TestCase):
         report, _ = self.run_assets(resolver, *args, "check", "--project", self.run_dir, "--json")
         root = json.loads(report)["loaded"]["root"]
         self.assertEqual(self.run_assets(resolver, *args, "root", "--project", self.run_dir), (root + "\n", ""))
+
+    def test_root_default_owner_and_refusals(self):
+        resolver = SKILLS / "bmode/scripts/assets.py"
+        self.assertEqual(self.run_assets(resolver, "root"), (str((SKILLS / "bmode").resolve()) + "\n", ""))
+        # A symlinked SKILL.md is not an installed skill, as in check.
+        linked = self.temp / "linked-skill"
+        linked.mkdir()
+        (linked / "SKILL.md").symlink_to(SKILLS / "bmode/SKILL.md")
+        self.assertEqual(self.run_assets(resolver, "--owner", linked, "root", code=2),
+                         ("", "missing installed skill for --owner\n"))
+        # A root that cannot be printed on one line is refused with fixed text.
+        odd = self.temp / "odd\nskill"
+        odd.mkdir()
+        (odd / "SKILL.md").write_text("---\nname: odd\n---\n")
+        self.assertEqual(self.run_assets(resolver, "--owner", odd, "root", code=2),
+                         ("", "cannot print skill directory on one line\n"))
 
     def test_root_missing_owner(self):
         self.assertEqual(self.run_assets(SKILLS / "bmode/scripts/assets.py", "--owner", self.temp / "private",
@@ -985,7 +1006,8 @@ class DriftAndPinTests(unittest.TestCase):
                 manifest.write_text(json.dumps({**good, field: value}), encoding="utf-8")
                 _, err = self.run_assets(resolver, "check", "--manifest", str(manifest), code=2)
                 self.assertNotIn("Traceback", err)
-        for argv in (("check", "--not-an-option-RVJS51"), ("record", "--watch", "x-RVJS51"), ("--cwd", ".", "check", "x-RVJS51")):
+        for argv in (("check", "--not-an-option-RVJS51"), ("record", "--watch", "x-RVJS51"), ("--cwd", ".", "check", "x-RVJS51"),
+                     ("root", "--not-an-option-RVJS51"), ("root", "x-RVJS51")):
             with self.subTest(argv=argv):
                 _, err = self.run_assets(resolver, *argv, code=2)
                 self.assertNotIn("RVJS51", err)

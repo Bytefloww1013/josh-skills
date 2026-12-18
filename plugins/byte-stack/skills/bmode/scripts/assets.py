@@ -175,9 +175,12 @@ def resolve(cwd, kind, key, owner=SKILL):
     keys = [lookup_key(kind, key)]
     if kind == "references" and "." not in key.rsplit("/", 1)[-1]:
         keys.append(f"{key}.md")
+    search_roots = None
     for candidate in keys:
         parts = validate_key(kind, candidate)
-        for source, base in roots(cwd, kind, owner):
+        if search_roots is None:
+            search_roots = list(roots(cwd, kind, owner))
+        for source, base in search_roots:
             path = checked(base, parts)
             try:
                 inspect_file(path, kind)
@@ -1095,7 +1098,8 @@ def main():
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         owner = args.owner.resolve()
-        installed = (owner / "SKILL.md").is_file()
+        skill_md = owner / "SKILL.md"
+        installed = not skill_md.is_symlink() and skill_md.is_file()
     except (OSError, RuntimeError):
         parser.exit(2, "cannot resolve installed skill directory\n")
     if not installed:
