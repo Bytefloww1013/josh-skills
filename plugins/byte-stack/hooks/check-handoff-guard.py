@@ -656,6 +656,9 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat after a double-quoted backslash newline", 'echo "a\\\n"\ncat runs/task/report.md'),
                    ("a single-quoted hash continued onto cat", "cat runs/task/report.md | grep '#' \\\n| cat"),
                    ("a double-quoted hash continued onto cat", 'cat runs/task/report.md | grep "#" \\\n| cat'),
+                   ("a cat piped after a continued $#", "echo $# \\\n| cat runs/task/report.md"),
+                   ("a cat after a continued ${#x}", "echo ${#x} \\\n; cat runs/task/report.md"),
+                   ("a cat after a continued mid-word hash", "echo a#b \\\n&& cat runs/task/report.md"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")

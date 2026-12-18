@@ -473,38 +473,36 @@ def stream_path(word):
 
 
 def join_continuations(cmd):
-    """Remove backslash line continuations outside comments and quotes."""
+    """Remove backslash line continuations outside quotes. An unquoted # starts a comment, as in shlex, which lexes the
+    joined line: a line holding one keeps its continuation, so the next line is lexed on its own."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    out, quote, comment, word_start, i, n = [], None, False, True, 0, len(cmd)
+    out, quote, comment, i, n = [], None, False, 0, len(cmd)
     while i < n:
         c = cmd[i]
         if comment:
-            if c == "\n":
-                comment, word_start = False, True
+            comment = c != "\n"
         elif quote:
             if quote == '"' and c == "\\" and i + 1 < n:
                 out.append(cmd[i:i + 2])
                 i += 2
                 continue
             if c == quote:
-                quote, word_start = None, False
+                quote = None
         elif c in ("'", '"'):
-            quote, word_start = c, False
-        elif c == "#" and word_start:
+            quote = c
+        elif c == "#":
             comment = True
         elif c == "\\":
-            if i + 1 < n and cmd[i + 1] == "\n":
+            if cmd[i + 1:i + 2] == "\n":
                 i += 2
                 continue
-            if i + 2 < n and cmd[i + 1] == "\r" and cmd[i + 2] == "\n":
+            if cmd[i + 1:i + 3] == "\r\n":
                 i += 3
                 continue
             out.append(cmd[i:i + 2])
-            word_start, i = False, i + 2
+            i += 2
             continue
-        else:
-            word_start = c in " \t\n\r;&|()<>"
         out.append(c)
         i += 1
     return "".join(out)
