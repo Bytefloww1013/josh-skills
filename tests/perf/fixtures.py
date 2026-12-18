@@ -339,20 +339,34 @@ def _scout_report_text() -> str:
 
 
 def tracked_plugin(plugin_src: Path, tmp_root: Path) -> Path:
-    """Copy tracked working files into the run's temporary directory. Use non-Git sources in place."""
+    """Copy tracked working files. Use the source in place if Git tracks no files there."""
     worktree = subprocess.run(
         ["git", "rev-parse", "--is-inside-work-tree"], cwd=plugin_src, capture_output=True
     )
+    if worktree.returncode:
+        # A broken .git file and a directory outside Git both fail rev-parse.
+        source = plugin_src.resolve()
+        if any(os.path.lexists(parent / ".git") for parent in (source, *source.parents)):
+            raise FixtureError("Git could not read the plugin repository")
+        return plugin_src
     if worktree.stdout.strip() != b"true":
+        return plugin_src
+
+    tracked = subprocess.run(["git", "ls-files", "-z"], cwd=plugin_src, capture_output=True)
+    if tracked.returncode:
+        raise FixtureError("Git could not list tracked plugin files")
+    if not tracked.stdout:
         return plugin_src
 
     dest = tmp_root / "byte-stack"
     dest.mkdir()
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=plugin_src)
-    for name in tracked.split(b"\0")[:-1]:
+    for name in tracked.stdout.split(b"\0")[:-1]:
         relative = Path(os.fsdecode(name))
+        src = plugin_src / relative
+        if not os.path.lexists(src) or (not src.is_symlink() and not src.is_file()):
+            continue
         (dest / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(plugin_src / relative, dest / relative, follow_symlinks=False)
+        shutil.copy2(src, dest / relative, follow_symlinks=False)
     return dest
 
 

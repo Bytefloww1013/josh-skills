@@ -543,7 +543,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     common = _FixedParser(add_help=False)
-    common.add_argument("--src", type=Path, default=DEFAULT_PLUGIN_SRC, help="Path to plugins/byte-stack source tree")
+    common.add_argument(
+        "--src",
+        type=Path,
+        default=DEFAULT_PLUGIN_SRC,
+        help=(
+            "Path to plugins/byte-stack. If Git tracks files here, the scan skips untracked and ignored files. "
+            "Run git add on new files to include them."
+        ),
+    )
     common.add_argument("--state-dir", type=Path, default=None, help="Override state directory (default: $XDG_STATE_HOME/byte-stack-perf)")
     common.add_argument("--ru", type=Path, default=None, help="Path to compiled ru binary (default: tests/perf/ru)")
     common.add_argument("--hyperfine", default="hyperfine", help="Path or name of hyperfine executable")

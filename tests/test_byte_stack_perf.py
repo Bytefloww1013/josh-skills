@@ -312,6 +312,57 @@ class FixturesTests(unittest.TestCase):
             (cache / "local.pyc").write_bytes(b"local bytecode")
             self.assertEqual(fix_mod.generate_expected(plugin), clean)
 
+    def test_tracked_plugin_skips_deleted_files_and_directory_replacements(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            repo = Path(d)
+            plugin = repo / "plugin"
+            plugin.mkdir()
+            for name in ("keep", "deleted", "replaced"):
+                (plugin / name).touch()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "-f", "plugin"], cwd=repo, check=True)
+            (plugin / "deleted").unlink()
+            (plugin / "replaced").unlink()
+            (plugin / "replaced").mkdir()
+            (plugin / "keep").write_text("edited", encoding="utf-8")
+
+            copied = fix_mod.tracked_plugin(plugin, repo)
+            self.assertEqual(list(copied.iterdir()), [copied / "keep"])
+            self.assertEqual((copied / "keep").read_text(encoding="utf-8"), "edited")
+
+    def test_tracked_plugin_uses_untracked_directory_in_place(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            repo = Path(d)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            plugin = repo / "plugin"
+            plugin.mkdir()
+            (plugin / "script.py").touch()
+
+            self.assertEqual(fix_mod.tracked_plugin(plugin, repo), plugin)
+
+    def test_tracked_plugin_reports_git_errors_without_paths(self) -> None:
+        for broken in ("index", "gitfile"):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+                repo = Path(d)
+                if broken == "index":
+                    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+                    (repo / ".git/index").write_bytes(b"broken")
+                else:
+                    (repo / ".git").write_text(f"gitdir: {repo}/missing\n", encoding="utf-8")
+
+                with self.assertRaises(fix_mod.FixtureError) as ctx:
+                    fix_mod.tracked_plugin(repo, repo)
+                self.assertNotIn(d, str(ctx.exception))
+
+                result = subprocess.run(
+                    [sys.executable, str(PERF_DIR / "fixtures.py"), "expected", d, "--out", "-"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn(d, result.stderr)
+                self.assertIn("fixtures expected error", result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+
     def test_expected_command_generates_valid_expected_json(self) -> None:
         cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
         expected_disk = json.loads((PERF_DIR / "expected.json").read_text(encoding="utf-8"))
