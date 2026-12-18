@@ -31,7 +31,10 @@ query($owner: String!, $name: String!, $number: Int!) {
           pageInfo { hasNextPage }
           nodes {
             __typename
-            ... on CheckRun { name status conclusion }
+            ... on CheckRun {
+              name status conclusion databaseId
+              checkSuite { app { slug } workflowRun { databaseId event workflow { id } } }
+            }
             ... on StatusContext { context state }
           }
         }
@@ -98,6 +101,61 @@ def readable(body):
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
+def skipped(run):
+    return run.get("status") == "COMPLETED" and run.get("conclusion") == "SKIPPED"
+
+
+def check_key(run):
+    """Identify a CheckRun across reruns: workflow id, event and name, or app slug and name; else None.
+
+    An Actions run with no workflow run has no key: its app slug alone would merge different workflows.
+    """
+    suite = run.get("checkSuite") or {}
+    workflow_run = suite.get("workflowRun") or {}
+    workflow = workflow_run.get("workflow") or {}
+    app = suite.get("app") or {}
+    name = run.get("name", "")
+    if workflow:
+        return ("workflow", workflow.get("id"), workflow_run.get("event") or "", name)
+    if app.get("slug") and app["slug"] != "github-actions":
+        return ("app", app["slug"], name)
+    return None
+
+
+def attempt_key(run):
+    """The workflow run a CheckRun belongs to. GitHub keeps all attempts of a run in one check suite and lists
+    only the latest attempt's CheckRuns in the rollup. Any other CheckRun is alone."""
+    workflow_run = ((run.get("checkSuite") or {}).get("workflowRun") or {})
+    if workflow_run.get("workflow"):
+        return (workflow_run.get("databaseId"),)
+    return (id(run),)
+
+
+def current_check_runs(nodes):
+    """Return the ids of the CheckRuns to judge.
+
+    A run with no key or no databaseId is judged on its own. Per key, the winning workflow run holds the highest
+    CheckRun databaseId among runs that do not skip; every CheckRun of that key in that workflow run counts, so
+    sibling jobs with one name all report. A skipped run never replaces another run.
+    """
+    runs = [run for run in nodes if run.get("__typename") == "CheckRun"]
+    keys = {id(run): check_key(run) for run in runs}
+    keep = {id(run) for run in runs if run.get("databaseId") is None or keys[id(run)] is None}
+    groups = {}
+    for run in runs:
+        key = keys[id(run)]
+        if run.get("databaseId") is not None and key is not None:
+            groups.setdefault(key, []).append(run)
+    for group in groups.values():
+        candidates = [run for run in group if not skipped(run)] or group
+        attempts = {}
+        for run in candidates:
+            attempts.setdefault(attempt_key(run), []).append(run)
+        winner = max(attempts, key=lambda attempt: max(r["databaseId"] for r in attempts[attempt]))
+        keep.update(id(run) for run in group if attempt_key(run) == winner)
+    return keep
+
+
 def assess(pr):
     """Return the report as a dict: head, blockers, threads, reviews and comments to read."""
     head = pr["headRefOid"]
@@ -114,8 +172,12 @@ def assess(pr):
     if pr["isDraft"]:
         blockers.append("the PR is a draft")
     running, failed = [], []
-    for ctx in rollup["contexts"]["nodes"]:
+    nodes = rollup["contexts"]["nodes"]
+    current = current_check_runs(nodes)
+    for ctx in nodes:
         if ctx["__typename"] == "CheckRun":
+            if id(ctx) not in current:
+                continue
             if ctx["status"] in RUNNING:
                 running.append(ctx["name"])
             elif ctx["conclusion"] in FAILED_RUN:
