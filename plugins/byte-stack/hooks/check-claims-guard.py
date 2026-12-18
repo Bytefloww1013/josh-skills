@@ -16,6 +16,7 @@ by tests/test_byte_stack_distribution.py. No CHECK here uses the network.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -98,6 +99,25 @@ def main():
         expect("-F - heredoc with a URL is denied", "gh issue comment 3 -F - <<'EOF'\nhttps://example.com\nEOF", True, "url")
         expect("-F - heredoc without facts is allowed", "gh issue comment 3 -F - <<'EOF'\nthanks\nEOF", False)
         expect("$VAR body is denied", "gh pr create --title t --body \"$BODY\"", True, "computed by the shell")
+        # Keep successful stdout stable for the perf suite's digest.
+        for prefix, option, kind, value in (
+            ("", "--body-file", "a literal path", "$R/body.md"),
+            ("R=/abs/path; ", "--body-file", "a literal path", "$R/body.md"),
+            ("", "--body-file", "a literal path", "${R}/b.md"),
+            ("", "--body-file", "a literal path", "$(pwd)/b.md"),
+            ("", "--body-file", "a literal path", "`pwd`/b.md"),
+            ("", "--title", "literal text", "$T"),
+        ):
+            rc, reason, out = run(f'{prefix}gh issue create {option} "{value}"')
+            if not (rc == 0 and reason and f"{option} requires {kind}" in reason
+                    and "can't read a shell variable or command substitution" in reason
+                    and value not in reason and "plugins/cache/" not in reason
+                    and not re.search(r"(?<![\w.>-])/", reason)
+                    and '"<bmode directory>/scripts/assets.py" resolve references claims.md' in reason
+                    and '"<bmode directory>/scripts/assets.py" resolve scripts check_claims.py' in reason
+                    and "--body-file <literal path>" in reason):
+                check(f"{prefix}{option} {value} needs portable recovery instructions", False,
+                      f"rc={rc} reason={reason!r} out={out[:200]!r}")
         expect("piped -F - is denied", "printf 'x' | gh issue comment 3 -F -", True, "standard input")
         expect("sh -c post is checked", "bash -c \"gh pr comment 3 --body 'in 2.1.0'\"", True, "2.1.0")
         expect("env-prefixed post is checked", "GH_REPO=a/b gh pr comment 3 --body 'in 2.1.0'", True, "2.1.0")
