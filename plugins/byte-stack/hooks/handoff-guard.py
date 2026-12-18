@@ -474,14 +474,18 @@ def strip_redirects(words):
 
 def only_stderr_to_file(words):
     """True when every redirection in words sends stderr (fd 2) to a file, so stdout stays in the pipe."""
-    seen, i = False, 0
+    kept, seen, i = [], False, 0
     while i < len(words):
-        if words[i] in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
+        op = words[i]
+        if op in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
             target = words[i + 1] if i + 1 < len(words) else ""
-            if not (i and words[i - 1] == "2" and words[i] in (">", ">>") and target and not target.startswith("&")):
+            # As in strip_redirects, the fd is the word kept before the operator, never an earlier redirect's target.
+            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith("&")):
                 return False
+            kept.pop()
             seen, i = True, i + 2
             continue
+        kept.append(op)
         i += 1
     return seen
 
