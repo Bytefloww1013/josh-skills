@@ -13,6 +13,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -574,6 +575,29 @@ class GhFormTests(Fixture):
 
 class PlaceTests(Fixture):
     """Finding 4: path:line citations to extensionless files are tokens; ordinary words are not."""
+
+    def test_each_directory_and_filename_needs_a_letter(self):
+        for path in (".github/CODEOWNERS:9", "a/b/c/Makefile:12", "docs/v1.2/README:3"):
+            with self.subTest(path=path):
+                self.assertEqual(claims.tokens(path), [("path:line", path)])
+        self.assertEqual(claims.tokens("1/2:3 1/file:3 dir/2:3 example.com:8080"), [])
+
+    def test_token_extraction_on_long_inputs(self):
+        version = "1.2-" + "a" * 40_000 + "s"
+        refs = [f"#{i}" for i in range(20_000)]
+        cases = (
+            ("version", version, [("version", version)]),
+            ("path", "a/" + "b" * 39_998, []),
+            ("prerelease dots", "1.2-a" + "." * 160_000 + "_", [("version", "1.2")]),
+            ("issue references", " ".join(refs), [("#N", ref) for ref in refs]),
+        )
+        for name, text, expected in cases:
+            with self.subTest(case=name):
+                start = time.process_time()
+                actual = claims.tokens(text)
+                elapsed = time.process_time() - start
+                self.assertEqual(actual, expected)
+                self.assertLess(elapsed, 0.5)
 
     def test_extensionless_citations_need_a_claim(self):
         for body, quote in (("See Makefile:2 for the build.\n", "QUOTE Makefile:2 || TEXT cargo build\n"),
