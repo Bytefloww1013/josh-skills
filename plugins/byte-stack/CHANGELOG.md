@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.4
+
+- Give the handoff guard report gate working advice and full pipe caps. <!-- #174 -->
+
 ## 1.7.3
 
 - Ignore untracked plugin files in perf digests and offer run cleanup. <!-- #169 -->
