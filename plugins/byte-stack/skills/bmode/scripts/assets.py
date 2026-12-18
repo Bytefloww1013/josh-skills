@@ -1099,7 +1099,8 @@ def main():
     try:
         owner = args.owner.resolve()
         skill_md = owner / "SKILL.md"
-        installed = not skill_md.is_symlink() and skill_md.is_file()
+        # root matches check, which refuses a symlinked SKILL.md; other commands keep accepting it.
+        installed = skill_md.is_file() and not (args.command == "root" and skill_md.is_symlink())
     except (OSError, RuntimeError):
         parser.exit(2, "cannot resolve installed skill directory\n")
     if not installed:

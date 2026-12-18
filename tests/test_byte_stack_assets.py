@@ -445,6 +445,8 @@ class DriftAndPinTests(unittest.TestCase):
         (linked / "SKILL.md").symlink_to(SKILLS / "bmode/SKILL.md")
         self.assertEqual(self.run_assets(resolver, "--owner", linked, "root", code=2),
                          ("", "missing installed skill for --owner\n"))
+        # Other commands still accept that owner, as before root existed.
+        self.assertEqual(self.run_assets(resolver, "--owner", linked, "list-playbooks"), ("", ""))
         # A root that cannot be printed on one line is refused with fixed text.
         odd = self.temp / "odd\nskill"
         odd.mkdir()
