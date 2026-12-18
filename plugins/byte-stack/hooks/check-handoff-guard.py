@@ -670,6 +670,12 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat after a line separator in a continued quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md'),
                    ("a cat with a quoted >( word before the report", 'cat ">(foo)" runs/task/report.md'),
                    ("a continued cat after a heredoc with an apostrophe", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md \\\n| cat"),
+                   ("a cat into a process substitution with a nested parenthesis", "cat runs/task/report.md > >((cat))"),
+                   ("a sed into a nested process substitution that repeats lines", "sed -n '1,20p' runs/task/report.md > >((sed 'p;p;p;p;p'))"),
+                   ("a cat continued at a CRLF onto a null redirect", "cat runs/task/report.md \\\r\n  > /dev/null"),
+                   ("a cat continued at a CRLF onto a short head", "cat runs/task/report.md \\\r\n| head -20"),
+                   ("a continued cat after a vertical tab in a quote", "echo 'a\x0bb' \\\n&& cat runs/task/report.md \\\n  | cat"),
+                   ("a continued cat to stderr after a line separator in a quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md \\\n| tee /dev/stderr > /dev/null'),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")
@@ -712,9 +718,27 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("head -80 continued onto tail -20", "cat runs/task/report.md | head -80 \\\n  | tail -20"),
                  ("a single-quoted hash count continued onto head", "cat runs/task/report.md | grep -c '#' \\\n| head -20"),
                  ("a double-quoted hash count continued onto head", 'cat runs/task/report.md | grep -c "#" \\\n| head -20'),
-                 ("a cat continued onto a file redirect", "cat runs/task/report.md \\\n  > /dev/null")):
+                 ("a cat continued onto a file redirect", "cat runs/task/report.md \\\n  > /dev/null"),
+                 ("a quoted >( word with a short head", 'cat ">(x)" runs/task/report.md | head -5')):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
+
+# project_root spawns git itself: a git that fails, or prints a path that is not UTF-8, leaves the working folder.
+import importlib.util
+spec = importlib.util.spec_from_file_location("handoff_guard", HOOK)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+fakebin, saved_path = Path(tempfile.mkdtemp(prefix="fakegit-", dir=home)), os.environ["PATH"]
+for label, script in (("a git that prints a path and exits 1", "printf '/fake/top\\n'; exit 1"),
+                      ("a git that prints a non-UTF-8 path", "printf '\\377\\n'")):
+    (fakebin / "git").write_text(f"#!/bin/sh\n{script}\n")
+    (fakebin / "git").chmod(0o755)
+    os.environ["PATH"] = f"{fakebin}{os.pathsep}{saved_path}"
+    try:
+        got = guard.project_root(str(project))
+    finally:
+        os.environ["PATH"] = saved_path
+    check(f"project_root: {label} gives the working folder", got == (str(project), False), got)
 
 # Run the fallback even when the plugin supplies check-report.py.
 standalone = project / "handoff-guard.py"

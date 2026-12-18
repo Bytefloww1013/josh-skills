@@ -516,18 +516,23 @@ def join_continuations(cmd):
                   lambda m: "" if m[0] == "\\\n" else m[0], cmd)
 
 
+def procsub(word):
+    """True for shlex's token for an unquoted process substitution: >( or <(, with any more ( merged in. A quoted ">(x)" is a word."""
+    return re.fullmatch(r"[<>]\(+", word) is not None
+
+
 def strip_redirects(words):
     """Return the command and stdout's last destination (file, fd, procsub, or None for no redirect).
     shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
     kept, stdout, i = [], None, 0
     while i < len(words):
         op = words[i]
-        if op in (">(", "<("):  # shlex splits an unquoted >(...) after its >( ; a quoted ">(x)" is a plain word
+        if procsub(op):
             return kept, "procsub"
         if op in (">", ">>", ">|", "&>", "&>>", ">&") or (op == "<&" and kept and kept[-1] == "1"):
             fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
             target = words[i + 1] if i + 1 < len(words) else ""
-            if target in (">(", "<("):
+            if procsub(target):
                 return kept, "procsub"
             if fd == "1" or op.startswith("&"):
                 stdout = (None if not target
@@ -548,7 +553,7 @@ def only_stderr_to_file(words):
         if op in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
             target = words[i + 1] if i + 1 < len(words) else ""
             # As in strip_redirects, the fd is the word kept before the operator, never an earlier redirect's target.
-            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith(("&", ">(", "<("))):
+            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith("&") and not procsub(target)):
                 return False
             kept.pop()
             seen, i = True, i + 2
@@ -620,7 +625,7 @@ def report_reads(cmd, joined=False, trim=True):
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";|&()"):
                 # shlex splits unquoted command substitutions at the opening parenthesis.
-                substitution = tok == "(" or any("$(" in w or "`" in w or w.startswith((">(", "<(")) for w in seg)
+                substitution = tok == "(" or any("$(" in w or "`" in w or procsub(w) for w in seg)
                 while seg and (seg[0] in ("rtk", "command") or
                                "=" in seg[0] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0])):
                     seg = seg[1:]
@@ -693,8 +698,9 @@ def gate_reads(data):
         if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
             return False
         joined = join_continuations(cmd)
-        # The joined command, and when the join changed it, each line on its own as main read it: bash may not join where the
-        # gate did, as after `time \` or a line break inside a quote, so a read either way is gated.
+        # The joined command, and when the join changed it, each line on its own as main read it. A join can turn a read into an
+        # argument of a wrapper the gate does not model, such as `time`, `timeout` or a backtick command, so a read found
+        # either way is gated.
         for text, trim in [(joined, True)] + ([(cmd, False)] if joined != cmd else []):
             here = cwd
             lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)  # `cd DIR && ...`: paths after it are DIR's
