@@ -51,7 +51,7 @@ DIR_PLACE = re.compile(r"(?<![\w./-])(?:[\w.-]*[A-Za-z][\w.-]*/)+[\w.-]*[A-Za-z]
 # A bare extensionless name: a path:line only when the checkout tracks a file of that name (Makefile:8).
 BARE_PLACE = re.compile(r"(?<![\w./-])([\w.-]+):\d+\b")
 ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})\b", re.I)
-UNIT = r"(?:[%x×]|[muµn]?s|[KMG]i?B)(?!\w)"
+UNIT = r"(?:[%x×]|[mu\u00b5\u03bcn]?s|[KMG]i?B)(?!\w|\.\w|-[A-Za-z])"
 VERSION = re.compile(
     rf"(?<![\w.])(?!\d+\.\d+ ?{UNIT})"
     r"v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"

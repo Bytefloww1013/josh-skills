@@ -204,22 +204,52 @@ class CheckerTests(Fixture):
         self.assertIn("budget", result["claims"][0]["why"])
 
     def test_tokens_skip_decimal_measurements(self):
-        for unit in ("%", "s", "ms", "us", "µs", "ns", "KiB", "MiB", "GiB", "KB", "MB", "GB", "x", "×"):
+        for unit in ("%", "s", "ms", "us", "\u00b5s", "\u03bcs", "ns",
+                     "KiB", "MiB", "GiB", "KB", "MB", "GB", "x", "×"):
             for space in ("", " "):
                 with self.subTest(unit=unit, space=space):
                     self.assertEqual(claims.tokens(f"12.5{space}{unit}, 0.87{space}{unit}"), [])
+            with self.subTest(unit=unit):
+                self.assertEqual(claims.tokens(f"1.5 {unit}2"), [("version", "1.5")])
+
+    def test_tokens_skip_measurements_in_sentences_rates_and_ranges(self):
+        for text in ("12.5%.", "1.5 ms.", "1.5 MB/s", "1.5 ms/op", "1.2%-1.5%",
+                     "1.2 ms-1.5 ms", "1.2%..1.5%"):
+            with self.subTest(text=text):
+                self.assertEqual(claims.tokens(text), [])
+
+    def test_no_claims_covers_measurements_only(self):
+        body = "Both runs took 1.5 μs (1.5 µs). Throughput rose by 12.5% to 1.5 MB/s."
+        self.assertTrue(self.check(body=body, title="", claims_text="NO CLAIMS\n")["ok"])
+        result = self.check(body=body + " HTTP 1.1 x-forwarded-for", title="", claims_text="NO CLAIMS\n")
+        self.assertFalse(result["ok"])
+        self.assertEqual([(u["kind"], u["token"]) for u in result["uncovered"]], [("version", "1.1")])
 
     def test_tokens_keep_versions_next_to_units(self):
         for version in ("v1.2", "1.2.3", "1.2.3.4"):
-            for suffix in ("", "%", " ms", "ms"):
+            for suffix in ("", "%", " %", " ms", "ms", "KB", " MiB", "×", "\u03bcs"):
                 with self.subTest(version=version, suffix=suffix):
                     self.assertEqual(claims.tokens(version + suffix), [("version", version)])
 
-        self.assertEqual(claims.tokens("1.2-rc1"), [("version", "1.2-rc1")])
-        self.assertEqual(claims.tokens("1.2-rc1 ms"), [("version", "1.2-rc1")])
+        for suffix in ("", " ms", "%", "\u03bcs"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(claims.tokens("1.2-rc1" + suffix), [("version", "1.2-rc1")])
+
+    def test_tokens_keep_versions_before_unit_prefixes(self):
+        for text, version in (("HTTP 1.1 x-forwarded-for", "1.1"), ("CDK 2.15 us-east-1", "2.15"),
+                              ("1.2 ms.foo", "1.2"), ("1.2 s.2", "1.2"), ("1.2%.5", "1.2"),
+                              ("1.2 x86", "1.2"), ("1.2 x86_64", "1.2")):
+            with self.subTest(text=text):
+                self.assertEqual(claims.tokens(text), [("version", version)])
+
+    def test_tokens_skip_dotted_identifiers(self):
+        for text in ("foo-1.2.3s.bak", "v1.2ms.log", "1.2.3x.y", "1.2.3s.4"):
+            with self.subTest(text=text):
+                self.assertEqual(claims.tokens(text), [])
 
     def test_tokens_keep_ambiguous_decimals(self):
-        for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more"):
+        for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more", " MB_max", "  GB", " kB",
+                       "×2", "  ×", "%5", "%foo", "  %", "\tms", "\nms", " \u00b5", " \u03bc"):
             with self.subTest(suffix=suffix):
                 self.assertEqual(claims.tokens("1.5" + suffix), [("version", "1.5")])
         self.assertEqual(claims.tokens("0.87, Rust 1.80, Python 3.12, 10.0.0.1:5432"),
