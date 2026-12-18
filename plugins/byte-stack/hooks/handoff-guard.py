@@ -473,11 +473,11 @@ def stream_path(word):
 
 
 def join_continuations(cmd):
-    """Remove backslash line continuations outside quotes. An unquoted # starts a comment, as in shlex, which lexes the
-    joined line: a line holding one keeps its continuation, so the next line is lexed on its own."""
+    """Remove backslash line continuations outside quotes and comments. report_reads lexes each line on its own with shlex,
+    so quotes and comments end at the line's end here too, and an unquoted # starts a comment, also mid-word."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    return re.sub(r"""'[^']*'?|"(?:\\[\s\S]|[^"\\])*"?|#.*|\\\r?\n|\\.""", lambda m: "" if m[0] in ("\\\n", "\\\r\n") else m[0], cmd)
+    return re.sub(r"""'[^'\n]*'?|"(?:\\.|[^"\\\n])*\\?"?|#.*|\\\r?\n|\\.""", lambda m: "" if m[0] in ("\\\n", "\\\r\n") else m[0], cmd)
 
 
 def strip_redirects(words):
@@ -572,6 +572,8 @@ def report_reads(cmd, joined=False):
         cmd = join_continuations(cmd)
     import shlex
     for line in cmd.splitlines():
+        if (len(line) - len(line.rstrip("\\"))) % 2:  # bash reads a lone backslash at the end as nothing; shlex refuses the line
+            line = line[:-1]
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
             lex.whitespace_split = True

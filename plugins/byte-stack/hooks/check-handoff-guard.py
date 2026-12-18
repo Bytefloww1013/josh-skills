@@ -659,6 +659,9 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat piped after a continued $#", "echo $# \\\n| cat runs/task/report.md"),
                    ("a cat after a continued ${#x}", "echo ${#x} \\\n; cat runs/task/report.md"),
                    ("a cat after a continued mid-word hash", "echo a#b \\\n&& cat runs/task/report.md"),
+                   ("a sed after a continued single quote across lines", "python3 -c 'a\nb' \\\n; sed -n '1,200p' runs/task/report.md"),
+                   ("a cat after a continued double quote across lines", 'echo "a\nb" \\\n&& cat runs/task/report.md'),
+                   ("a cat ending in a lone backslash", "cat runs/task/report.md \\"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")
