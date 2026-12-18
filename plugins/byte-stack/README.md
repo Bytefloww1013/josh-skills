@@ -50,6 +50,8 @@ python3 "<bmode directory>/scripts/assets.py" --owner "<docs-review directory>" 
 
 `list-playbooks` prints one line per playbook: its key, its `Use when` description and where the file is, `repo` or `bundled`. A playbook or workflow key may leave off `.md`, and `resolve` and `expand` add it. `expand playbooks <key>` prints the resolved playbook line first. It then prints one line for each entry in the optional comma-separated frontmatter keys (`skills`, `principles`, and `optional-companions`), with its status (`installed` or `missing`) and its `SKILL.md` path when installed. Without `--strict`, `expand` exits `0` when a skill is `missing` so selective `bmode` installs can follow portable steps. Pass `--strict` to exit `1` if any declared skill is `missing`. The final example checks `.byte-stack/references/docs-review/criteria.md`, then `references/criteria.md` in docs-review. Its criteria are optional. Bmode's own keys are unprefixed. New workflows, references and scripts become reachable when a playbook or skill names them. Host, user and checkout rules apply to every asset.
 
+`resolve references subagents` looks for `subagents` in the repo and then in the bundle. If neither has that exact key and the key has no suffix, it tries `subagents.md` in the same order. Script keys must match exactly.
+
 ## Capture a verified workflow
 
 During a `bmode` run, if a verified task uncovers repeatable repo-specific choreography not covered by an existing playbook, `bmode` offers a single-line `y/N` prompt to save it into `.byte-stack/playbooks/` or `.byte-stack/workflows/`. Create `.byte-stack/.no-capture-prompt` to disable automatic prompts in a repository. You can also invoke `capture-playbook` explicitly after a verified run.
@@ -105,6 +107,8 @@ python3 "<new bmode directory>/scripts/assets.py" check --manifest run/manifest.
 ```
 
 In Claude Code, `/reload-plugins` loads the new root, after which the loaded `<bmode directory>` is the new one. Name the manifest's path in any handoff so session pickup can check it.
+
+A shell helper can find the loaded bmode directory at run time with `bmode="$(python3 "$assets" root)"`, where `$assets` points to the loaded `assets.py`. This prints the same directory as `check` without a manifest, on one line. Use it instead of globbing plugin cache directories.
 
 ## Host differences
 

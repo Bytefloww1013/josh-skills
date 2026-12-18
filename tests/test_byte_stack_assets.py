@@ -98,15 +98,16 @@ class AssetTests(unittest.TestCase):
         workflow.parent.mkdir(parents=True)
         workflow.write_text("Run the checks.")
         self.assertEqual(self.assets("resolve", "workflows", "checks/preflight").strip(), f"repo\t{workflow}")
-        # Hostile neighbours of a key without `.md` are still refused, and no other kind gains the suffix.
+        # Hostile neighbours of a key without `.md` are still refused.
         for key in ["", "..", "../outside", "x/..", "x/", "/outside", "a\\b", "c:x"]:
             with self.subTest(key=key):
                 self.assertIn("invalid asset key", self.assets("resolve", "playbooks", key, code=2))
         for key in ["bug-fix.txt", "bug-fix.", "notes.md.bak"]:
             with self.subTest(key=key):
                 self.assertIn("expected a Markdown key", self.assets("resolve", "playbooks", key, code=2))
-        self.assertIn("unknown references key: explorer-prompt",
-                      self.assets("--owner", SKILLS / "how", "resolve", "references", "explorer-prompt", code=1))
+        owner = SKILLS / "how"
+        self.assertEqual(self.assets("--owner", owner, "resolve", "references", "explorer-prompt"),
+                         f"bundled\t{owner / 'references/explorer-prompt.md'}\n")
         # The listing ends each line with the file's source; an override without a trigger keeps the bundled one.
         listed = self.assets("list-playbooks").splitlines()
         self.assertIn("custom.md\tverify custom selection\trepo", listed)
@@ -140,6 +141,37 @@ class AssetTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertIn("conflicting trigger", self.assets("resolve", "playbooks", "release-notes.md", code=2))
+
+    def test_reference_suffix_and_exact_precedence(self):
+        refs = self.bundle / "references"
+        self.assertEqual(self.assets("resolve", "references", "subagents"),
+                         f"bundled\t{refs / 'subagents.md'}\n")
+        local = self.local / "references/subagents.md"
+        local.parent.mkdir(parents=True)
+        local.write_text("Local reference")
+        self.assertEqual(self.assets("resolve", "references", "subagents"), f"repo\t{local}\n")
+        exact = refs / "subagents"
+        exact.write_text("Exact reference")
+        self.assertEqual(self.assets("resolve", "references", "subagents"), f"bundled\t{exact}\n")
+
+    def test_reference_suffix_guards(self):
+        for key in ("../subagents", "subagents/", ""):
+            self.assertEqual(self.assets("resolve", "references", key, code=2), f"invalid asset key: {key}\n")
+        (self.bundle / "scripts/other.md").write_text("Script")
+        (self.bundle / "references/file.txt.md").write_text("Reference")
+        for kind, key in (("references", "subagents.md.md"), ("references", "file.txt"),
+                          ("references", "other"), ("scripts", "other")):
+            self.assertTrue(self.assets("resolve", kind, key, code=1).startswith(
+                f"unknown {kind} key: {key}. Available: "))
+        link = self.bundle / "references/linked.md"
+        link.symlink_to(self.temp / "outside")
+        for key in ("linked.md", "linked"):
+            self.assertEqual(self.assets("resolve", "references", key, code=2), f"symlink in asset path: {link}\n")
+        # A symlinked exact key is refused, not skipped in favour of its regular <key>.md.
+        exact_link = self.bundle / "references/pair"
+        (self.bundle / "references/pair.md").write_text("Reference")
+        exact_link.symlink_to(self.temp / "outside")
+        self.assertEqual(self.assets("resolve", "references", "pair", code=2), f"symlink in asset path: {exact_link}\n")
 
     def test_script_workflow_helper_and_unsafe_keys(self):
         self.run_command([sys.executable, INIT], self.nested)
@@ -394,6 +426,37 @@ class DriftAndPinTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout, result.stderr
+
+    def test_root_matches_loaded_install(self):
+        plugin, skill = self.make_plugin_root(self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack", "1.0.0")
+        self.write_claude_registry(plugin, "1.0.0", "abc123")
+        resolver = skill / "scripts/assets.py"
+        args = ("--cwd", self.temp)
+        report, _ = self.run_assets(resolver, *args, "check", "--project", self.run_dir, "--json")
+        root = json.loads(report)["loaded"]["root"]
+        self.assertEqual(self.run_assets(resolver, *args, "root", "--project", self.run_dir), (root + "\n", ""))
+
+    def test_root_default_owner_and_refusals(self):
+        resolver = SKILLS / "bmode/scripts/assets.py"
+        self.assertEqual(self.run_assets(resolver, "root"), (str((SKILLS / "bmode").resolve()) + "\n", ""))
+        # A symlinked SKILL.md is not an installed skill, as in check.
+        linked = self.temp / "linked-skill"
+        linked.mkdir()
+        (linked / "SKILL.md").symlink_to(SKILLS / "bmode/SKILL.md")
+        self.assertEqual(self.run_assets(resolver, "--owner", linked, "root", code=2),
+                         ("", "missing installed skill for --owner\n"))
+        # Other commands still accept that owner, as before root existed.
+        self.assertEqual(self.run_assets(resolver, "--owner", linked, "list-playbooks"), ("", ""))
+        # A root that cannot be printed on one line is refused with fixed text.
+        odd = self.temp / "odd\nskill"
+        odd.mkdir()
+        (odd / "SKILL.md").write_text("---\nname: odd\n---\n")
+        self.assertEqual(self.run_assets(resolver, "--owner", odd, "root", code=2),
+                         ("", "cannot print skill directory on one line\n"))
+
+    def test_root_missing_owner(self):
+        self.assertEqual(self.run_assets(SKILLS / "bmode/scripts/assets.py", "--owner", self.temp / "private",
+                                         "root", code=2), ("", "missing installed skill for --owner\n"))
 
     def test_incident_replay_detects_drift_added_script_and_pinned_helpers(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
@@ -945,7 +1008,8 @@ class DriftAndPinTests(unittest.TestCase):
                 manifest.write_text(json.dumps({**good, field: value}), encoding="utf-8")
                 _, err = self.run_assets(resolver, "check", "--manifest", str(manifest), code=2)
                 self.assertNotIn("Traceback", err)
-        for argv in (("check", "--not-an-option-RVJS51"), ("record", "--watch", "x-RVJS51"), ("--cwd", ".", "check", "x-RVJS51")):
+        for argv in (("check", "--not-an-option-RVJS51"), ("record", "--watch", "x-RVJS51"), ("--cwd", ".", "check", "x-RVJS51"),
+                     ("root", "--not-an-option-RVJS51"), ("root", "x-RVJS51")):
             with self.subTest(argv=argv):
                 _, err = self.run_assets(resolver, *argv, code=2)
                 self.assertNotIn("RVJS51", err)
