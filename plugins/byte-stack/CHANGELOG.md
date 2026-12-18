@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.5
+
+- Judge only the current run of each check in pr_review_status. <!-- #180 -->
+
 ## 1.7.4
 
 - Give the handoff guard report gate working advice and full pipe caps. <!-- #174 -->
