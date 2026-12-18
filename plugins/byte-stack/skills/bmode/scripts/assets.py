@@ -726,10 +726,13 @@ def scan_paths(targets, skip_file=None):
             continue
         if not target.is_dir():
             continue
+        # Only bin/ folders at or below the target matter: an ancestor named bin must not disable the log skip.
+        target_is_bin = target.resolve().name == "bin"
         for file_path in walk_tree(target, lambda name: name in SKIP_SCAN_DIRS):
             if file_path.is_symlink() or file_path.is_dir():
                 continue
-            if file_path.name.endswith(".log") and "bin" not in file_path.parent.parts:
+            if (file_path.suffix == ".log" and file_path.stem.strip(".")
+                    and not target_is_bin and "bin" not in file_path.relative_to(target).parent.parts):
                 if not file_path.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
                     continue
             if skip_resolved is not None and file_path.resolve() == skip_resolved:

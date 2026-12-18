@@ -637,15 +637,31 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), code=0)
 
         (scan_dir / "brief.md.log").write_bytes(outside.read_bytes())
-        for name in ("brief.md", "brief.md.claims", "bin/helper.log", "executable.log", "x.log.sh"):
+        (scan_dir / "sub" / "bin").mkdir(parents=True)
+        for name in ("brief.md", "brief.md.claims", "bin/helper.log", "sub/bin/helper.log", "executable.log",
+                     "group-exec.log", "x.log.sh", ".log", "..log", "upper.LOG"):
             with self.subTest(name=name):
                 path = scan_dir / name
                 path.write_bytes(outside.read_bytes())
                 if name == "executable.log":
                     path.chmod(0o755)
+                if name == "group-exec.log":
+                    path.chmod(0o610)
                 raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), "--json", code=1)
                 self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(path)])
                 path.unlink()
+
+        # A saved log is still skipped when an ancestor of the scan root is named bin,
+        # but a log inside a directly scanned bin/ folder is still scanned.
+        bin_run = self.temp / "bin" / "run"
+        bin_run.mkdir(parents=True)
+        (bin_run / "check.log").write_bytes(outside.read_bytes())
+        self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_run), code=0)
+        bin_dir = scan_dir / "bin"
+        (bin_dir / "helper.log").write_bytes(outside.read_bytes())
+        raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_dir), "--json", code=1)
+        self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(bin_dir / "helper.log")])
+        (bin_dir / "helper.log").unlink()
 
         # Hostile neighbours of allowed forms must all be rejected (per CODING_STANDARDS.md).
         hostile_cases = [
