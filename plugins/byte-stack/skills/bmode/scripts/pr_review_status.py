@@ -32,8 +32,8 @@ query($owner: String!, $name: String!, $number: Int!) {
           nodes {
             __typename
             ... on CheckRun {
-              name status conclusion startedAt completedAt databaseId
-              checkSuite { app { slug } workflowRun { workflow { name } } }
+              name status conclusion startedAt databaseId
+              checkSuite { app { slug } workflowRun { databaseId runAttempt event workflow { id name } } }
             }
             ... on StatusContext { context state }
           }
@@ -101,25 +101,55 @@ def readable(body):
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
+def skipped(run):
+    return run.get("status") == "COMPLETED" and run.get("conclusion") == "SKIPPED"
+
+
 def check_key(run):
-    """The workflow (or app, when there is none) and check name that identify a CheckRun across reruns."""
+    """Identify a CheckRun across reruns: workflow id, event and name, or app slug and name; else None."""
     suite = run.get("checkSuite") or {}
-    workflow = (suite.get("workflowRun") or {}).get("workflow") or {}
+    workflow_run = suite.get("workflowRun") or {}
+    workflow = workflow_run.get("workflow") or {}
     app = suite.get("app") or {}
-    return (workflow.get("name") or app.get("slug") or "", run.get("name", ""))
+    name = run.get("name", "")
+    if workflow:
+        return ("workflow", workflow.get("id"), workflow_run.get("event") or "", name)
+    if app.get("slug"):
+        return ("app", app["slug"], name)
+    return None
 
 
-def latest_check_runs(nodes):
-    """Return the latest CheckRun per check key, by databaseId (a newer run, even queued, has a higher one) then start time."""
-    latest = {}
-    for run in nodes:
-        if run.get("__typename") != "CheckRun":
-            continue
-        key = check_key(run)
-        order = (run.get("databaseId") or 0, run.get("startedAt") or "")
-        if key not in latest or order > latest[key][0]:
-            latest[key] = (order, run)
-    return {key: run for key, (_, run) in latest.items()}
+def attempt_key(run):
+    """The workflow run attempt a CheckRun belongs to; any other CheckRun is alone in its attempt."""
+    workflow_run = ((run.get("checkSuite") or {}).get("workflowRun") or {})
+    if workflow_run.get("workflow"):
+        return (workflow_run.get("databaseId"), workflow_run.get("runAttempt"))
+    return (id(run),)
+
+
+def current_check_runs(nodes):
+    """Return the ids of the CheckRuns to judge.
+
+    A run with no key or no databaseId is judged on its own. Per key, the winning attempt holds the highest
+    CheckRun databaseId among runs that do not skip; every CheckRun of that key in that attempt counts, so
+    sibling jobs with one name all report. A skipped run never replaces another run.
+    """
+    runs = [run for run in nodes if run.get("__typename") == "CheckRun"]
+    keys = {id(run): check_key(run) for run in runs}
+    keep = {id(run) for run in runs if run.get("databaseId") is None or keys[id(run)] is None}
+    groups = {}
+    for run in runs:
+        key = keys[id(run)]
+        if run.get("databaseId") is not None and key is not None:
+            groups.setdefault(key, []).append(run)
+    for group in groups.values():
+        candidates = [run for run in group if not skipped(run)] or group
+        attempts = {}
+        for run in candidates:
+            attempts.setdefault(attempt_key(run), []).append(run)
+        winner = max(attempts, key=lambda attempt: max(r["databaseId"] for r in attempts[attempt]))
+        keep.update(id(run) for run in group if attempt_key(run) == winner)
+    return keep
 
 
 def assess(pr):
@@ -139,10 +169,10 @@ def assess(pr):
         blockers.append("the PR is a draft")
     running, failed = [], []
     nodes = rollup["contexts"]["nodes"]
-    latest_runs = latest_check_runs(nodes)
+    current = current_check_runs(nodes)
     for ctx in nodes:
         if ctx["__typename"] == "CheckRun":
-            if latest_runs.get(check_key(ctx)) is not ctx:
+            if id(ctx) not in current:
                 continue
             if ctx["status"] in RUNNING:
                 running.append(ctx["name"])

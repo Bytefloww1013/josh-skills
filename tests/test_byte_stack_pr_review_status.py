@@ -63,13 +63,19 @@ def contexts(pr):
     return pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
 
 
-def check_run(name, conclusion="SUCCESS", workflow=None, started_at="2026-12-04T10:00:00Z", database_id=1,
-              app="github-actions", status="COMPLETED"):
+def check_run(name, conclusion="SUCCESS", workflow=None, workflow_id=1, event="push",
+              started_at="2026-12-04T10:00:00Z", database_id=1, app="github-actions", status="COMPLETED",
+              workflow_run_id=None, run_attempt=1):
     suite = {"app": {"slug": app}}
     if workflow is not None:
-        suite["workflowRun"] = {"workflow": {"name": workflow}}
+        suite["workflowRun"] = {
+            "databaseId": database_id if workflow_run_id is None else workflow_run_id,
+            "runAttempt": run_attempt,
+            "event": event,
+            "workflow": {"id": workflow_id, "name": workflow},
+        }
     return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
-            "startedAt": started_at, "completedAt": started_at, "databaseId": database_id, "checkSuite": suite}
+            "startedAt": started_at, "databaseId": database_id, "checkSuite": suite}
 
 
 def thread(thread_id, outdated=False, line=12):
@@ -231,8 +237,10 @@ class CheckRunRollupTests(StatusTest):
     def test_same_check_name_in_different_workflows_is_kept(self):
         pr = pull_request()
         contexts(pr)["nodes"] += [
-            check_run("verify", "FAILURE", workflow="lint", started_at="2026-12-04T10:01:00Z", database_id=1),
-            check_run("verify", "SUCCESS", workflow="test", started_at="2026-12-04T10:05:00Z", database_id=2),
+            check_run("verify", "FAILURE", workflow="lint", workflow_id=1, started_at="2026-12-04T10:01:00Z",
+                      database_id=1),
+            check_run("verify", "SUCCESS", workflow="test", workflow_id=2, started_at="2026-12-04T10:05:00Z",
+                      database_id=2),
         ]
         out = self.run_status(pr, code=1).stdout
         self.assertIn("checks failed: verify (failure)", out)
@@ -265,6 +273,66 @@ class CheckRunRollupTests(StatusTest):
                     check_run("review", newer, workflow="review", started_at=started, database_id=2),
                 ]
                 self.run_status(pr, code=code)
+
+    def test_higher_database_id_listed_first_still_wins(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:05:00Z", database_id=2),
+            check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:01:00Z", database_id=1),
+        ]
+        out = self.run_status(pr, code=0).stdout
+        self.assertIn("CLEAR", out)
+
+    def test_skipped_run_does_not_replace_earlier_run(self):
+        for older, status, expected in (("FAILURE", "COMPLETED", "checks failed: review (failure)"),
+                                        (None, "IN_PROGRESS", "checks still running: review")):
+            with self.subTest(older=older, status=status):
+                pr = pull_request()
+                contexts(pr)["nodes"] += [
+                    check_run("review", older, workflow="review", started_at="2026-12-04T10:01:00Z",
+                              database_id=1, status=status),
+                    check_run("review", "SKIPPED", workflow="review", started_at="2026-12-04T10:05:00Z",
+                              database_id=2),
+                ]
+                out = self.run_status(pr, code=1).stdout
+                self.assertIn(expected, out)
+
+    def test_push_run_does_not_replace_pull_request_run(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "FAILURE", workflow="review", event="pull_request",
+                      started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("review", "SUCCESS", workflow="review", event="push",
+                      started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: review (failure)", out)
+
+    def test_sibling_runs_with_one_name_in_an_attempt_all_count(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:01:00Z",
+                      database_id=1, workflow_run_id=10, run_attempt=1),
+            check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:02:00Z",
+                      database_id=2, workflow_run_id=10, run_attempt=1),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: review (failure)", out)
+
+    def test_null_check_suite_or_database_id_is_never_deduplicated(self):
+        for missing in ("check_suite", "database_id"):
+            with self.subTest(missing=missing):
+                pr = pull_request()
+                failing = check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:01:00Z",
+                                    database_id=1 if missing == "check_suite" else None)
+                passing = check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:05:00Z",
+                                    database_id=2 if missing == "check_suite" else None)
+                if missing == "check_suite":
+                    failing["checkSuite"] = None
+                    passing["checkSuite"] = None
+                contexts(pr)["nodes"] += [failing, passing]
+                out = self.run_status(pr, code=1).stdout
+                self.assertIn("checks failed: review (failure)", out)
 
 
 class ErrorTests(StatusTest):
