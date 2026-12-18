@@ -454,21 +454,22 @@ def sed_lines(script):
     return total
 
 
-def stdout_to_file(words):
-    """(words without their redirections, True when stdout goes to a file: `>`, `>>`, `1>`, `&>`, `>&FILE`). shlex splits `2>` into
-    `2` and `>`, so a lone digit before the operator is its fd. `2>` alone, `2>&1` and `>&2` leave stdout in the context."""
-    kept, to_file, i = [], False, 0
+def strip_redirects(words):
+    """Return the command and stdout's last destination (file, fd, or None for no redirect).
+    shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
+    kept, stdout, i = [], None, 0
     while i < len(words):
         op = words[i]
-        if op in (">", ">>", ">|", "&>", "&>>", ">&"):
+        if op in (">", ">>", ">|", "&>", "&>>", ">&") or (op == "<&" and kept and kept[-1] == "1"):
             fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
             target = words[i + 1] if i + 1 < len(words) else ""
-            to_file |= op.startswith("&") or (fd == "1" and not (op == ">&" and (target.isdigit() or target == "-")))
+            if fd == "1" or op.startswith("&"):
+                stdout = "fd" if op in (">&", "<&") and (target.removesuffix("-").isdigit() or target == "-") else "file"
             i += 2
             continue
         kept.append(op)
         i += 1
-    return kept, to_file
+    return kept, stdout
 
 
 def piped_lines(words):
@@ -478,8 +479,18 @@ def piped_lines(words):
     name, args = words[0], words[1:]
     if name == "wc":
         return 0 if all(re.fullmatch(r"-[clLmw]+|--(?:bytes|chars|lines|max-line-length|words)", w) for w in args) else None
-    if name in ("rg", "grep") and len(args) == 2 and re.fullmatch(r"-[ivFw]*c[ivFw]*|--count", args[0]):
-        return 0
+    if name in ("rg", "grep") and args:
+        *flags, pattern = args
+        if flags and flags[-1] == "--":
+            flags.pop()
+        elif pattern.startswith("-"):
+            return None
+        count = False
+        for flag in flags:
+            if flag != "--count" and not re.fullmatch(r"-[civFwEPxsq]+", flag):
+                return None
+            count |= "c" in flag
+        return 0 if count else None
     if name not in ("head", "tail"):
         return None
     if not args:
@@ -530,18 +541,20 @@ def report_reads(cmd):
             else:
                 seg.append(tok)
         for n, (words, _, _) in enumerate(segs):
-            words, to_file = stdout_to_file(words)
-            if to_file or not words or words[0] not in ("cat", "sed"):
+            words, stdout = strip_redirects(words)
+            if stdout == "file" or not words or words[0] not in ("cat", "sed"):
                 continue
             limits = []
             last = n
-            while last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
+            destination = None
+            # A read sent to another fd bypasses the pipe, including any final file redirect.
+            while stdout != "fd" and last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
                 last += 1
                 stage, separator, substitution = segs[last]
-                plain, to_file = stdout_to_file(stage)
+                plain, destination = strip_redirects(stage)
                 redirected = separator == "|&" or plain != stage
                 limits.append(None if redirected or substitution else piped_lines(stage))
-            if to_file:  # The last stage writes to a file.
+            if destination == "file":
                 continue
             cap = min(limits) if limits and None not in limits else None
             if words[0] == "cat":
