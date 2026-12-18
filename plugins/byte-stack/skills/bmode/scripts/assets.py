@@ -729,6 +729,9 @@ def scan_paths(targets, skip_file=None):
         for file_path in walk_tree(target, lambda name: name in SKIP_SCAN_DIRS):
             if file_path.is_symlink() or file_path.is_dir():
                 continue
+            if file_path.name.endswith(".log") and "bin" not in file_path.parent.parts:
+                if not file_path.stat().st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+                    continue
             if skip_resolved is not None and file_path.resolve() == skip_resolved:
                 continue
             hits.extend(scan_text_file(file_path))
@@ -1008,12 +1011,14 @@ def check_drift(cwd, owner, manifest_arg=None, scan_args=None, project=None):
     }
 
 
-def format_check_report(report):
+def format_check_report(report, *, verbose=False):
     """Format a check report dict as concise plain text."""
     loaded = report["loaded"]
     ver = loaded["version"] or loaded["host"]
     if report["status"] == "ok":
         lines = [f"ok: loaded={ver} ({loaded['root']})"]
+        if not verbose:
+            return lines[0]
     else:
         lines = [f"drift: loaded={ver} host={loaded['host']} root={loaded['root']}"]
     if loaded["orphaned"]:
@@ -1068,6 +1073,7 @@ def main():
     chk = commands.add_parser("check", help="check for plugin drift, watched-file changes, and pinned cache paths")
     chk.add_argument("--manifest", type=Path, default=None, help="recorded manifest JSON path")
     chk.add_argument("--scan", type=Path, nargs="+", action="extend", default=None, help="path(s) to scan for pinned cache paths")
+    chk.add_argument("--verbose", action="store_true", help="show recorded install differences on clean checks")
     chk.add_argument("--json", action="store_true", dest="as_json", help="emit findings as JSON")
     chk.add_argument("--project", type=Path, default=None, help=PROJECT_HELP)
     # record and check print fixed usage text: their arguments can hold paths or other user input.
@@ -1120,7 +1126,7 @@ def main():
             if args.as_json:
                 print(json.dumps(report, indent=2, sort_keys=True))
             else:
-                print(format_check_report(report))
+                print(format_check_report(report, verbose=args.verbose))
             if report["status"] != "ok":
                 parser.exit(1)
         else:
