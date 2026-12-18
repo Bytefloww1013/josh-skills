@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.6.1
+
+- Skip decimal measurements in check_claims version tokens. <!-- #154 -->
+
 ## 1.6.0
 
 - Infer reference suffixes and add an assets.py root command. <!-- #152 -->
