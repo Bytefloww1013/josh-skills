@@ -63,6 +63,15 @@ def contexts(pr):
     return pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]
 
 
+def check_run(name, conclusion="SUCCESS", workflow=None, started_at="2026-12-04T10:00:00Z", database_id=1,
+              app="github-actions", status="COMPLETED"):
+    suite = {"app": {"slug": app}}
+    if workflow is not None:
+        suite["workflowRun"] = {"workflow": {"name": workflow}}
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
+            "startedAt": started_at, "completedAt": started_at, "databaseId": database_id, "checkSuite": suite}
+
+
 def thread(thread_id, outdated=False, line=12):
     return {"id": thread_id, "isResolved": False, "isOutdated": outdated, "path": "src/x.py", "line": line,
             "originalLine": 12, "comments": {"nodes": [
@@ -175,6 +184,78 @@ class BlockerTests(StatusTest):
         report = self.report(pr)
         self.assertFalse(report["clear"])
         self.assertEqual(report["blockers"], ["a reviewer requested changes", "2 unresolved review thread(s)"])
+
+
+class CheckRunRollupTests(StatusTest):
+    def test_newer_passing_run_replaces_older_failure(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        out = self.run_status(pr, code=0).stdout
+        self.assertIn("CLEAR", out)
+        self.assertNotIn("checks failed", out)
+
+    def test_newer_failing_run_replaces_older_pass(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: review (failure)", out)
+
+    def test_newer_running_run_replaces_older_result(self):
+        for older in ("SUCCESS", "FAILURE"):
+            with self.subTest(older=older):
+                pr = pull_request()
+                contexts(pr)["nodes"] += [
+                    check_run("review", older, workflow="review", started_at="2026-12-04T10:01:00Z", database_id=1),
+                    check_run("review", None, workflow="review", started_at="2026-12-04T10:05:00Z", database_id=2,
+                              status="IN_PROGRESS"),
+                ]
+                out = self.run_status(pr, code=1).stdout
+                self.assertIn("checks still running: review", out)
+                self.assertNotIn("checks failed", out)
+
+    def test_same_check_name_in_different_workflows_is_kept(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("verify", "FAILURE", workflow="lint", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("verify", "SUCCESS", workflow="test", started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: verify (failure)", out)
+
+    def test_falls_back_to_app_slug_when_there_is_no_workflow(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("verify", "FAILURE", app="lint-app", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("verify", "SUCCESS", app="lint-app", started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        self.run_status(pr, code=0)
+
+    def test_missing_and_null_fields_still_classify(self):
+        pr = pull_request()
+        no_suite = {"__typename": "CheckRun", "name": "deploy", "status": "COMPLETED", "conclusion": "FAILURE",
+                    "startedAt": None, "databaseId": None, "checkSuite": None}
+        no_workflow = check_run("lint", "FAILURE", workflow="lint", started_at="2026-12-04T10:01:00Z")
+        no_workflow["checkSuite"]["workflowRun"] = None
+        contexts(pr)["nodes"] += [no_suite, no_workflow]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: deploy (failure), lint (failure)", out)
+
+    def test_later_database_id_breaks_a_start_time_tie(self):
+        for older, newer, code in (("SUCCESS", "FAILURE", 1), ("FAILURE", "SUCCESS", 0)):
+            with self.subTest(older=older, newer=newer):
+                pr = pull_request()
+                started = "2026-12-04T10:01:00Z"
+                contexts(pr)["nodes"] += [
+                    check_run("review", older, workflow="review", started_at=started, database_id=1),
+                    check_run("review", newer, workflow="review", started_at=started, database_id=2),
+                ]
+                self.run_status(pr, code=code)
 
 
 class ErrorTests(StatusTest):

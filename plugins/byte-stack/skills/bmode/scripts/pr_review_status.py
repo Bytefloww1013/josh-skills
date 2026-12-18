@@ -31,7 +31,10 @@ query($owner: String!, $name: String!, $number: Int!) {
           pageInfo { hasNextPage }
           nodes {
             __typename
-            ... on CheckRun { name status conclusion }
+            ... on CheckRun {
+              name status conclusion startedAt completedAt databaseId
+              checkSuite { app { slug } workflowRun { workflow { name } } }
+            }
             ... on StatusContext { context state }
           }
         }
@@ -98,6 +101,27 @@ def readable(body):
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
+def check_key(run):
+    """The workflow (or app, when there is none) and check name that identify a CheckRun across reruns."""
+    suite = run.get("checkSuite") or {}
+    workflow = (suite.get("workflowRun") or {}).get("workflow") or {}
+    app = suite.get("app") or {}
+    return (workflow.get("name") or app.get("slug") or "", run.get("name", ""))
+
+
+def latest_check_runs(nodes):
+    """Return the latest CheckRun per check key, by start time then databaseId, as {key: run}."""
+    latest = {}
+    for run in nodes:
+        if run.get("__typename") != "CheckRun":
+            continue
+        key = check_key(run)
+        order = (run.get("startedAt") or "", run.get("databaseId") or 0)
+        if key not in latest or order > latest[key][0]:
+            latest[key] = (order, run)
+    return {key: run for key, (_, run) in latest.items()}
+
+
 def assess(pr):
     """Return the report as a dict: head, blockers, threads, reviews and comments to read."""
     head = pr["headRefOid"]
@@ -114,8 +138,12 @@ def assess(pr):
     if pr["isDraft"]:
         blockers.append("the PR is a draft")
     running, failed = [], []
-    for ctx in rollup["contexts"]["nodes"]:
+    nodes = rollup["contexts"]["nodes"]
+    latest_runs = latest_check_runs(nodes)
+    for ctx in nodes:
         if ctx["__typename"] == "CheckRun":
+            if latest_runs.get(check_key(ctx)) is not ctx:
+                continue
             if ctx["status"] in RUNNING:
                 running.append(ctx["name"])
             elif ctx["conclusion"] in FAILED_RUN:
