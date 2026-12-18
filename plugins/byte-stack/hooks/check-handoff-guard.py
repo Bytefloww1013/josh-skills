@@ -76,14 +76,14 @@ def transcript(sid, model, tokens, *more):
     return write(home / f"{sid}.jsonl", [reply(model, tokens), *more])
 
 
-def run_raw(event, sid, env=None, root=None, **fields):
+def run_raw(event, sid, env=None, root=None, hook=HOOK, **fields):
     """Run the hook on one event in root (default: the sample project); return (exit code, stdout, stderr)."""
     root = root or project
     data = {"hook_event_name": event, "session_id": sid, "cwd": str(root), **fields}
     drop = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_CODE_DISABLE_1M_CONTEXT",
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS")  # a developer's shell may hold these
     base = {k: v for k, v in os.environ.items() if not k.startswith("HANDOFF_") and k not in drop}
-    out = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(data), capture_output=True, text=True, timeout=30,
+    out = subprocess.run([sys.executable, str(hook)], input=json.dumps(data), capture_output=True, text=True, timeout=30,
                          env={**base, "HOME": str(home), "CLAUDE_PROJECT_DIR": str(root), **(env or {})})
     return out.returncode, out.stdout, out.stderr.strip()
 
@@ -562,6 +562,28 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat with stderr sent to stdout", "cat runs/task/report.md 2>&1"), ("an 80-line sed sent to stderr", "sed -n '1,80p' runs/task/report.md >&2"),
                    ("a cat piped into head -n 100", "cat runs/task/report.md | head -n 100"), ("a cat piped into tail -n +5", "cat runs/task/report.md | tail -n +5"),
                    ("head -80 followed by cat", "cat runs/task/report.md | head -80 | cat"),
+                   ("a short tail between sort and cat", "cat runs/task/report.md | head -80 | sort | tail -30 | cat"),
+                   ("tee before a short head", "cat runs/task/report.md | tee /dev/stderr | head -20"),
+                   ("xargs after a short head", "cat runs/task/report.md | head -20 | xargs cat"),
+                   ("sed after a short head", "cat runs/task/report.md | head -20 | sed p"),
+                   ("grep after a short head", "cat runs/task/report.md | head -20 | grep detail"),
+                   ("a command substitution in a count", 'cat runs/task/report.md | rg -c "$(cat other)"'),
+                   ("a substitution before head", 'cat runs/task/report.md | X="$(cat other)" head -20'),
+                   ("a short sed range piped into sed", "sed -n '1,20p' runs/task/report.md | sed p"),
+                   ("a subshell without a space", "cat runs/task/report.md | head -20 |(cat)"),
+                   ("a subshell", "cat runs/task/report.md | (cat)"),
+                   ("a subshell after a short head", "cat runs/task/report.md | head -20 | (cat)"),
+                   ("a consumer on the next line", "cat runs/task/report.md |\n  wc -l"),
+                   ("head sent to stderr", "cat runs/task/report.md | head -80 >&2"),
+                   ("head sent to stderr before tail", "cat runs/task/report.md | head -80 >&2 | tail -20"),
+                   ("head with stderr sent to stdout", "cat runs/task/report.md | head -20 2>&1 | tail -20"),
+                   ("head with both streams piped", "cat runs/task/report.md | head -20 |& tail -20"),
+                   ("a count sent to stderr", "cat runs/task/report.md | wc -l >&2"),
+                   ("an unsupported head flag", "cat runs/task/report.md | head -q -20"),
+                   ("an unsupported trailing flag", "cat runs/task/report.md | tail -20 -z"),
+                   ("a byte count", "cat runs/task/report.md | head -c 20"),
+                   ("a second limit", "cat runs/task/report.md | head -n 20 -n 80"),
+                   ("a conditional tail", "cat runs/task/report.md | head -80 && tail -20"),
                    ("a short tail in a separate command", "cat runs/task/report.md | head -80; tail -20"),
                    ("a cat piped into rg without -c", "cat runs/task/report.md | rg detail"), ("a cat piped into sort", "cat runs/task/report.md | sort")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
@@ -576,14 +598,31 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a cat piped into head -5", "cat runs/task/report.md | head -5"), ("a cat piped into tail -n 60", "cat runs/task/report.md 2>/dev/null | tail -n 60"),
                  ("head -80 followed by tail -20", "cat runs/task/report.md | head -80 | tail -20"),
                  ("head -20 followed by tail -80", "cat runs/task/report.md | head -20 | tail -80"),
-                 ("a short tail between sort and cat", "cat runs/task/report.md | head -80 | sort | tail -30 | cat"),
                  ("a count after head -80", "cat runs/task/report.md | head -80 | wc -l"),
                  ("a cat piped into sort with stdout to a file", "cd runs && cat task/report.md | sort > /tmp/sorted.txt"),
                  ("a cat piped into grep -c","cat runs/task/report.md | grep -c detail"), ("a cat piped into rg -c", "cat runs/task/report.md | rg -c detail"),
-                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30"),
-                 ("a cat piped into a consumer on the next line (not classified)", "cat runs/task/report.md |\n  wc -l")):
+                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
+
+# Run the fallback even when the plugin supplies check-report.py.
+standalone = project / "handoff-guard.py"
+shutil.copyfile(HOOK, standalone)
+for label, path in (("a relative path", report), ("spaces and a single quote", runs / "Josh's report.md")):
+    if path != report:
+        shutil.copyfile(report, path)
+    cmd = f"cat {shlex.quote(str(path.relative_to(project)))}"
+    out, err = run("PreToolUse", "check-report", hook=standalone, tool_name="Bash", tool_input={"command": cmd})
+    reason = hso(out).get("permissionDecisionReason", "")
+    sed = f"sed -n '5,8p' {shlex.quote(str(path))}"
+    check(f"standalone: {label} gets the summary command and Read range",
+          denied(out) and sed in reason and "Read with offset=5, limit=4" in reason and not err, err or out)
+    out, err = run("PreToolUse", "check-report", hook=standalone, tool_name="Bash", tool_input={"command": sed})
+    check(f"standalone: the guard allows the summary command for {label}", out is None and not err, err or out)
+    result = subprocess.run(shlex.split(sed), capture_output=True, text=True)
+    check(f"standalone: the command prints only the summary for {label}",
+          result.returncode == 0 and result.stdout == "\n".join(body[4:8]) + "\n", result.stderr or result.stdout)
+
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report)})
 check("report gate: a whole-file Read is narrowed to the ## Summary block (lines 5-8)", hso(out).get("updatedInput") == {"file_path": str(report), "offset": 5, "limit": 4} and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report), "offset": 10, "limit": 40})
