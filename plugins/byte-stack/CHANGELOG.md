@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.7
+
+- [BUG] Fix handoff guard report gate missing stderr leaks and line continuations. <!-- #184 -->
+
 ## 1.7.6
 
 - Inline the playbook in implementor briefs instead of a versioned bmode path. <!-- #182 -->
