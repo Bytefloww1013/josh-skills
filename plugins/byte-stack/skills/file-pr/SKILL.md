@@ -54,7 +54,9 @@ substitute another model's name.
 
 Run `technical-writing`, then `unslop`, on the body. Keep it plain and lead
 with the problem. Save it to `<file>` with `<file>.claims` covering the title
-and body. Use `--body-file <file>` for `gh pr create` or `gh pr edit`.
+and body. Cover a version in the footer's model name with a `PROPOSED <token>`
+line, using the token the checker reports. Use `--body-file <file>` for
+`gh pr create` or `gh pr edit`.
 
 Before submission, check the title, description, quotes, and attachments for
 secrets and private details.

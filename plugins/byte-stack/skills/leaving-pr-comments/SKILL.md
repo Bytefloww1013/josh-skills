@@ -45,7 +45,9 @@ Write the comment itself in a direct style:
 - Distinguish verified facts from judgment.
 
 Save the final comment to `<file>` with `<file>.claims` per bmode's
-`references/claims.md`. Use `--body-file <file>` for `gh pr comment`. Before
+`references/claims.md`. A model name with a version, such as `Example Model 2.1`, holds a
+version token: cover it with a `PROPOSED <token>` line, using the token the
+checker reports (`2.1`). Use `--body-file <file>` for `gh pr comment`. Before
 any `gh api` post (including inline review comments) or when the hook is
 absent, run bmode's `check_claims.py <file>` by hand. Post only if it passes.
 

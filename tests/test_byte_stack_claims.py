@@ -625,6 +625,25 @@ class ProposedTests(Fixture):
         self.assertTrue(self.check(body="Upgrade to 2.3.4.\n", title="", claims_text="PROPOSED 2.3.4\n")["ok"])
         self.assertFalse(self.check(body="Upgrade to 2.3.4.\n", title="", claims_text="PROPOSED 2.3\n")["ok"])
 
+    def test_attribution_model_versions_need_a_proposed_line(self):
+        # leaving-pr-comments and file-pr tell authors to cover the model version this way.
+        cases = (("> [!NOTE]\n> \U0001f916 **{} responding on behalf of example-user**\n\nLooks good.\n", "comment.md"),
+                 ("Fixes the cache.\n\nCreated with {} in Example Harness.\n", "pr.md"))
+        for model, token in (("Claude Opus 5.5", "5.5"), ("GPT-5.4", "5.4"), ("gpt-6.3-astra", "6.3-astra")):
+            for template, name in cases:
+                body = template.format(model)
+                with self.subTest(model=model, name=name):
+                    self.assertFalse(self.check(body=body, title="", claims_text="NO CLAIMS\n")["ok"])
+                    self.assertTrue(self.check(body=body, title="", claims_text=f"PROPOSED {token}\n")["ok"])
+                    path = self.post(body, "NO CLAIMS\n", name)
+                    self.assertIn(token, self.hook(f"gh pr comment 3 --body-file {path}") or "")
+                    self.post(body, f"PROPOSED {token}\n", name)
+                    self.assertIsNone(self.hook(f"gh pr comment 3 --body-file {path}"))
+        # The PROPOSED line covers only the model version, not another version beside it.
+        body = "> [!NOTE]\n> \U0001f916 **GPT-5.4 responding on behalf of example-user**\n\nBumps serde to 1.0.211.\n"
+        result = self.check(body=body, title="", claims_text="PROPOSED 5.4\n")
+        self.assertEqual([u["token"] for u in result["uncovered"]], ["1.0.211"])
+
 
 class LiteralBodyTests(Fixture):
     """Finding 7: a `$` the shell passes on literally is not a computed body."""
