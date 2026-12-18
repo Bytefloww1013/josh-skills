@@ -44,7 +44,7 @@ Reply in exactly this structure. Status is `COMPLETE` when one backed answer is 
 
 ## 1. Answers
 
-1. **(Recommended)** <answer>. Proof: `path/to/file.ts:12`: "<the line, quoted>"
+1. **(Recommended)** <answer>. Proof: `path/to/file:12`: "<the line, quoted>"
 2. <answer>. Proof: `path:line`: "<quote>", or **unbacked**
 
 ## 2. Gaps

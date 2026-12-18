@@ -56,7 +56,7 @@ Paste `git diff --stat {{BASE_SHA}}`, then:
 
 ### Change N: <imperative title>
 
-- **Place:** `path/to/file.ts:START-END` (`Symbol`)
+- **Place:** `path/to/file:START-END` (`Symbol`)
 - **Spec item:** <which part of the spec it meets>
 
 ```diff

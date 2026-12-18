@@ -241,6 +241,14 @@ class AssetTests(unittest.TestCase):
             self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
 
+    def test_bundled_briefs_use_language_neutral_examples(self):
+        for path in (SKILLS / "bmode/references/briefs").rglob("*.md"):
+            with self.subTest(brief=path.name):
+                brief = path.read_text(encoding="utf-8")
+                self.assertNotRegex(brief, r"path/to/file\.\w+")
+                self.assertNotIn("```ts", brief)
+                self.assertNotIn("```rs", brief)
+
     def test_delegation_reference_stops_a_replaced_delegate_before_reusing_its_worktree(self):
         text = (SKILLS / "bmode/references/subagents.md").read_text(encoding="utf-8")
         self.assertIn("cancel", text)
