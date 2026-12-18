@@ -572,6 +572,8 @@ def check_bmode_reachability(
     refs_dir = bmode_dir / "references"
     if refs_dir.is_dir():
         for ref in sorted(refs_dir.rglob("*")):
+            if "__pycache__" in ref.parts or ref.suffix in {".pyc", ".pyo"}:
+                continue
             if ref.is_file():
                 corpus_parts.append(ref.read_text(encoding="utf-8"))
     bmode_corpus = "\n".join(corpus_parts)
@@ -1054,6 +1056,32 @@ class Tier1StructuralTests(unittest.TestCase):
             )
             self.assertEqual(orphans, ["orphan-skill"])
             self.assertEqual(stale, ["referenced-skill"])
+
+    def test_bmode_reachability_skips_only_python_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills_dir = Path(tmp) / "skills"
+            refs = skills_dir / "bmode/references"
+            briefs = refs / "briefs"
+            briefs.mkdir(parents=True)
+            (skills_dir / "bmode/SKILL.md").touch()
+            (skills_dir / "linked-skill").mkdir()
+            (skills_dir / "linked-skill/SKILL.md").touch()
+            (briefs / "guide.txt").write_text("Use linked-skill.", encoding="utf-8")
+
+            baseline = check_bmode_reachability(skills_dir, {})
+            self.assertEqual(baseline, ([], []))
+
+            cache = briefs / "__pycache__"
+            cache.mkdir()
+            (cache / "x.cpython-312.pyc").write_bytes(b"\xff\xfe\x00")
+            (cache / "extra").write_bytes(b"\xff")
+            (refs / "x.pyc").write_bytes(b"\xff")
+            (refs / "x.pyo").write_bytes(b"\xff")
+            self.assertEqual(check_bmode_reachability(skills_dir, {}), baseline)
+
+            (refs / "bad.md").write_bytes(b"\xff")
+            with self.assertRaises(UnicodeDecodeError):
+                check_bmode_reachability(skills_dir, {})
 
     def test_synthetic_unresolved_skill_ref_fails_check(self):
         with tempfile.TemporaryDirectory() as tmp:
