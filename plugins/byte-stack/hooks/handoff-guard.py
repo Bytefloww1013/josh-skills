@@ -477,35 +477,7 @@ def join_continuations(cmd):
     joined line: a line holding one keeps its continuation, so the next line is lexed on its own."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    out, quote, comment, i, n = [], None, False, 0, len(cmd)
-    while i < n:
-        c = cmd[i]
-        if comment:
-            comment = c != "\n"
-        elif quote:
-            if quote == '"' and c == "\\" and i + 1 < n:
-                out.append(cmd[i:i + 2])
-                i += 2
-                continue
-            if c == quote:
-                quote = None
-        elif c in ("'", '"'):
-            quote = c
-        elif c == "#":
-            comment = True
-        elif c == "\\":
-            if cmd[i + 1:i + 2] == "\n":
-                i += 2
-                continue
-            if cmd[i + 1:i + 3] == "\r\n":
-                i += 3
-                continue
-            out.append(cmd[i:i + 2])
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+    return re.sub(r"""'[^']*'?|"(?:\\[\s\S]|[^"\\])*"?|#.*|\\\r?\n|\\.""", lambda m: "" if m[0] in ("\\\n", "\\\r\n") else m[0], cmd)
 
 
 def strip_redirects(words):
