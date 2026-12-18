@@ -66,8 +66,8 @@ UNIT_BODY = rf"(?:{RATE_UNIT}(?:/(?:s|ms|op|req|sec|call|iter))?|{MULTIPLIER})"
 RANGE_END = rf"(?:[-–]|\.\.)\d+(?:\.\d+)? ?{UNIT_BODY}"
 # A unit or range must end at a measurement boundary.
 UNIT = rf"{UNIT_BODY}(?:{RANGE_END})?{UNIT_END}"
-# The numeric parts can have a v prefix and a prerelease suffix.
-VERSION_BODY = r"(?<![\w.])v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"
+# A prerelease consumes its dots. Never retry VERSION_END inside a run of dots.
+VERSION_BODY = r"(?<![\w.])v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*(?!\.))?"
 # A word after any number of dots continues the identifier.
 VERSION_END = r"(?!\.*\w)"
 VERSION = re.compile(VERSION_BODY + VERSION_END)
@@ -126,17 +126,25 @@ def tokens(text, kinds=FILE_KINDS, names=frozenset()):
 
     `names` holds the checkout's tracked extensionless basenames (see place_names), so `Makefile:8` is a path:line.
     """
-    found, text = [], text or ""
+    found, text = {}, text or ""
 
     def take(kind, pattern, keep=lambda m: True, group=0):
         nonlocal text
-        for m in list(pattern.finditer(text)):
+        parts = []
+        offset = 0
+        for m in pattern.finditer(text):
             if not keep(m):
                 continue
             token = m.group(group).rstrip(".,;:!?") if kind == "url" else m.group(group)
-            if kind in kinds and (kind, token) not in found:
-                found.append((kind, token))
-            text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
+            if kind in kinds:
+                found[kind, token] = None
+            start, end = m.span()
+            parts.append(text[offset:start])
+            parts.append(" " * (end - start))
+            offset = end
+        if parts:
+            parts.append(text[offset:])
+            text = "".join(parts)
 
     def keep_version(m):
         # Only a bare two-part decimal can be a measurement.
@@ -154,7 +162,7 @@ def tokens(text, kinds=FILE_KINDS, names=frozenset()):
     take("sha", SHA)
     take("#N", CROSS_REF)
     take("#N", ISSUE_REF)
-    return found
+    return list(found)
 
 
 def shown(kind, token):
