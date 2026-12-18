@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.4.0
+
+- Explain literal arguments and portable recovery in claims-guard refusals. <!-- #147 -->
+
 ## 1.3.1
 
 - Broaden reviewer standards lookup and add delegate cancellation rule. <!-- #144 -->
