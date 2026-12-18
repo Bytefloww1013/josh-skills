@@ -572,7 +572,7 @@ def check_bmode_reachability(
     refs_dir = bmode_dir / "references"
     if refs_dir.is_dir():
         for ref in sorted(refs_dir.rglob("*")):
-            if "__pycache__" in ref.parts or ref.suffix in {".pyc", ".pyo"}:
+            if "__pycache__" in ref.relative_to(refs_dir).parts or ref.suffix in {".pyc", ".pyo"}:
                 continue
             if ref.is_file():
                 corpus_parts.append(ref.read_text(encoding="utf-8"))
