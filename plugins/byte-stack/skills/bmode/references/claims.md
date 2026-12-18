@@ -13,7 +13,7 @@ Write the body to a file and the claims beside it as `<body file>.claims`, one c
 | `CLAIM <text> \|\| CHECK <command>` | the command exits 0, run from the checkout's top level |
 | `QUOTE <path>:<line> \|\| TEXT <exact text>` | the text is in that repo file word for word (spaces and line breaks aside), starting on that line |
 | `JUDGEMENT <text>` | a claims refuter upheld it for this exact body and claim (see below) |
-| `PROPOSED <token>` | always, when the line is exactly one covered token and nothing else: it marks a target, such as the version an upgrade moves to, not a fact |
+| `PROPOSED <token>` | always, when the line is exactly one covered token and nothing else: it marks a target, such as the version an upgrade moves to, or a label, such as the model version in an agent attribution line, not a fact |
 | `NO CLAIMS` | alone in the file, when the title and body hold no checkable token (an empty file fails) |
 
 A CHECK is one of the read-only forms below and nothing else. The checker matches every CHECK in the file to a form before any runs; one that isn't an allowed form fails the file and nothing runs. Use a `QUOTE`, or a `JUDGEMENT` line with the claims refuter, for a fact no form can prove. A CHECK runs without a shell, from the checkout's top level, with stdin closed, a minimal environment (`PATH` set to the system folders, `HOME`, `LANG`, no system git config, pagers off, and `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` for `gh` only), a 30-second timeout (`CLAIMS_CHECK_TIMEOUT`) and a 240-second budget for the whole file. Pick a form whose exit code is the proof. A network CHECK adds seconds and fails offline; the refusal names the claims line and the form.

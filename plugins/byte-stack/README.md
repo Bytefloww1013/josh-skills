@@ -15,6 +15,15 @@ See the [Byte Stack changelog](CHANGELOG.md) for per-version changes.
 
 For a branch under development, use its absolute checkout path in either marketplace add command. Start or reload the host session after installation as required. In each target repository run init explicitly to create tracked placeholders for the four asset directories. Repeating init preserves user files. No installation or session hook scaffolds a repository.
 
+## Work on pull requests
+
+- Use `takeover` to finish another author's PR and preserve their credit.
+- Use `file-pr` to write the title and body under `opening-a-pr`.
+- Use `leaving-pr-comments` to attribute and check comments before posting.
+- Only you can start `catch-up` to decide whether to resume or drop an old thread.
+
+These skills come from [tstack at `b4260d887cf22bd26617cdf86847138577d46414`](https://github.com/t3dotgg/tstack/tree/b4260d887cf22bd26617cdf86847138577d46414/skills). Copyright (c) 2026 Theo Browne. See [NOTICE](NOTICE) for the MIT license.
+
 ## Add a repository playbook
 
 After running init, create `.byte-stack/playbooks/release-notes.md`:

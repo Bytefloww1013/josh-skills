@@ -55,6 +55,7 @@ EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
     "bmode",
     "bro",
     "capture-playbook",
+    "catch-up",
     "correct",
     "council-review",
     "extract-assets",
@@ -66,6 +67,7 @@ EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
 # Explicit allowlist of byte-stack skills intentionally not referenced by bmode/SKILL.md,
 # bmode/playbooks/*.md, or bmode/references/. Every entry must explain why bmode does not route to it.
 BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
+    "catch-up": "Only the user starts /catch-up to resume or drop an old thread.",
     "bro": "Standalone user-only jargon translator (/bro) invoked directly by the user.",
     "correct": "Standalone user-only mistake-hardening workflow (/correct) invoked directly by the user.",
     "council-review": "Standalone user-only multi-model council review (/council-review) invoked directly by the user.",
@@ -139,6 +141,31 @@ class NegativeNearMissFixture:
 
 # Paraphrased positive prompts (not copied from skill descriptions).
 GOLDEN_POSITIVE_FIXTURES = (
+    PositiveFixture(
+        query="take over a teammate's PR and finish their branch",
+        expected_owner="skill:takeover",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="open a pull request for my branch",
+        expected_owner="skill:file-pr",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="leave comments on this GitHub PR",
+        expected_owner="skill:leaving-pr-comments",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="prepare this tested change for review",
+        expected_owner="playbook:opening-a-pr.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="monitor the PR until required checks finish",
+        expected_owner="playbook:babysit.md",
+        max_rank=1,
+    ),
     PositiveFixture(
         query="webhook handler retries duplicate deliveries after a crash and must converge safely",
         expected_owner="skill:principle-make-operations-idempotent",
