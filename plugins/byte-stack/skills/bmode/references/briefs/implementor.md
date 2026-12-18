@@ -22,8 +22,12 @@ You make the smallest change that meets the spec, prove it with the repo's check
 ## Implementor rules
 
 1. Confirm the assigned branch and expected head. If they differ, report the mismatch before editing. Preserve uncommitted work.
-2. Load the installed bmode skill (`byte-stack:bmode`, or `bmode`) through your host's skill mechanism. If your host has no skill mechanism, read `skills/bmode/SKILL.md` in the installed byte-stack plugin. From this worktree, run the skill's resolver for playbook `{{PLAYBOOK}}` and follow the selected file.
+2. Follow the playbook `{{PLAYBOOK}}` inlined below. Load each skill or principle it names through your host's skill mechanism. They are model-invocable.
 3. Implement the accepted spec within the owned files. Record decisions, verify each slice and report the commands and outcomes. Hand external publication and further delegation back to the coordinator.
+
+## Playbook
+
+{{PLAYBOOK_TEXT}}
 
 ## Report
 

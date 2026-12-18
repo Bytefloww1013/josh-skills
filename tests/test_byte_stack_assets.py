@@ -437,6 +437,26 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout, result.stderr
 
+    def fill_implementor_brief(self, skill, checkout, run_dir):
+        values = self.temp / f"{run_dir.name}.json"
+        values.write_text(json.dumps({
+            "TASK_ID": "fixture",
+            "RUN_DIR": str(run_dir),
+            "BRANCH": "fix/fixture",
+            "PLAYBOOK": "bug-fix.md",
+            "ISSUE_NUMBER": "1",
+            "DOOR": "two-way door",
+            "PLAN_PATH": "none: the spec below is the plan",
+            "SPEC": "fixture",
+            "OWNED_FILES": "tests",
+            "EXTRA_CONSTRAINTS": "none",
+        }), encoding="utf-8")
+        fill = skill / "references/briefs/fill-brief.py"
+        result = subprocess.run([sys.executable, "-I", str(fill), "implementor", "--values", str(values)],
+                                cwd=checkout, env=self.base_env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return run_dir / "brief.md"
+
     def test_root_matches_loaded_install(self):
         plugin, skill = self.make_plugin_root(self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack", "1.0.0")
         self.write_claude_registry(plugin, "1.0.0", "abc123")
@@ -676,27 +696,40 @@ class DriftAndPinTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                         "commit", "-qm", "fixture", "--allow-empty"], cwd=checkout, check=True)
         run_dir = self.temp / "implementor-run"
-        values = self.temp / "implementor.json"
-        values.write_text(json.dumps({
-            "TASK_ID": "fixture",
-            "RUN_DIR": str(run_dir),
-            "BRANCH": "fix/fixture",
-            "PLAYBOOK": "bug-fix.md",
-            "ISSUE_NUMBER": "1",
-            "DOOR": "two-way door",
-            "PLAN_PATH": "none: the spec below is the plan",
-            "SPEC": "fixture",
-            "OWNED_FILES": "tests",
-            "EXTRA_CONSTRAINTS": "none",
-        }), encoding="utf-8")
-        fill = skill / "references/briefs/fill-brief.py"
-        result = subprocess.run([sys.executable, "-I", str(fill), "implementor", "--values", str(values)],
-                                cwd=checkout, env=self.base_env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        brief = run_dir / "brief.md"
-        self.assertNotIn("plugins/cache/", brief.read_text(encoding="utf-8"))
+        brief = self.fill_implementor_brief(skill, checkout, run_dir)
+        brief_text = brief.read_text(encoding="utf-8")
+        self.assertNotIn("plugins/cache/", brief_text)
+        self.assertNotIn("{{", brief_text)
+        playbook = (skill / "playbooks" / "bug-fix.md").read_text(encoding="utf-8")
+        self.assertIn(playbook.split("---", 2)[2].strip(), brief_text)
+        self.assertIn("Skills: `how`, `blast-radius`, `unslop`", brief_text)
+        self.assertIn("Principles: `principle-fix-root-causes`", brief_text)
         raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--scan", str(run_dir), "--json")
         self.assertEqual(json.loads(raw)["pinned_paths"], [])
+
+    def test_filled_implementor_brief_uses_repo_local_playbook_override(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        plugin, skill = self.make_plugin_root(cache_base, "171f80800625", include_pr_check=True)
+        self.write_claude_registry(plugin, "171f80800625", "171f808006254814a8a77f69aa0a065afb9bb9")
+        checkout = self.temp / "override-checkout"
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixture", "--allow-empty"], cwd=checkout, check=True)
+        local = checkout / ".byte-stack" / "playbooks"
+        local.mkdir(parents=True)
+        (local / "bug-fix.md").write_text(
+            "---\nskills: how\nprinciples: principle-fix-root-causes\n---\n\n"
+            "# Local bug fix\n\nUse when: Reproduce a local defect.\n\nLOCAL_OVERRIDE_BODY\n",
+            encoding="utf-8",
+        )
+        run_dir = self.temp / "override-run"
+        brief = self.fill_implementor_brief(skill, checkout, run_dir)
+        brief_text = brief.read_text(encoding="utf-8")
+        self.assertIn("LOCAL_OVERRIDE_BODY", brief_text)
+        self.assertNotIn("Reproduce the observed failure", brief_text)
+        self.assertIn("Skills: `how`", brief_text)
+        self.assertIn("Principles: `principle-fix-root-causes`", brief_text)
 
     def test_saved_check_log_is_scanned_only_when_named(self):
         cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"

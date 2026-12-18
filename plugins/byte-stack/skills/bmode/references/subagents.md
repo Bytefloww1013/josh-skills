@@ -1,6 +1,6 @@
 # Delegating a bounded task
 
-Use the host's native delegation mechanism when available and authorized. Respect the user's model choice and repository policy. Otherwise inherit a supported default. Give each writer a separate checkout and pass its absolute worktree, accepted spec, base revision, file ownership and exit checks. A child reads the installed bmode instructions and resolves its playbook from its assigned checkout.
+Use the host's native delegation mechanism when available and authorized. Respect the user's model choice and repository policy. Otherwise inherit a supported default. Give each writer a separate checkout and pass its absolute worktree, accepted spec, base revision, file ownership and exit checks. A child follows the playbook inlined in its brief and resolves other assets from its assigned checkout.
 
 Use the host's cancel command on any superseded, stopped or rate-limited delegate. Confirm the delegate has stopped before you reuse its worktree, or give the replacement a new checkout.
 

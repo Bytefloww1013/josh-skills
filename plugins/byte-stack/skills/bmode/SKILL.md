@@ -63,6 +63,6 @@ At the end of the run, list any worktrees, branches, run folders, or other tempo
 
 ## Delegation
 
-Use an available delegate only when permitted. Give it the absolute target worktree, the installed bmode directory, its playbook key, scope, expected result and allowed actions. It must resolve assets in its assigned checkout. Inherit the host selection unless the user or applicable repo policy specifies a supported target. Report an unavailable explicitly requested target. For a structured scout, implementation or review brief, resolve `references/subagents.md` and follow it.
+Use an available delegate only when permitted. Give it the absolute target worktree, its playbook key, scope, expected result and allowed actions. The brief carries the playbook and must never hold a versioned plugin cache path. It must resolve assets in its assigned checkout. Inherit the host selection unless the user or applicable repo policy specifies a supported target. Report an unavailable explicitly requested target. For a structured scout, implementation or review brief, resolve `references/subagents.md` and follow it.
 
 Prefer `rg` for search. Keep parallel writes in separate worktrees, run the repository's documented checks, and verify the result at the normal entry point. Include remaining uncertainties in the handoff.
