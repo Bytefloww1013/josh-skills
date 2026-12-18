@@ -1,7 +1,7 @@
 ---
 skills: review-loop, technical-writing, unslop
 principles: principle-prove-it-works
-optional-companions: blast-radius, arch-skills:pr-erosion-check
+optional-companions: file-pr, leaving-pr-comments, blast-radius, arch-skills:pr-erosion-check
 ---
 
 # Opening a pr
