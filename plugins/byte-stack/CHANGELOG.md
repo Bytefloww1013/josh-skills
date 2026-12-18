@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.6.0
+
+- Infer reference suffixes and add an assets.py root command. <!-- #152 -->
+
 ## 1.5.1
 
 - Skip saved logs and quiet clean asset checks. <!-- #148 -->
