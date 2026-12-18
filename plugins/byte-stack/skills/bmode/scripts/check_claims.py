@@ -51,7 +51,12 @@ DIR_PLACE = re.compile(r"(?<![\w./-])(?:[\w.-]*[A-Za-z][\w.-]*/)+[\w.-]*[A-Za-z]
 # A bare extensionless name: a path:line only when the checkout tracks a file of that name (Makefile:8).
 BARE_PLACE = re.compile(r"(?<![\w./-])([\w.-]+):\d+\b")
 ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})\b", re.I)
-VERSION = re.compile(r"(?<![\w.])v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?(?![\w.]*\w)")
+UNIT = r"(?:[%x×]|[muµn]?s|[KMG]i?B)(?!\w)"
+VERSION = re.compile(
+    rf"(?<![\w.])(?!\d+\.\d+ ?{UNIT})"
+    r"v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"
+    rf"(?:(?![\w.]*\w)|(?={UNIT}))"  # An attached unit can still follow v1.2 or 1.2.3.
+)
 SHA = re.compile(r"(?<![\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])")
 ISSUE_REF = re.compile(r"(?<![\w&#/])#\d+\b")
 CROSS_REF = re.compile(r"(?<![\w./-])[\w.-]+/[\w.-]+#\d+\b")  # owner/repo#N

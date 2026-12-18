@@ -203,6 +203,28 @@ class CheckerTests(Fixture):
         result = self.check(body="x\n", title="", claims_text=line, budget=0.5)
         self.assertIn("budget", result["claims"][0]["why"])
 
+    def test_tokens_skip_decimal_measurements(self):
+        for unit in ("%", "s", "ms", "us", "µs", "ns", "KiB", "MiB", "GiB", "KB", "MB", "GB", "x", "×"):
+            for space in ("", " "):
+                with self.subTest(unit=unit, space=space):
+                    self.assertEqual(claims.tokens(f"12.5{space}{unit}, 0.87{space}{unit}"), [])
+
+    def test_tokens_keep_versions_next_to_units(self):
+        for version in ("v1.2", "1.2.3", "1.2.3.4"):
+            for suffix in ("", "%", " ms", "ms"):
+                with self.subTest(version=version, suffix=suffix):
+                    self.assertEqual(claims.tokens(version + suffix), [("version", version)])
+
+        self.assertEqual(claims.tokens("1.2-rc1"), [("version", "1.2-rc1")])
+        self.assertEqual(claims.tokens("1.2-rc1 ms"), [("version", "1.2-rc1")])
+
+    def test_tokens_keep_ambiguous_decimals(self):
+        for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(claims.tokens("1.5" + suffix), [("version", "1.5")])
+        self.assertEqual(claims.tokens("0.87, Rust 1.80, Python 3.12, 10.0.0.1:5432"),
+                         [("version", "0.87"), ("version", "1.80"), ("version", "3.12")])
+
     def test_tokens_skip_dates_ports_ids_and_hex_words(self):
         text = "On 2026-12-04 at localhost:8080, example.com:443 and 10.0.0.1:5432, comment 7424761427 said deadbeef."
         self.assertEqual(claims.tokens(text), [])
