@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.5.0
+
+- Add escalation and re-review gates to autopilot-full. <!-- #146 -->
+
 ## 1.4.0
 
 - Explain literal arguments and portable recovery in claims-guard refusals. <!-- #147 -->
