@@ -432,9 +432,13 @@ def report_summary(path, cwd):
     return (p, lines, block) if isinstance(block, tuple) else None
 
 
-def summary_command(path):
-    script = CHECK_REPORT if CHECK_REPORT.is_file() else "<bmode directory>/references/briefs/check-report.py"
-    return f"python3 {shlex.quote(str(script))} --summary {shlex.quote(str(path))}"
+def summary_advice(path, block):
+    quoted = shlex.quote(str(path))
+    if CHECK_REPORT.is_file():
+        return (f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {quoted}. "
+                f"For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
+    first, last = block
+    return f"sed -n '{first},{last}p' {quoted}\nOr use Read with offset={first}, limit={last - first + 1}."
 
 
 def sed_lines(script):
@@ -496,7 +500,7 @@ def piped_lines(words):
 
 def report_reads(cmd):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
-    is what reaches it: a `sed -n` range, or the head, tail or count it is piped into (piped_lines); None when unbounded. A read
+    is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
     whose stdout goes to a file is left out."""
     for line in cmd.splitlines():
         try:
@@ -514,19 +518,24 @@ def report_reads(cmd):
                 seg = []
             else:
                 seg.append(tok)
-        for n, (words, sep) in enumerate(segs):
+        for n, (words, _) in enumerate(segs):
             words, to_file = stdout_to_file(words)
+            if not words or words[0] not in ("cat", "sed"):
+                continue
+            cap = None
             last = n
             while last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
                 last += 1
+                limit = piped_lines(segs[last][0])
+                if limit is not None and (cap is None or limit < cap):
+                    cap = limit
             if to_file or (last != n and stdout_to_file(segs[last][0])[1]):  # written to a file, not read into the context
                 continue
-            cap = piped_lines(segs[n + 1][0]) if sep in ("|", "|&") and n + 1 < len(segs) else None
-            if words[:1] == ["cat"]:
+            if words[0] == "cat":
                 for w in words[1:]:
                     if not w.startswith("-"):
                         yield "cat", w, cap
-            elif words[:1] == ["sed"]:
+            else:
                 quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
                 for w in rest:
                     if w in ("-n", "--quiet", "--silent"):
@@ -565,7 +574,7 @@ def gate_reads(data):
                 what = (("a whole-file cat" if kind == "cat" else "a sed with no numeric bound") if lines is None
                         else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
                 return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
-                            f"{summary_command(found[0])}. For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
+                            f"{summary_advice(found[0], found[2])}")
         return False
     if tool != "Read" or not inp.get("file_path"):
         return False
