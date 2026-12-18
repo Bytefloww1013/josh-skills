@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.3
+
+- Ignore untracked plugin files in perf digests and offer run cleanup. <!-- #169 -->
+
 ## 1.7.2
 
 - Make claims token extraction linear on long version tokens. <!-- #166 -->
