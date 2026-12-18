@@ -47,7 +47,8 @@ BUDGET = 240
 URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`]+")
 PLACE = re.compile(r"(?<![\w./-])([\w./-]*[\w-]\.([A-Za-z]\w*)):(\d+)\b")
 # An extensionless file with a directory, each part holding a letter: .github/CODEOWNERS:9.
-DIR_PLACE = re.compile(r"(?<![\w./-])(?:[\w.-]*[A-Za-z][\w.-]*/)+[\w.-]*[A-Za-z][\w.-]*:\d+\b")
+PATH_PART = r"(?=[\w.-]*[A-Za-z])[\w.-]+"
+DIR_PLACE = re.compile(rf"(?<![\w./-])(?:{PATH_PART}/)+{PATH_PART}:\d+\b")
 # A bare extensionless name: a path:line only when the checkout tracks a file of that name (Makefile:8).
 BARE_PLACE = re.compile(r"(?<![\w./-])([\w.-]+):\d+\b")
 ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})\b", re.I)
