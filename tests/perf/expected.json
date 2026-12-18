@@ -85,7 +85,7 @@
       "stdout_sha256": "1282963feba9646b6a1b94e05a9b848554d0b1ed9abc1947aba1a8e2a5f0dfc8"
     },
     "suite_check_plugin_drift_guard": {
-      "stdout_sha256": "5c9d8ce3de9f785950d5dd1147e3a1ca4c7e03a3d0451b58d2e05be933a26fdc"
+      "stdout_sha256": "3faea0e4bd7dd56e0c67730d092b54d4f5c98ad2751b909bc8294c27bf1d999c"
     }
   },
   "fixture_digest": "70fcc319dd7e076f2a4f7678043ea67e1736150ddca83fc485f7c5b86bd0a9a1",
