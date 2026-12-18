@@ -39,7 +39,12 @@ A bare two-part decimal such as `0.87` counts as a version, as do `Rust 1.80` an
 
 The checker recognizes `%`, `s`, `ms`, `us`, `µs` (micro sign), `μs` (Greek mu), `ns`, `KiB`, `MiB`, `GiB`, `KB`, `MB`, `GB`, `x`, and `×` immediately after the decimal or one space later.
 
-The checker rejects a unit if a letter, digit, or underscore follows it directly or after a dot. It also rejects a unit followed by a hyphen and an ASCII letter. For example, `12.5%.` and `1.5 ms/op` are measurements. The versions in `1.2 ms.foo` and `HTTP 1.1 x-forwarded-for` need claims.
+A measurement ends at the end of the text, whitespace, a straight or curly quote, a backtick, or one of `,;:)]}!?`. A single period also ends it if the next character is neither a letter, a digit, nor an underscore.
+
+- Percentages, times, and byte counts can take `/s`, `/ms`, `/op`, `/req`, `/sec`, `/call`, or `/iter` before the measurement ends.
+- In a range, `-`, `–`, or `..` introduces a second integer or decimal with its own unit. The same ending rules apply to that endpoint.
+
+For example, `12.5%.`, `1.5 ms/op`, and `1.2 s-2 s` are measurements. The versions in `TLS 1.3 x-509` and `Go 1.22 x/crypto` need claims.
 
 A `v` prefix, three or more numeric parts, or a pre-release suffix always marks a version, even with a unit or `%`. Examples include `v1.2%`, `1.2.3 ms`, and `1.2-rc1`.
 

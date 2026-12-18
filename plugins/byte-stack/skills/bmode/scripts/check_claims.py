@@ -51,7 +51,16 @@ DIR_PLACE = re.compile(r"(?<![\w./-])(?:[\w.-]*[A-Za-z][\w.-]*/)+[\w.-]*[A-Za-z]
 # A bare extensionless name: a path:line only when the checkout tracks a file of that name (Makefile:8).
 BARE_PLACE = re.compile(r"(?<![\w./-])([\w.-]+):\d+\b")
 ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3})\b", re.I)
-UNIT = r"(?:[%x×]|[mu\u00b5\u03bcn]?s|[KMG]i?B)(?!\w|\.\w|-[A-Za-z])"
+# Reserve two dots for ranges so an invalid endpoint cannot pass as punctuation.
+UNIT_END = r"""(?:\Z|[\s,;:)\]}!?'"`‘’“”]|\.(?![\w.]))"""
+# Percentages, times and byte counts can take a rate denominator.
+RATE_UNIT = r"(?:%|[mu\u00b5\u03bcn]?s|[KMG]i?B)(?:/(?:s|ms|op|req|sec|call|iter))?"
+# Multipliers stand alone.
+UNIT_BODY = rf"(?:{RATE_UNIT}|[x×])"
+# The second endpoint needs its own unit, even for an integer.
+RANGE_END = rf"(?:[-–]|\.\.)\d+(?:\.\d+)? ?{UNIT_BODY}"
+# Both version lookaheads require the whole measurement to end here.
+UNIT = rf"{UNIT_BODY}(?:{RANGE_END})?{UNIT_END}"
 VERSION = re.compile(
     rf"(?<![\w.])(?!\d+\.\d+ ?{UNIT})"
     r"v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"
