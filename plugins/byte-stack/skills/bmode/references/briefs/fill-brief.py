@@ -8,8 +8,9 @@ Usage: fill-brief.py <template>
 A template is a .md file beside this script other than shared-rules.md: scout, reviewer, implementor, and the briefs for one
 skill's agents (docs-review-finder, docs-review-refuter, gen-issue-decider). Each one's first line names its policy role.
 
-Fills BASE_SHA, START, EXPECTED_HEAD, CARRY_DIR, BMODE_DIR and READ_CAP (and REPO_ROOT for every template but reviewer) when
-not given, inlines shared-rules.md as SHARED_RULES, and uses the tools available in the target checkout. FINDINGS takes the path of
+Fills BASE_SHA, START, EXPECTED_HEAD, CARRY_DIR and READ_CAP (and REPO_ROOT for every template but reviewer) when
+not given, inlines shared-rules.md as SHARED_RULES, and resolves PLAYBOOK from the target checkout into PLAYBOOK_TEXT
+with the skill and principle names it declares. It uses the tools available in the target checkout. FINDINGS takes the path of
 quote-checked findings (or its JSON) and keeps only each finding's index, doc and code: the refuter never sees the rest.
 Exits 1 on a placeholder left unfilled or a value no template uses. Prints the brief, and writes it to --out (default
 RUN_DIR/brief.md).
@@ -20,7 +21,24 @@ HERE = pathlib.Path(__file__).resolve().parent
 # The trusted resolver is part of this installed skill, even under python -I.
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 sys.dont_write_bytecode = True
-from assets import resolve
+from assets import expand_playbook, parse_frontmatter, resolve
+
+
+def playbook_text(key):
+    """Return the resolved playbook body and the skill and principle names it declares."""
+    try:
+        _, path, entries = expand_playbook(pathlib.Path.cwd(), key)
+    except KeyError:
+        sys.exit(f"unknown playbook: {key}")
+    except ValueError as error:
+        sys.exit(f"cannot resolve playbook {key}: {error}")
+    _, body = parse_frontmatter(path.read_text(encoding="utf-8"), str(path))
+    parts = [body.strip()]
+    for section, label in (("skills", "Skills"), ("principles", "Principles")):
+        names = [ref for sect, ref, *_ in entries if sect == section]
+        if names:
+            parts.append(f"{label}: " + ", ".join(f"`{name}`" for name in names))
+    return "\n\n".join(parts)
 
 
 def template_text(name):
@@ -53,7 +71,6 @@ KEYS = {
     "PLAN_PATH": "absolute path to the plan, or 'none: the spec below is the plan'",
     "SPEC": "exact changes: paths, symbols, invariants, target behaviour, from scout or reviewer evidence",
     "OWNED_FILES": "files or one narrow folder the implementor may change",
-    "BMODE_DIR": "absolute path of the coordinator's byte-stack skills/bmode folder (default: the one holding this script)",
     "PLAYBOOK": "feature.md, bug-fix.md or refactoring.md",
     "EXTRA_CONSTRAINTS": "task-specific limits, or 'none'. For a reviewer brief, omit implementor persuasion and self-assessment.",
     "BUNDLE": "absolute path of the documentation and source bundle",
@@ -85,7 +102,7 @@ def main():
             sys.exit(f"--keys takes one of: {', '.join(TEMPLATES)}")
         shared = template_text("shared-rules")
         template = template_text(sys.argv[2]).replace("{{SHARED_RULES}}", shared.strip())
-        used = sorted(set(TOKEN.findall(template)) - {"CODEGRAPH_LINE"})
+        used = sorted(set(TOKEN.findall(template)) - {"CODEGRAPH_LINE", "PLAYBOOK_TEXT"})
         for k in used:
             print(f"{k}: {KEYS.get(k, '(no description)')}")
         return
@@ -107,9 +124,10 @@ def main():
     template = template_text(a.role)
     shared = template_text("shared-rules")
     text = template.replace("{{SHARED_RULES}}", shared.strip())
-    used = set(TOKEN.findall(text))
+    template_tokens = set(TOKEN.findall(text))
+    used = template_tokens - {"PLAYBOOK_TEXT"}
     defaults = {"READ_CAP": "40", "START": "new", "CARRY_DIR": "none",
-                "BMODE_DIR": str(HERE.parents[1]), "CODEGRAPH_LINE": "Use the checkout's available search tools."}
+                "CODEGRAPH_LINE": "Use the checkout's available search tools."}
     for key, value in defaults.items():
         if key in used:
             values.setdefault(key, value)
@@ -129,6 +147,8 @@ def main():
             print(f"not in the {a.role} template: {', '.join(unknown)}", file=sys.stderr)
         sys.exit(1)
 
+    if "PLAYBOOK_TEXT" in template_tokens:
+        values["PLAYBOOK_TEXT"] = playbook_text(values["PLAYBOOK"])
     text = TOKEN.sub(lambda m: values[m.group(1)], text)
     if not a.out and "RUN_DIR" not in values:
         p.error("use --out for a template without RUN_DIR")

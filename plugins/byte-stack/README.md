@@ -127,7 +127,7 @@ The claims gate (`hooks/claims-guard.py`, `PreToolUse` on `Bash`) checks the fac
 
 `assets.py record` and `assets.py check` are portable across hosts, covering Claude Code and Codex version discovery plus manifest hash checks everywhere. The automatic plugin-drift hook is Claude Code only, like the handoff guard. A run on a host without hooks (or with hooks disabled) that also ignores the playbook step is not covered.
 
-Antigravity exposes byte-agent for delegation. Codex skills use the host's available delegation mechanism and pass the worktree and installed skill path in the brief. All hosts can invoke byte-handoff manually. Automatic handoff uses Claude Code's transcript, compaction settings and hook response format and is registered only on that host.
+Antigravity exposes byte-agent for delegation. Codex skills use the host's available delegation mechanism and pass the worktree and filled brief. A brief carries any playbook it needs and must never hold a versioned plugin cache path. All hosts can invoke byte-handoff manually. Automatic handoff uses Claude Code's transcript, compaction settings and hook response format and is registered only on that host.
 
 The guard uses the supplied context limit (`CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `HANDOFF_WINDOW`), an explicit extended-context suffix, or a conservative 200,000-token estimate. It respects the host's extended-context opt-out and configured compaction threshold. Without window information it can notify early on large sessions and allows compaction to proceed. A checkout with its own registered guard continues to use that copy.
 
