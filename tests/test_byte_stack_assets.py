@@ -593,6 +593,20 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(self.temp / "missing.json"), code=2)
         self.run_assets(old_skill / "scripts" / "assets.py", "check", "--scan", str(self.temp / "missing-dir"), code=2)
 
+    def test_saved_check_log_is_scanned_only_when_named(self):
+        cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        _, skill = self.make_plugin_root(cache, "2.4.0")
+        resolver = skill / "scripts" / "assets.py"
+        self.run_assets(resolver, "record", "--out", "manifest.json")
+        check = (resolver, "check", "--manifest", "manifest.json")
+        output, _ = self.run_assets(*check)
+        log = self.run_dir / "check.log"
+        log.write_text(output, encoding="utf-8")
+        self.run_assets(*check)
+        self.run_assets(*check, "--scan", ".")
+        raw, _ = self.run_assets(*check, "--scan", "check.log", "--json", code=1)
+        self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(log)])
+
     def test_scan_skips_symlinks_binaries_oversized_and_rejects_hostile_neighbours(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         plugin, skill = self.make_plugin_root(cache_base, "171f80800625", shipping_text="Same.\n", include_pr_check=True)
@@ -615,10 +629,39 @@ class DriftAndPinTests(unittest.TestCase):
         outside = self.temp / "outside.sh"
         outside.write_text("X=plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n", encoding="utf-8")
         (scan_dir / "link.sh").symlink_to(outside)
+        (scan_dir / "bin").mkdir()
+        (scan_dir / "bin" / "link.log").symlink_to(outside)
         (scan_dir / "blob.bin").write_bytes(b"\x00plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n")
         (scan_dir / "huge.txt").write_text(("a" * (1024 * 1024 + 10)) + "\nplugins/cache/josh-skills/byte-stack/ba7edf0e1622/\n", encoding="utf-8")
 
         self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), code=0)
+
+        (scan_dir / "brief.md.log").write_bytes(outside.read_bytes())
+        (scan_dir / "sub" / "bin").mkdir(parents=True)
+        for name in ("brief.md", "brief.md.claims", "bin/helper.log", "sub/bin/helper.log", "executable.log",
+                     "group-exec.log", "x.log.sh", ".log", "..log", "upper.LOG"):
+            with self.subTest(name=name):
+                path = scan_dir / name
+                path.write_bytes(outside.read_bytes())
+                if name == "executable.log":
+                    path.chmod(0o755)
+                if name == "group-exec.log":
+                    path.chmod(0o610)
+                raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), "--json", code=1)
+                self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(path)])
+                path.unlink()
+
+        # A saved log is still skipped when an ancestor of the scan root is named bin,
+        # but a log inside a directly scanned bin/ folder is still scanned.
+        bin_run = self.temp / "bin" / "run"
+        bin_run.mkdir(parents=True)
+        (bin_run / "check.log").write_bytes(outside.read_bytes())
+        self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_run), code=0)
+        bin_dir = scan_dir / "bin"
+        (bin_dir / "helper.log").write_bytes(outside.read_bytes())
+        raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_dir), "--json", code=1)
+        self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(bin_dir / "helper.log")])
+        (bin_dir / "helper.log").unlink()
 
         # Hostile neighbours of allowed forms must all be rejected (per CODING_STANDARDS.md).
         hostile_cases = [
@@ -662,6 +705,19 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(data["drifts"], [])
         self.assertEqual([(k["source"], k["version"]) for k in data["known"]], [("claude", "ba7edf0e1622")])
         self.assertIn("playbooks/shipping.md", data["known"][0]["changed"])
+
+        check = (resolver, "check", "--manifest", str(manifest))
+        clean, _ = self.run_assets(*check)
+        self.assertTrue(clean.startswith("ok:"))
+        self.assertEqual(len(clean.splitlines()), 1)
+        verbose, _ = self.run_assets(*check, "--verbose")
+        self.assertIn("recorded (not new): claude", verbose)
+        self.assertIn("changed: playbooks/shipping.md", verbose)
+        brief = self.run_dir / "brief.md"
+        brief.write_text(str(x_skill), encoding="utf-8")
+        drift, _ = self.run_assets(*check, code=1)
+        self.assertIn("recorded (not new): claude", drift)
+        brief.unlink()
 
         # A Claude update during the run is new drift, even though an older difference was recorded.
         c_new, c_new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="Newer.\n", include_pr_check=True)
