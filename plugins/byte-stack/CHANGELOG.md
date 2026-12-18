@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.3.1
+
+- Broaden reviewer standards lookup and add delegate cancellation rule. <!-- #144 -->
+
 ## 1.3.0
 
 - Warn when the installed byte-stack is older than the marketplace release. <!-- #134 -->
