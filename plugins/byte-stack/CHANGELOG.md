@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.0
+
+- Add takeover, file-pr, leaving-pr-comments and catch-up skills. <!-- #156 -->
+
 ## 1.6.1
 
 - Skip decimal measurements in check_claims version tokens. <!-- #154 -->
