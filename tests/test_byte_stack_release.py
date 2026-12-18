@@ -79,6 +79,13 @@ class RepoCase(unittest.TestCase):
             ["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True
         ).stdout.strip()
 
+    def add_origin(self):
+        self.origin = self.repo.parent / (self.repo.name + "-origin.git")
+        subprocess.run(["git", "init", "--quiet", "--bare", str(self.origin)], check=True)
+        self.addCleanup(shutil.rmtree, self.origin, True)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "--quiet", "origin", "main", "--tags")
+
     def write(self, path, text):
         target = self.repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -361,6 +368,18 @@ class TagRepairTests(RepoCase):
         bump = self.bump_commit("1.1.0", "chore(release): byte-stack 1.1.0 (#3)", [2])
         self.assertEqual(release.tag_repair_target(self.repo, self.head()), ("1.1.0", bump))
 
+    def test_repair_refuses_a_patch_bump_that_records_a_feature(self):
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.change("feat: add (#2)")
+        self.bump_commit("1.0.1", "chore: hand bump (#3)", [2])
+        self.assert_repair_refused("sets version 1.0.1, but the commits since tag byte-stack-v1.0.0 call for 1.1.0")
+        self.assertEqual(self.git("tag", "--list", "byte-stack-v1.0.1"), "")
+
+    def test_repair_refuses_a_bump_without_pending_plugin_changes(self):
+        self.git("tag", "byte-stack-v1.0.0", self.v1)
+        self.bump_commit("1.1.0", "chore: hand bump (#2)", [2])
+        self.assert_repair_refused("sets version 1.1.0, but no commit since tag byte-stack-v1.0.0 changes plugins/byte-stack/")
+
     def test_repair_refuses_a_version_without_its_changelog_entry(self):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
         self.change("feat: add (#2)")
@@ -425,6 +444,58 @@ class TagRepairTests(RepoCase):
         code, out, _ = self.run_cli("prepare", "--base", head)
         self.assertEqual(code, 0)
         self.assertIn("release=false", out)
+
+
+class TagRepairPushTests(RepoCase):
+    tag = "byte-stack-v1.0.0"
+
+    def setUp(self):
+        super().setUp()
+        self.add_origin()
+
+    def repair(self):
+        return self.run_cli("tag-repair", "--head", self.head(), "--push")
+
+    def origin_tag(self):
+        return self.git("-C", str(self.origin), "for-each-ref", "--format=%(objectname)", f"refs/tags/{self.tag}")
+
+    def test_retry_publishes_the_local_tag_after_a_rejected_push(self):
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        code, out, err = self.repair()
+        self.assertEqual(code, 1, out)
+        self.assertIn("git push failed", err)
+        self.assertEqual(self.git("rev-parse", self.tag), self.v1)
+        self.assertEqual(self.origin_tag(), "")
+
+        hook.unlink()
+        code, out, err = self.repair()
+        self.assertEqual(code, 0, err)
+        self.assertIn("tagged=false", out)
+        self.assertEqual(self.origin_tag(), self.v1)
+
+    def test_matching_annotated_tag_on_origin_stays_intact(self):
+        self.git("tag", self.tag, self.v1)
+        self.git("-C", str(self.origin), "tag", "-a", self.tag, "-m", "release", self.v1)
+        remote = self.origin_tag()
+        self.assertNotEqual(remote, self.v1)
+        code, out, err = self.repair()
+        self.assertEqual(code, 0, err)
+        self.assertIn("tagged=false", out)
+        self.assertIn("exists on origin", out)
+        self.assertEqual(self.origin_tag(), remote)
+
+    def test_conflicting_tag_on_origin_leaves_both_tags_intact(self):
+        self.git("tag", self.tag, self.v1)
+        later = self.change("fix: repair (#2)")
+        self.git("push", "--quiet", "origin", f"{later}:refs/tags/{self.tag}")
+        code, out, err = self.repair()
+        self.assertEqual(code, 1, out)
+        self.assertIn("different commit", err)
+        self.assertNotIn("tagged=", out)
+        self.assertEqual(self.git("rev-parse", self.tag), self.v1)
+        self.assertEqual(self.origin_tag(), later)
 
 
 class PrepareTests(RepoCase):
@@ -825,11 +896,7 @@ class GhStepTests(RepoCase):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
         self.change("fix: repair (#2)")
         self.base = self.head()
-        self.origin = self.repo.parent / (self.repo.name + "-origin.git")
-        subprocess.run(["git", "init", "--quiet", "--bare", str(self.origin)], check=True)
-        self.addCleanup(shutil.rmtree, self.origin, True)
-        self.git("remote", "add", "origin", str(self.origin))
-        self.git("push", "--quiet", "origin", "main", "--tags")
+        self.add_origin()
         self.github = FakeGitHub(self.origin)
         patcher = mock.patch.object(release, "gh", self.github)
         patcher.start()

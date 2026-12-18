@@ -8,7 +8,9 @@ subcommand per step:
               has no byte-stack-v<version> tag yet, and refuse an existing tag
               on any other commit. It tags only a commit whose changelog opens
               with that version's entry and records every plugin PR since the
-              previous tag. A bump squash must also pass the diff guard.
+              previous tag. The version must match the planned bump. A bump
+              squash must also pass the diff guard. With --push, publish
+              the tag if origin lacks it, even if the tag exists locally.
               Writes tagged=true|false.
   prepare     Compute the next version from the Conventional Commits since the
               newest tag that change plugins/byte-stack/, build the release
@@ -263,11 +265,16 @@ def check_untagged_release(repo, version, sha):
         return
     previous_sha = verified_tag_commit(repo, previous[0], sha)
     end = release_base(repo, version, sha) or git(repo, "rev-parse", f"{sha}^")
-    pending = missed_commits(repo, previous[0], previous_sha) + commits_since(repo, previous_sha, end)
-    for commit, subject, _ in pending:
-        number = pr_number(subject)
-        if number is None:
-            raise ReleaseError(f"commit {commit} changes plugins/byte-stack/ but its subject names no PR as (#N)")
+    plan = plan_since_tag(repo, previous[0], previous_sha, end)
+    if plan is None or version != plan["next"]:
+        reason = (f"no commit since tag {previous[1]} changes plugins/byte-stack/" if plan is None
+                  else f"the commits since tag {previous[1]} call for {plan['next']}")
+        raise ReleaseError(
+            f"commit {sha} sets version {version}, but {reason}. Tag repair leaves {version} untagged. "
+            f"Check the commit, then tag {sha} as {TAG_PREFIX}{version} by hand"
+        )
+    for entry in plan["commits"]:
+        number = entry["pr"]
         if updater.find_recorded_pr(sections, number) is None:
             raise ReleaseError(
                 f"the {version} changelog at {sha} does not record PR #{number}, which changed plugins/byte-stack/ "
@@ -316,6 +323,11 @@ def plan_release(repo, head):
     if newest[0] != current:
         raise ReleaseError(f"the manifest version {current} does not match the newest tag {newest[1]}")
     base = verified_tag_commit(repo, current, head)
+    return plan_since_tag(repo, current, base, head)
+
+
+def plan_since_tag(repo, current, base, head):
+    """Plan the release through head, including commits missed by the release at base."""
     commits = missed_commits(repo, current, base) + commits_since(repo, base, head)
     if not commits:
         return None
@@ -599,19 +611,40 @@ def pr_text(plan):
     return title, body
 
 
+def push_missing_tag(repo, tag):
+    """Push a missing tag and refuse to replace a tag on another commit."""
+    ref = f"refs/tags/{tag}"
+    peeled = f"{ref}^{{}}"
+    output = git(repo, "ls-remote", "--tags", "origin", ref, peeled)
+    refs = {}
+    for line in output.splitlines():
+        sha, name = line.split("\t")
+        refs[name] = sha
+    remote = refs.get(peeled, refs.get(ref))
+    if remote is None:
+        git(repo, "push", "origin", ref)
+        print(f"Pushed {tag} to origin.")
+    elif remote != tag_commit(repo, tag):
+        raise ReleaseError(f"tag {tag} on origin points to a different commit")
+    else:
+        print(f"Tag {tag} exists on origin.")
+
+
 def cmd_tag_repair(args):
     target = tag_repair_target(args.root, args.head)
-    if target is None:
-        print(f"Tag {TAG_PREFIX}{shared_version(args.root, args.head)} exists.")
-        write_outputs(tagged="false")
-        return 0
-    version, sha = target
+    version, sha = target or (shared_version(args.root, args.head), None)
     tag = f"{TAG_PREFIX}{version}"
-    git(args.root, "tag", tag, sha)
+    if sha is not None:
+        git(args.root, "tag", tag, sha)
+        print(f"Tagged {sha} as {tag}.")
+    elif not args.push:
+        print(f"Tag {tag} exists.")
     if args.push:
-        git(args.root, "push", "origin", f"refs/tags/{tag}")
-    print(f"Tagged {sha} as {tag}.")
-    write_outputs(tagged="true", version=version)
+        push_missing_tag(args.root, tag)
+    if sha is None:
+        write_outputs(tagged="false")
+    else:
+        write_outputs(tagged="true", version=version)
     return 0
 
 
@@ -707,7 +740,7 @@ def parse_args(argv):
 
     repair = sub.add_parser("tag-repair", help="Tag the manifest version when it has no tag.")
     repair.add_argument("--head", required=True, type=checked(SHA_RE, "--head"), help="Commit on main to inspect.")
-    repair.add_argument("--push", action="store_true", help="Push the new tag to origin.")
+    repair.add_argument("--push", action="store_true", help="Push the tag if origin lacks it.")
 
     prepare = sub.add_parser("prepare", help="Build the release branch and open or update the bump PR.")
     prepare.add_argument("--base", required=True, type=checked(SHA_RE, "--base"), help="Commit on main to release.")
