@@ -497,14 +497,14 @@ def sed_lines(script):
 
 def stream_path(word):
     """True when word names /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N, or /proc/<anything>/fd/N, alone or inside a script
-    such as sed's `w /dev/stderr`. Inside a word the path must follow a space, =, a quote, > or <: after a sed delimiter, as in
-    `s#/dev/stderr#x#`, it is text."""
+    such as sed's `w /dev/stderr`. Inside a word the path must follow a space, =, a quote, >, < or &: after a sed delimiter, as in
+    `s#/dev/stderr#x#`, it is text. & covers the redirect >&/dev/stderr."""
     if "/dev/" not in word and "/proc/" not in word:
         return False
     p = word.split("=", 1)[-1]
     p = os.path.normpath(p[2:] if len(p) > 2 and p[0] == "-" and p[2] == "/" else p)
     return bool(re.fullmatch(r"/{1,2}(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/.+/fd/\d+)", p)
-                or re.search(r"(?:^|[\s=\"'<>])/(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/[^\s\"'`;|&)]+/fd/\d+)(?=$|[^A-Za-z0-9_./-])", word))
+                or re.search(r"(?:^|[\s=\"'<>&])/(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/[^\s\"'`;|&)]+/fd/\d+)(?=$|[^A-Za-z0-9_./-])", word))
 
 
 def join_continuations(cmd):
@@ -516,8 +516,12 @@ def join_continuations(cmd):
     # A backslash-newline inside double quotes stays: bash joins it, but the gate reads the lines apart, and a quote that runs
     # onto the next line makes shlex refuse that line (#179).
     eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
-    return re.sub(rf"""'[^'{eol}]*'?|"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?|#[^{eol}]*|\\\n|\\.""",
-                  lambda m: "" if m[0] == "\\\n" else m[0], cmd)
+    parts = [rf"'[^'{eol}]*'?",                       # single-quoted text, ended by its quote or the line break
+             rf'"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?',  # double-quoted text with escapes, ended the same way
+             rf"#[^{eol}]*",                          # a comment, to the line break
+             r"\\\n",                                 # a continuation: the only match removed
+             r"\\."]                                   # any other escaped character, kept
+    return re.sub("|".join(parts), lambda m: "" if m[0] == "\\\n" else m[0], cmd)
 
 
 def procsub(word):

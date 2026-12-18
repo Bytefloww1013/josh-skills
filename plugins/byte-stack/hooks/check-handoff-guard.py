@@ -678,6 +678,7 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a continued cat to stderr after a line separator in a quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md \\\n| tee /dev/stderr > /dev/null'),
                    ("a cat through a sed that writes to /dev/stderr, then to a file", "cat runs/task/report.md | sed -n 'w /dev/stderr' > /tmp/out.txt"),
                    ("a cat through sh -c to /dev/stderr, then to a file", "cat runs/task/report.md | sh -c 'cat >/dev/stderr' > /tmp/out.txt"),
+                   ("a cat through sh -c to >&/dev/stderr, then to a file", "cat runs/task/report.md | sh -c 'cat >&/dev/stderr' > /tmp/out.txt"),
                    ("a cat through an awk print to /dev/stderr, then to a file", "cat runs/task/report.md | awk '{print > \"/dev/stderr\"}' > /tmp/out.txt"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
