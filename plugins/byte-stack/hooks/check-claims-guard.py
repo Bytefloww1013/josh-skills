@@ -108,15 +108,16 @@ def main():
             ("", "--body-file", "a literal path", "`pwd`/b.md"),
             ("", "--title", "literal text", "$T"),
         ):
-            rc, reason, _ = run(f'{prefix}gh issue create {option} "{value}"')
+            rc, reason, out = run(f'{prefix}gh issue create {option} "{value}"')
             if not (rc == 0 and reason and f"{option} requires {kind}" in reason
                     and "can't read a shell variable or command substitution" in reason
                     and value not in reason and "plugins/cache/" not in reason
-                    and not re.search(r"(?<![\w.-])/", reason)
-                    and "scripts/assets.py resolve references claims.md" in reason
-                    and "scripts/assets.py resolve scripts check_claims.py" in reason
+                    and not re.search(r"(?<![\w.>-])/", reason)
+                    and '"<bmode directory>/scripts/assets.py" resolve references claims.md' in reason
+                    and '"<bmode directory>/scripts/assets.py" resolve scripts check_claims.py' in reason
                     and "--body-file <literal path>" in reason):
-                check(f"{prefix}{option} {value} needs portable recovery instructions", False)
+                check(f"{prefix}{option} {value} needs portable recovery instructions", False,
+                      f"rc={rc} reason={reason!r} out={out[:200]!r}")
         expect("piped -F - is denied", "printf 'x' | gh issue comment 3 -F -", True, "standard input")
         expect("sh -c post is checked", "bash -c \"gh pr comment 3 --body 'in 2.1.0'\"", True, "2.1.0")
         expect("env-prefixed post is checked", "GH_REPO=a/b gh pr comment 3 --body 'in 2.1.0'", True, "2.1.0")

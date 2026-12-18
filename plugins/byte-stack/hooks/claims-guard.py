@@ -177,9 +177,9 @@ def post_args(words):
 
 def refuse(label, lines):
     return (f"Claims gate refused `gh {label}`:\n" + "\n".join(f"- {line}" for line in lines) +
-            "\nUse the bmode skill's `python3 scripts/assets.py resolve references claims.md` to find the claims rules. "
+            "\nRun `python3 \"<bmode directory>/scripts/assets.py\" resolve references claims.md` to find the claims rules. "
             "Write the body to <file> and put one claim per fact in <file>.claims. "
-            "Find the checker with `python3 scripts/assets.py resolve scripts check_claims.py`. "
+            "Find the checker with `python3 \"<bmode directory>/scripts/assets.py\" resolve scripts check_claims.py`. "
             "Run `python3 <checker> <file>` until it passes, then post with `--body-file <literal path>`.")
 
 
