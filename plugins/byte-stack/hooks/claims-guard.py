@@ -177,8 +177,10 @@ def post_args(words):
 
 def refuse(label, lines):
     return (f"Claims gate refused `gh {label}`:\n" + "\n".join(f"- {line}" for line in lines) +
-            f"\nWrite the body to a file, put one claim per fact in <file>.claims (contract: {BMODE / 'references/claims.md'}), "
-            f"run `python3 {BMODE / 'scripts/check_claims.py'} <file>` until it passes, then post with --body-file <file>.")
+            "\nUse the bmode skill's `python3 scripts/assets.py resolve references claims.md` to find the claims rules. "
+            "Write the body to <file> and put one claim per fact in <file>.claims. "
+            "Find the checker with `python3 scripts/assets.py resolve scripts check_claims.py`. "
+            "Run `python3 <checker> <file>` until it passes, then post with `--body-file <literal path>`.")
 
 
 def check_file(checker, label, path, title, cwd):
@@ -214,7 +216,8 @@ def check_post(checker, label, flags, stage, bodies, cwd, literal=True):
     title = flags.get("title", "")
     title = expand(title, bodies, literal) if title else ""
     if not isinstance(title, str):  # None (computed) or a $(cat file) form: the hook can't scan it
-        return refuse(label, ["the title is computed by the shell, so the hook can't read it"])
+        return refuse(label, ["The title is computed. --title requires literal text. "
+                              "The hook can't read a shell variable or command substitution."])
     if "body_file" in flags:
         path = flags["body_file"]
         if path == "-":
@@ -223,7 +226,7 @@ def check_post(checker, label, flags, stage, bodies, cwd, literal=True):
                 return refuse(label, ["the body comes from standard input the hook can't read"])
             return check_inline(checker, label, stdin.translate(UNMARK), title, cwd)
         if OPAQUE.search(path):
-            return refuse(label, ["the body file path is computed by the shell"])
+            return refuse(label, ["--body-file requires a literal path. The hook can't read a shell variable or command substitution."])
         return check_file(checker, label, path.translate(UNMARK), title, cwd)
     if "body" in flags:
         body = expand(flags["body"], bodies, literal)
