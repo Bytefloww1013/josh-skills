@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.2
+
+- Make claims token extraction linear on long version tokens. <!-- #166 -->
+
 ## 1.7.1
 
 - Use the language-neutral placeholder path in every brief. <!-- #164 -->
