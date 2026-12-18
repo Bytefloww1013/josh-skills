@@ -433,8 +433,10 @@ def report_summary(path, cwd):
 
 
 def summary_command(path):
-    script = CHECK_REPORT if CHECK_REPORT.is_file() else "<bmode directory>/references/briefs/check-report.py"
-    return f"python3 {shlex.quote(str(script))} --summary {shlex.quote(str(path))}"
+    if CHECK_REPORT.is_file():
+        script = CHECK_REPORT
+        return f"python3 {shlex.quote(str(script))} --summary {shlex.quote(str(path))}"
+    return f"Read lines or use sed -n of the Summary section in {shlex.quote(str(path))}"
 
 
 def sed_lines(script):
@@ -496,7 +498,7 @@ def piped_lines(words):
 
 def report_reads(cmd):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
-    is what reaches it: a `sed -n` range, or the head, tail or count it is piped into (piped_lines); None when unbounded. A read
+    is what reaches it: a `sed -n` range, or the smallest cap of all head, tail or count stages in the pipeline that follows (piped_lines); None when unbounded. A read
     whose stdout goes to a file is left out."""
     for line in cmd.splitlines():
         try:
@@ -521,7 +523,23 @@ def report_reads(cmd):
                 last += 1
             if to_file or (last != n and stdout_to_file(segs[last][0])[1]):  # written to a file, not read into the context
                 continue
-            cap = piped_lines(segs[n + 1][0]) if sep in ("|", "|&") and n + 1 < len(segs) else None
+            
+            # Find the minimum cap of all pipe stages following this command segment
+            cap = None
+            if sep in ("|", "|&") and n + 1 < len(segs):
+                caps = []
+                curr_idx = n + 1
+                while curr_idx < len(segs):
+                    stage_cap = piped_lines(segs[curr_idx][0])
+                    if stage_cap is not None:
+                        caps.append(stage_cap)
+                    if curr_idx + 1 < len(segs) and segs[curr_idx][1] in ("|", "|&"):
+                        curr_idx += 1
+                    else:
+                        break
+                if caps:
+                    cap = min(caps)
+
             if words[:1] == ["cat"]:
                 for w in words[1:]:
                     if not w.startswith("-"):
