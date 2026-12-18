@@ -25,9 +25,10 @@ One script for every event (dispatches on hook_event_name):
   PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A report under a
                                  runs/ or reports/ folder with a valid ## Summary block (summary_block, as check-report.py): a
                                  whole-file Read is narrowed to the block, and a Bash cat or sed that prints more than
-                                 REPORT_SED_LINES lines of it (or has no numeric bound) is denied with the check-report.py --summary
-                                 command. A leading `cd DIR &&` moves where paths resolve; stdout sent to a file, or piped into wc,
-                                 rg -c, grep -c, or head or tail of REPORT_SED_LINES lines or fewer, doesn't count as printed.
+                                 REPORT_SED_LINES lines of it (or has no numeric bound) is denied. The guard suggests
+                                 check-report.py --summary when installed, or the Summary block's sed -n and Read ranges
+                                 when standalone. A leading `cd DIR &&` changes the working directory. Output sent to a file
+                                 is skipped. A pipeline takes the smallest limit only if every stage after the read is bounded.
 There is no update step and no Stop handler: a finished `-p` task never needed the compaction, and an interactive session's next
 prompt carries the notice.
 Context size is the last main-thread response's, counting only its last model iteration (an advisor call adds more; see
@@ -63,7 +64,8 @@ DEFER_MAX = 12         # and for at most this many requests: Claude Code has no 
 HEADROOM = 30_000      # and only this far below the model's hard limit (model window - 23000)
 # The skill the notices name: the plugin's own, namespaced, when this file is in the plugin (its parent folder holds
 # .claude-plugin/), else the project's copy. Not `handoff`, which a user-level skill of that name would outrank.
-SKILL = "byte-stack:byte-handoff" if (Path(__file__).resolve().parent.parent / ".claude-plugin").is_dir() else "byte-handoff"
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+SKILL = "byte-stack:byte-handoff" if (PLUGIN_ROOT / ".claude-plugin").is_dir() else "byte-handoff"
 STATE_DIR = Path.home() / ".claude" / "handoff-state"
 READ_ONLY = {"Read", "Grep", "Glob", "LS", "Skill", "ToolSearch", "ReadNotifications"}
 SHELL_OK = {"git", "mkdir", "date", "ls", "pwd", "cat", "head", "tail", "wc", "echo", "true", "test", "stat", "grep", "for", "done"}
@@ -77,7 +79,7 @@ REPORT_SED_LINES = 60   # the most lines of a report with a ## Summary block a B
 SUMMARY_MAX = 12        # lines in a ## Summary block, from its first non-blank line to its last (as check-report.py)
 NO_SUMMARY = "no ## Summary block"
 NOT_TEXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb"}
-CHECK_REPORT = Path(__file__).resolve().parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
+CHECK_REPORT = PLUGIN_ROOT / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
 
 
 def project_root(cwd):
@@ -432,9 +434,13 @@ def report_summary(path, cwd):
     return (p, lines, block) if isinstance(block, tuple) else None
 
 
-def summary_command(path):
-    script = CHECK_REPORT if CHECK_REPORT.is_file() else "<bmode directory>/references/briefs/check-report.py"
-    return f"python3 {shlex.quote(str(script))} --summary {shlex.quote(str(path))}"
+def summary_advice(path, block):
+    quoted = shlex.quote(str(path))
+    if CHECK_REPORT.is_file():
+        return (f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {quoted}. "
+                f"For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
+    first, last = block
+    return f"sed -n '{first},{last}p' {quoted}\nOr use Read with offset={first}, limit={last - first + 1}."
 
 
 def sed_lines(script):
@@ -448,55 +454,87 @@ def sed_lines(script):
     return total
 
 
-def stdout_to_file(words):
-    """(words without their redirections, True when stdout goes to a file: `>`, `>>`, `1>`, `&>`, `>&FILE`). shlex splits `2>` into
-    `2` and `>`, so a lone digit before the operator is its fd. `2>` alone, `2>&1` and `>&2` leave stdout in the context."""
-    kept, to_file, i = [], False, 0
+def strip_redirects(words):
+    """Return the command and stdout's last destination (file, fd, or None for no redirect).
+    shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
+    kept, stdout, i = [], None, 0
     while i < len(words):
         op = words[i]
-        if op in (">", ">>", ">|", "&>", "&>>", ">&"):
+        if op in (">", ">>", ">|", "&>", "&>>", ">&") or (op == "<&" and kept and kept[-1] == "1"):
             fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
             target = words[i + 1] if i + 1 < len(words) else ""
-            to_file |= op.startswith("&") or (fd == "1" and not (op == ">&" and (target.isdigit() or target == "-")))
+            if fd == "1" or op.startswith("&"):
+                stdout = "fd" if op in (">&", "<&") and (target.removesuffix("-").isdigit() or target == "-") else "file"
             i += 2
             continue
         kept.append(op)
         i += 1
-    return kept, to_file
+    return kept, stdout
+
+
+def only_stderr_to_file(words):
+    """True when every redirection in words sends stderr (fd 2) to a file, so stdout stays in the pipe."""
+    kept, seen, i = [], False, 0
+    while i < len(words):
+        op = words[i]
+        if op in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
+            target = words[i + 1] if i + 1 < len(words) else ""
+            # As in strip_redirects, the fd is the word kept before the operator, never an earlier redirect's target.
+            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith("&")):
+                return False
+            kept.pop()
+            seen, i = True, i + 2
+            continue
+        kept.append(op)
+        i += 1
+    return seen
 
 
 def piped_lines(words):
-    """Lines that reach the context from a read piped into words: 0 for `wc` or `rg -c`/`grep -c` (a count), N for `head` or `tail`
-    with -n N, -nN, -N or --lines=N (10 by default), 0 for a head or tail option this can't read (-c is bytes: allowed), None for
-    `tail -n +N` and every other consumer (they can print it all). No consumer (a `|` that ends the line): 0, not classified."""
+    """Return 0 for counts, the line limit for head or tail, or None for an unbounded or unknown stage."""
     if not words:
-        return 0
-    name = words[0]
-    if name == "wc" or name in ("rg", "grep") and any(w in ("-c", "--count") or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words[1:]):
-        return 0
+        return None
+    name, args = words[0], words[1:]
+    if name == "wc":
+        return 0 if all(re.fullmatch(r"-[clLmw]+|--(?:bytes|chars|lines|max-line-length|words)", w) for w in args) else None
+    if name in ("rg", "grep") and args:
+        *flags, pattern = args
+        if flags and flags[-1] in ("--", "-e", "--regexp"):
+            flags.pop()
+        elif pattern.startswith("-"):
+            return None
+        count = False
+        for flag in flags:
+            if flag != "--count" and not re.fullmatch(r"-[civFwEPxsq]+", flag):
+                return None
+            count |= "c" in flag
+        return 0 if count else None
     if name not in ("head", "tail"):
         return None
-    args = words[1:]
-    for i, w in enumerate(args):
-        if w in ("-n", "--lines"):
-            value = args[i + 1] if i + 1 < len(args) else ""
-        elif w.startswith("--lines="):
-            value = w[len("--lines="):]
-        elif re.fullmatch(r"-n\+?\d+", w) or re.fullmatch(r"-\d+", w):
-            value = w[2:] if w.startswith("-n") else w[1:]
-        elif w.startswith("-"):
-            return 0
+    if not args:
+        return 10
+    if len(args) == 2 and args[0] in ("-n", "--lines"):
+        value = args[1]
+    elif len(args) == 1:
+        arg = args[0]
+        if arg.startswith("--lines="):
+            value = arg[8:]
+        elif arg.startswith("-n"):
+            value = arg[2:]
+        elif arg.startswith("-") and arg[1:].isdecimal():
+            value = arg[1:]
         else:
-            continue
-        if value.startswith("+") and name == "tail":
             return None
-        return int(value.lstrip("+")) if value.lstrip("+").isdigit() else 0
-    return 10
+    else:
+        return None
+    if name == "head" and value.startswith("+"):
+        value = value[1:]
+    return int(value) if value.isdecimal() else None
 
 
 def report_reads(cmd):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
-    is what reaches it: a `sed -n` range, or the head, tail or count it is piped into (piped_lines); None when unbounded. A read
+    is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
     whose stdout goes to a file is left out."""
     for line in cmd.splitlines():
         try:
@@ -508,25 +546,40 @@ def report_reads(cmd):
         segs, seg = [], []
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";|&()"):
-                while seg and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0]) or seg[0] in ("rtk", "command")):
+                # shlex splits unquoted command substitutions at the opening parenthesis.
+                substitution = tok == "(" or any("$(" in w or "`" in w for w in seg)
+                while seg and (seg[0] in ("rtk", "command") or
+                               "=" in seg[0] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0])):
                     seg = seg[1:]
-                segs.append((seg, tok))
+                if tok.startswith(("|(", "|&(")):  # shlex groups the pipe with the opening parenthesis
+                    segs.append((seg, tok.split("(")[0], substitution))
+                    seg = []
+                segs.append((seg, tok, substitution))
                 seg = []
             else:
                 seg.append(tok)
-        for n, (words, sep) in enumerate(segs):
-            words, to_file = stdout_to_file(words)
-            last = n
-            while last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
-                last += 1
-            if to_file or (last != n and stdout_to_file(segs[last][0])[1]):  # written to a file, not read into the context
+        for n, (words, _, _) in enumerate(segs):
+            words, stdout = strip_redirects(words)
+            if stdout == "file" or not words or words[0] not in ("cat", "sed"):
                 continue
-            cap = piped_lines(segs[n + 1][0]) if sep in ("|", "|&") and n + 1 < len(segs) else None
-            if words[:1] == ["cat"]:
+            limits = []
+            last = n
+            destination = None
+            # A read sent to another fd bypasses the pipe, including any final file redirect.
+            while stdout != "fd" and last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
+                last += 1
+                stage, separator, substitution = segs[last]
+                plain, destination = strip_redirects(stage)
+                redirected = separator == "|&" or (plain != stage and not only_stderr_to_file(stage))
+                limits.append(None if redirected or substitution else piped_lines(plain))
+            if destination == "file":
+                continue
+            cap = min(limits) if limits and None not in limits else None
+            if words[0] == "cat":
                 for w in words[1:]:
                     if not w.startswith("-"):
                         yield "cat", w, cap
-            elif words[:1] == ["sed"]:
+            else:
                 quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
                 for w in rest:
                     if w in ("-n", "--quiet", "--silent"):
@@ -546,7 +599,8 @@ def report_reads(cmd):
                         files.append(w)
                 if not inplace:
                     lines = sed_lines(";".join(scripts)) if quiet else None
-                    lines = cap if lines is None else lines if cap is None else min(lines, cap)
+                    if limits:
+                        lines = cap if lines is None or cap is None else min(lines, cap)
                     for f in files:
                         yield "sed", f, lines
 
@@ -556,16 +610,16 @@ def gate_reads(data):
     tool, inp, cwd = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
     if tool == "Bash":
         cmd = str(inp.get("command", ""))
-        lead = re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", cmd)  # `cd DIR && ...`: paths after it are DIR's
+        lead = cmd.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", cmd)  # `cd DIR && ...`: paths after it are DIR's
         if lead:
             cwd, cmd = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), cmd[lead.end():]
         for kind, f, lines in report_reads(cmd):
             found = report_summary(f, cwd)
             if found and (lines is None or lines > REPORT_SED_LINES):
-                what = (("a whole-file cat" if kind == "cat" else "a sed with no numeric bound") if lines is None
+                what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
                         else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
                 return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
-                            f"{summary_command(found[0])}. For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
+                            f"{summary_advice(found[0], found[2])}")
         return False
     if tool != "Read" or not inp.get("file_path"):
         return False
