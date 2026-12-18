@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.1
+
+- Use the language-neutral placeholder path in every brief. <!-- #164 -->
+
 ## 1.7.0
 
 - Add takeover, file-pr, leaving-pr-comments and catch-up skills. <!-- #156 -->
