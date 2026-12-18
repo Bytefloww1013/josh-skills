@@ -82,11 +82,33 @@ CHECK_REPORT = PLUGIN_ROOT / "skills" / "bmode" / "references" / "briefs" / "che
 
 
 def project_root(cwd):
-    import subprocess
+    """(git top level, True), or (cwd, False) when git finds none, fails or takes over 5 seconds. Runs on most events, so it spawns
+    git with os.posix_spawnp: importing subprocess took about 7 ms, a quarter of a PostToolUse run (Dec 18 2026)."""
+    args = ["git", "-C", cwd, "rev-parse", "--show-toplevel"]
     try:
-        out = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
-        if out.returncode == 0:
-            return out.stdout.strip(), True
+        if not hasattr(os, "posix_spawnp"):  # Windows
+            import subprocess
+            out = subprocess.run(args, capture_output=True, text=True, timeout=5)
+            return (out.stdout.strip(), True) if out.returncode == 0 else (cwd, False)
+        import select
+        r, w = os.pipe()
+        try:
+            pid = os.posix_spawnp("git", args, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, w, 1),
+                                                                        (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
+        except OSError:
+            os.close(r)
+            raise
+        finally:
+            os.close(w)
+        out, done, end = b"", False, time.monotonic() + 5
+        with open(r, "rb", buffering=0) as f:
+            while not done and select.select([f], [], [], max(0, end - time.monotonic()))[0]:
+                chunk = f.read(65536)
+                out, done = out + chunk, not chunk
+        if not done:
+            os.kill(pid, 9)
+        if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0 and done:
+            return os.fsdecode(out).strip(), True
     except Exception:
         pass
     return cwd, False
