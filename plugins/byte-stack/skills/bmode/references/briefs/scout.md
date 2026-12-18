@@ -50,10 +50,10 @@ One short paragraph per question, numbered as asked: the direct answer, where th
 
 ### Finding N: <the behaviour or component, in a few words>
 
-- **Place:** `path/to/file.ts:START-END` (`Symbol`)
+- **Place:** `path/to/file:START-END` (`Symbol`)
 - **Related config or doc:** `path:lines`, or none
 
-```ts
+```
 <2 to 5 lines quoted from the file>
 ```
 

@@ -241,6 +241,16 @@ class AssetTests(unittest.TestCase):
             self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
 
+    def test_bundled_briefs_use_language_neutral_examples(self):
+        briefs = sorted((SKILLS / "bmode/references/briefs").rglob("*.md"))
+        self.assertTrue(briefs)
+        for path in briefs:
+            with self.subTest(brief=path.name):
+                brief = path.read_text(encoding="utf-8")
+                self.assertNotRegex(brief, r"path/to/file\.\w+")
+                # Plain fences, plus markdown, json and diff, are the only fence tags a brief may use.
+                self.assertNotRegex(brief, r"(?m)^`{3,}[ \t]*(?!(?:markdown|json|diff)[ \t]*$)[^`\s]")
+
     def test_delegation_reference_stops_a_replaced_delegate_before_reusing_its_worktree(self):
         text = (SKILLS / "bmode/references/subagents.md").read_text(encoding="utf-8")
         self.assertIn("cancel", text)

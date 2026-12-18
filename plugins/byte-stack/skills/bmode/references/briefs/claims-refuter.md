@@ -33,7 +33,7 @@ Reply in exactly this structure. It wraps the JSON list described above: one ent
 ## 1. Verdicts
 
 ```json
-[{ "index": 0, "digest": "<digest as given>", "verdict": "upheld", "evidence": "path/to/file.rs:12: what that line shows" }]
+[{ "index": 0, "digest": "<digest as given>", "verdict": "upheld", "evidence": "path/to/file:12: what that line shows" }]
 ```
 
 ## 2. Gaps
