@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.5.1
+
+- Skip saved logs and quiet clean asset checks. <!-- #148 -->
+
 ## 1.5.0
 
 - Add escalation and re-review gates to autopilot-full. <!-- #146 -->
