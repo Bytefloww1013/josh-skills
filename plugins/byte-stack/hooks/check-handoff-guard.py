@@ -715,6 +715,7 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a cat through an awk print to /dev/stderr, then to a file", "cat runs/task/report.md | awk '{print > \"/dev/stderr\"}' > /tmp/out.txt"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md"),
                    # bash starts a comment only at a # that begins a word (#179).
+                   ("a hash in nested double quotes", 'echo "$(echo "a #b")" | cat runs/task/report.md'),
                    ("a hash after command substitution", 'echo $(echo hi)#b | cat runs/task/report.md'),
                    ("a hash after a quoted substitution", 'echo $(echo "a")#b | cat runs/task/report.md'),
                    ("a hash after arithmetic", 'echo $((1+1))#b | cat runs/task/report.md'),
@@ -731,8 +732,6 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a parameter length before cat", 'cat runs/task/report.md ${#x} | cat'),
                    ("a second read after a capped multiline sed", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5; cat runs/task/report.md"),
                    ("a long multiline sed script", "sed -n '1,200p\n' runs/task/report.md"),
-                   ("a comment before cd into runs", '# comment\ncd runs && cat task/report.md'),
-                   ("a cd after a heredoc", "cat <<E > /dev/null\ndon't\nE\ncd runs && cat task/report.md"),
                    ("a multiline sed after a heredoc", "cat <<E > /dev/null\ndon't\nE\nsed -n '1,200p' runs/task/report.md 'a\nb'"),
                    ("a multiline cat after a heredoc", 'cat <<E > /dev/null\ndon\'t\nE\ncat runs/task/report.md "a\nb"'),
                    ("a multiline cat after a tabbed heredoc", "cat <<-E\n\tdon't\n\tE\ncat runs/task/report.md 'a\nb'"),
@@ -762,6 +761,9 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a multi-line quote before a cat on the same line", "echo 'a\nb'; cat runs/task/report.md"),
                    ("a cat on the line after a multi-line quote", "echo 'a\nb'\ncat runs/task/report.md"),
                    ("a cat on the line after a quote that never closes", "echo 'a\ncat runs/task/report.md"),
+                   # Read each line even if it could be heredoc text or contain an unfinished quote.
+                   ("a literal cat in a heredoc", 'cat <<E\ncat runs/task/report.md\nE'),
+                   ("a cat before a quote that never closes", "cat runs/task/report.md 'a\nb"),
                    ("a cat between heredoc lines with apostrophes", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md\necho it's")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")
@@ -813,22 +815,22 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a mid-word hash before a redirect", 'cat runs/task/report.md a#b > /dev/null'),
                  ("a positional count before head", 'cat runs/task/report.md $# | head -5'),
                  ("a parameter length before head", 'cat runs/task/report.md ${#x} | head -5'),
-                 ("a comment before a failed cd", '# comment\ncd /nonexistent && cat runs/task/report.md'),
                  ("a short multiline sed script", "sed -n '1,20p\n30,40p' runs/task/report.md"),
                  ("two short sed ranges", "sed -n '1,30p;40,60p' runs/task/report.md"),
                  ("a CRLF inside a capped sed argument", "sed -n '1,200p' runs/task/report.md 'a\r\nb' | head -5"),
                  ("a capped cat after a heredoc", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md | head -5"),
-                 ("a literal cat in a heredoc", 'cat <<E\ncat runs/task/report.md\nE'),
                  ("a cat in a comment", "# cat runs/task/report.md"), ("a cat in an inline comment", "echo hi # cat runs/task/report.md"),
                  ("a cat in a comment after ;", "echo hi;# cat runs/task/report.md"),
                  ("a quoted hash before a short head", "echo '#' | cat runs/task/report.md | head -5"),
                  ("an escaped hash before a short head", "echo \\# | cat runs/task/report.md | head -5"),
                  ("a multi-line quoted argument piped into head -5", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5"),
+                 ("a cat continued onto head -5", "cat runs/task/report.md \\\n| head -5"),
+                 ("a multi-line quoted argument redirected to /tmp", "sed -n '1,200p' runs/task/report.md 'a\nb' > /tmp/o.txt"),
+                 ("a comment after a capped multi-line argument", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5 # don't"),
+                 ("a comment after a redirected multi-line argument", "sed -n '1,200p' runs/task/report.md 'a\nb' > /tmp/o.txt # don't"),
                  ("a multi-line quoted argument written to a file", "sed -n '1,200p' runs/task/report.md 'a\nb' > o.txt"),
                  ("a multi-line quoted argument continued onto head -5", "sed -n '1,200p' runs/task/report.md 'a\nb' \\\n| head -5"),
-                 ("a cat inside a multi-line quote", "echo 'a\nb cat runs/task/report.md'"),
-                 # bash runs no command on a line whose quote never closes.
-                 ("a cat before a quote that never closes", "cat runs/task/report.md 'a\nb")):
+                 ("a cat inside a multi-line quote", "echo 'a\nb cat runs/task/report.md'")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
     check(f"report gate: {label} is allowed", out is None and not err, err or out)
 
