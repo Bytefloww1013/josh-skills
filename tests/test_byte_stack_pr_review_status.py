@@ -219,6 +219,15 @@ class CheckRunRollupTests(StatusTest):
                 self.assertIn("checks still running: review", out)
                 self.assertNotIn("checks failed", out)
 
+    def test_newer_queued_run_without_start_time_blocks(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("review", None, workflow="review", started_at=None, database_id=2, status="QUEUED"),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks still running: review", out)
+
     def test_same_check_name_in_different_workflows_is_kept(self):
         pr = pull_request()
         contexts(pr)["nodes"] += [

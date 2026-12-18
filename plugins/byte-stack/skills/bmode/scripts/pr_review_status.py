@@ -110,13 +110,13 @@ def check_key(run):
 
 
 def latest_check_runs(nodes):
-    """Return the latest CheckRun per check key, by start time then databaseId, as {key: run}."""
+    """Return the latest CheckRun per check key, by databaseId (a newer run, even queued, has a higher one) then start time."""
     latest = {}
     for run in nodes:
         if run.get("__typename") != "CheckRun":
             continue
         key = check_key(run)
-        order = (run.get("startedAt") or "", run.get("databaseId") or 0)
+        order = (run.get("databaseId") or 0, run.get("startedAt") or "")
         if key not in latest or order > latest[key][0]:
             latest[key] = (order, run)
     return {key: run for key, (_, run) in latest.items()}
