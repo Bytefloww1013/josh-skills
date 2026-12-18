@@ -196,14 +196,24 @@ class AssetTests(unittest.TestCase):
         rules = brief.split("## Reviewer rules", 1)[1].split("\n## ", 1)[0]
         numbers = [int(line.split(".", 1)[0]) for line in rules.splitlines() if line[:1].isdigit()]
         self.assertEqual(numbers, list(range(1, 7)))
-        self.assertIn("CODING_STANDARDS.md", rules)
+        standards = ("CODING_STANDARDS.md", "AGENTS.md", "docs/standards.md")
+        self.assertEqual([rules.index(name) for name in standards], sorted(rules.index(name) for name in standards))
+        self.assertNotIn("file.ts", brief)
+        self.assertNotIn("```ts", brief)
         data = self.temp / "values.json"
         data.write_text(json.dumps({"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "REPO_ROOT": str(self.repo), "BASE": "base",
                                      "HEAD": "head", "GOAL": "goal", "ISSUE": "none", "EXTRA_CONSTRAINTS": "none"}))
         output = self.run_command([sys.executable, "-I", self.bundle / "references/briefs/fill-brief.py", "reviewer",
                                    "--values", data], self.nested)
-        self.assertIn("CODING_STANDARDS.md", output)
+        for name in standards:
+            self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
+
+    def test_delegation_reference_stops_a_replaced_delegate_before_reusing_its_worktree(self):
+        text = (SKILLS / "bmode/references/subagents.md").read_text(encoding="utf-8")
+        self.assertIn("cancel", text)
+        self.assertIn("reuse its worktree", text)
+        self.assertIn("new checkout", text)
 
     def test_every_brief_tells_delegates_to_write_rerunnable_probes(self):
         rule = "takes the checkout path as its first argument"
