@@ -267,8 +267,12 @@ def check_untagged_release(repo, version, sha):
     end = release_base(repo, version, sha) or git(repo, "rev-parse", f"{sha}^")
     plan = plan_since_tag(repo, previous[0], previous_sha, end)
     if plan is None or version != plan["next"]:
-        expected = previous[0] if plan is None else plan["next"]
-        raise ReleaseError(f"manifest version {version} does not match expected {expected}")
+        reason = (f"no commit since tag {previous[1]} changes plugins/byte-stack/" if plan is None
+                  else f"the commits since tag {previous[1]} call for {plan['next']}")
+        raise ReleaseError(
+            f"commit {sha} sets version {version}, but {reason}. Tag repair leaves {version} untagged. "
+            f"Check the commit, then tag {sha} as {TAG_PREFIX}{version} by hand"
+        )
     for entry in plan["commits"]:
         number = entry["pr"]
         if updater.find_recorded_pr(sections, number) is None:

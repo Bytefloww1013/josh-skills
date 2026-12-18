@@ -372,13 +372,13 @@ class TagRepairTests(RepoCase):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
         self.change("feat: add (#2)")
         self.bump_commit("1.0.1", "chore: hand bump (#3)", [2])
-        self.assert_repair_refused("manifest version 1.0.1 does not match expected 1.1.0")
+        self.assert_repair_refused("sets version 1.0.1, but the commits since tag byte-stack-v1.0.0 call for 1.1.0")
         self.assertEqual(self.git("tag", "--list", "byte-stack-v1.0.1"), "")
 
     def test_repair_refuses_a_bump_without_pending_plugin_changes(self):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
         self.bump_commit("1.1.0", "chore: hand bump (#2)", [2])
-        self.assert_repair_refused("manifest version 1.1.0 does not match expected 1.0.0")
+        self.assert_repair_refused("sets version 1.1.0, but no commit since tag byte-stack-v1.0.0 changes plugins/byte-stack/")
 
     def test_repair_refuses_a_version_without_its_changelog_entry(self):
         self.git("tag", "byte-stack-v1.0.0", self.v1)
