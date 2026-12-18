@@ -8,7 +8,7 @@ Usage: fill-brief.py <template>
 A template is a .md file beside this script other than shared-rules.md: scout, reviewer, implementor, and the briefs for one
 skill's agents (docs-review-finder, docs-review-refuter, gen-issue-decider). Each one's first line names its policy role.
 
-Fills BASE_SHA, START, EXPECTED_HEAD, CARRY_DIR, BMODE_DIR and READ_CAP (and REPO_ROOT for every template but reviewer) when
+Fills BASE_SHA, START, EXPECTED_HEAD, CARRY_DIR and READ_CAP (and REPO_ROOT for every template but reviewer) when
 not given, inlines shared-rules.md as SHARED_RULES, and uses the tools available in the target checkout. FINDINGS takes the path of
 quote-checked findings (or its JSON) and keeps only each finding's index, doc and code: the refuter never sees the rest.
 Exits 1 on a placeholder left unfilled or a value no template uses. Prints the brief, and writes it to --out (default
@@ -53,7 +53,6 @@ KEYS = {
     "PLAN_PATH": "absolute path to the plan, or 'none: the spec below is the plan'",
     "SPEC": "exact changes: paths, symbols, invariants, target behaviour, from scout or reviewer evidence",
     "OWNED_FILES": "files or one narrow folder the implementor may change",
-    "BMODE_DIR": "absolute path of the coordinator's byte-stack skills/bmode folder (default: the one holding this script)",
     "PLAYBOOK": "feature.md, bug-fix.md or refactoring.md",
     "EXTRA_CONSTRAINTS": "task-specific limits, or 'none'. For a reviewer brief, omit implementor persuasion and self-assessment.",
     "BUNDLE": "absolute path of the documentation and source bundle",
@@ -109,7 +108,7 @@ def main():
     text = template.replace("{{SHARED_RULES}}", shared.strip())
     used = set(TOKEN.findall(text))
     defaults = {"READ_CAP": "40", "START": "new", "CARRY_DIR": "none",
-                "BMODE_DIR": str(HERE.parents[1]), "CODEGRAPH_LINE": "Use the checkout's available search tools."}
+                "CODEGRAPH_LINE": "Use the checkout's available search tools."}
     for key, value in defaults.items():
         if key in used:
             values.setdefault(key, value)

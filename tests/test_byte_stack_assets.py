@@ -666,6 +666,38 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(self.temp / "missing.json"), code=2)
         self.run_assets(old_skill / "scripts" / "assets.py", "check", "--scan", str(self.temp / "missing-dir"), code=2)
 
+    def test_filled_implementor_brief_passes_scan_without_pinned_path(self):
+        cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
+        plugin, skill = self.make_plugin_root(cache_base, "171f80800625", include_pr_check=True)
+        self.write_claude_registry(plugin, "171f80800625", "171f808006254814a8a77f69aa0a065afb9bb9")
+        checkout = self.temp / "checkout"
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixture", "--allow-empty"], cwd=checkout, check=True)
+        run_dir = self.temp / "implementor-run"
+        values = self.temp / "implementor.json"
+        values.write_text(json.dumps({
+            "TASK_ID": "fixture",
+            "RUN_DIR": str(run_dir),
+            "BRANCH": "fix/fixture",
+            "PLAYBOOK": "bug-fix.md",
+            "ISSUE_NUMBER": "1",
+            "DOOR": "two-way door",
+            "PLAN_PATH": "none: the spec below is the plan",
+            "SPEC": "fixture",
+            "OWNED_FILES": "tests",
+            "EXTRA_CONSTRAINTS": "none",
+        }), encoding="utf-8")
+        fill = skill / "references/briefs/fill-brief.py"
+        result = subprocess.run([sys.executable, "-I", str(fill), "implementor", "--values", str(values)],
+                                cwd=checkout, env=self.base_env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        brief = run_dir / "brief.md"
+        self.assertNotIn("plugins/cache/", brief.read_text(encoding="utf-8"))
+        raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--scan", str(run_dir), "--json")
+        self.assertEqual(json.loads(raw)["pinned_paths"], [])
+
     def test_saved_check_log_is_scanned_only_when_named(self):
         cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         _, skill = self.make_plugin_root(cache, "2.4.0")
