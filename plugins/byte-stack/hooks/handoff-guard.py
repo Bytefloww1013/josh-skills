@@ -83,7 +83,7 @@ CHECK_REPORT = PLUGIN_ROOT / "skills" / "bmode" / "references" / "briefs" / "che
 
 def project_root(cwd):
     """(git top level, True), or (cwd, False) when git finds none, fails or takes over 5 seconds. Runs on most events, so it spawns
-    git with os.posix_spawnp: importing subprocess took about 7 ms, a quarter of a PostToolUse run (Dec 18 2026)."""
+    git with os.posix_spawnp: importing subprocess took 5 to 7 ms, about a quarter of a PostToolUse run (Dec 18 2026)."""
     args = ["git", "-C", cwd, "rev-parse", "--show-toplevel"]
     try:
         if not hasattr(os, "posix_spawnp"):  # Windows
@@ -92,23 +92,34 @@ def project_root(cwd):
             return (out.stdout.strip(), True) if out.returncode == 0 else (cwd, False)
         import select
         r, w = os.pipe()
-        try:
-            pid = os.posix_spawnp("git", args, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, w, 1),
-                                                                        (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
-        except OSError:
-            os.close(r)
-            raise
-        finally:
-            os.close(w)
-        out, done, end = b"", False, time.monotonic() + 5
-        with open(r, "rb", buffering=0) as f:
-            while not done and select.select([f], [], [], max(0, end - time.monotonic()))[0]:
+        with open(r, "rb", buffering=0) as f:  # closes r on every path
+            try:
+                pid = os.posix_spawnp("git", args, os.environ, setsigdef=(13, 25),  # SIGPIPE, SIGXFSZ: restored as subprocess does
+                                      file_actions=[(os.POSIX_SPAWN_DUP2, w, 1), (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)])
+            finally:
+                os.close(w)
+            out, done, end = b"", False, time.monotonic() + 5
+            while not done and (left := end - time.monotonic()) > 0 and select.select([f], [], [], left)[0]:
                 chunk = f.read(65536)
                 out, done = out + chunk, not chunk
-        if not done:
+        status = None
+        while status is None and done and time.monotonic() < end:  # git closed stdout: give it the rest of the 5 seconds to exit
+            try:
+                got, st = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:  # SIGCHLD ignored: no status to read, so take 0, as subprocess does
+                got, st = pid, 0
+            if got:
+                status = st
+            else:
+                time.sleep(0.0001)
+        if status is None:
             os.kill(pid, 9)
-        if os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0 and done:
-            return os.fsdecode(out).strip(), True
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+        elif os.waitstatus_to_exitcode(status) == 0:
+            return out.decode().strip(), True  # strict UTF-8, as text=True read it; an error falls back below
     except Exception:
         pass
     return cwd, False
@@ -495,11 +506,14 @@ def stream_path(word):
 
 
 def join_continuations(cmd):
-    """Remove backslash line continuations outside quotes and comments. report_reads lexes each line on its own with shlex,
-    so quotes and comments end at the line's end here too, and an unquoted # starts a comment, also mid-word."""
+    """Remove backslash-newline continuations outside quotes and comments; bash joins no other line ending. report_reads lexes
+    each line of str.splitlines on its own with shlex, so quotes and comments end at each of its line breaks here too, and an
+    unquoted # starts a comment, also mid-word."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    return re.sub(r"""'[^'\n]*'?|"(?:\\.|[^"\\\n])*\\?"?|#.*|\\\r?\n|\\.""", lambda m: "" if m[0] in ("\\\n", "\\\r\n") else m[0], cmd)
+    eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
+    return re.sub(rf"""'[^'{eol}]*'?|"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?|#[^{eol}]*|\\\n|\\.""",
+                  lambda m: "" if m[0] == "\\\n" else m[0], cmd)
 
 
 def strip_redirects(words):
@@ -508,12 +522,12 @@ def strip_redirects(words):
     kept, stdout, i = [], None, 0
     while i < len(words):
         op = words[i]
-        if op.startswith((">(", "<(")):
+        if op in (">(", "<("):  # shlex splits an unquoted >(...) after its >( ; a quoted ">(x)" is a plain word
             return kept, "procsub"
         if op in (">", ">>", ">|", "&>", "&>>", ">&") or (op == "<&" and kept and kept[-1] == "1"):
             fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
             target = words[i + 1] if i + 1 < len(words) else ""
-            if target.startswith((">(", "<(")):
+            if target in (">(", "<("):
                 return kept, "procsub"
             if fd == "1" or op.startswith("&"):
                 stdout = (None if not target
@@ -586,7 +600,7 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
-def report_reads(cmd, joined=False):
+def report_reads(cmd, joined=False, trim=True):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
     is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
     whose stdout goes to a file is left out unless a stage redirects stdout to a stream, passes a stream path, or uses a substitution."""
@@ -594,7 +608,7 @@ def report_reads(cmd, joined=False):
         cmd = join_continuations(cmd)
     import shlex
     for line in cmd.splitlines():
-        if (len(line) - len(line.rstrip("\\"))) % 2:  # bash reads a lone backslash at the end as nothing; shlex refuses the line
+        if trim and (len(line) - len(line.rstrip("\\"))) % 2:  # shlex refuses a line ending in a lone backslash: drop it to read the rest
             line = line[:-1]
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -678,18 +692,22 @@ def gate_reads(data):
         cmd = str(inp.get("command", ""))
         if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
             return False
-        cmd = join_continuations(cmd)
-        lead = cmd.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", cmd)  # `cd DIR && ...`: paths after it are DIR's
-        if lead:
-            import shlex
-            cwd, cmd = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), cmd[lead.end():]
-        for kind, f, lines in report_reads(cmd, joined=True):
-            found = report_summary(f, cwd)
-            if found and (lines is None or lines > REPORT_SED_LINES):
-                what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
-                        else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
-                return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
-                            f"{summary_advice(found[0], found[2])}")
+        joined = join_continuations(cmd)
+        # The joined command, and when the join changed it, each line on its own as main read it: bash may not join where the
+        # gate did, as after `time \` or a line break inside a quote, so a read either way is gated.
+        for text, trim in [(joined, True)] + ([(cmd, False)] if joined != cmd else []):
+            here = cwd
+            lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)  # `cd DIR && ...`: paths after it are DIR's
+            if lead:
+                import shlex
+                here, text = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), text[lead.end():]
+            for kind, f, lines in report_reads(text, joined=True, trim=trim):
+                found = report_summary(f, here)
+                if found and (lines is None or lines > REPORT_SED_LINES):
+                    what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
+                            else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
+                    return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
+                                f"{summary_advice(found[0], found[2])}")
         return False
     if tool != "Read" or not inp.get("file_path"):
         return False

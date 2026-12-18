@@ -662,6 +662,14 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a sed after a continued single quote across lines", "python3 -c 'a\nb' \\\n; sed -n '1,200p' runs/task/report.md"),
                    ("a cat after a continued double quote across lines", 'echo "a\nb" \\\n&& cat runs/task/report.md'),
                    ("a cat ending in a lone backslash", "cat runs/task/report.md \\"),
+                   ("a cat continued after time", "time \\\ncat runs/task/report.md"),
+                   ("a sed continued after timeout", "timeout 5 \\\n  sed -n '1,200p' runs/task/report.md"),
+                   ("a cat continued after a backtick command", "`true` \\\ncat runs/task/report.md"),
+                   ("a cat after a backslash CRLF, which bash does not join", "echo x \\\r\ncat runs/task/report.md"),
+                   ("a cat after a vertical tab in a continued quote", "echo 'a\x0bb' \\\n; cat runs/task/report.md"),
+                   ("a cat after a line separator in a continued quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md'),
+                   ("a cat with a quoted >( word before the report", 'cat ">(foo)" runs/task/report.md'),
+                   ("a continued cat after a heredoc with an apostrophe", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md \\\n| cat"),
                    ("a continued cd before cat", "cd runs \\\n&& cat task/report.md")):
     out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
     reason = hso(out).get("permissionDecisionReason", "")
