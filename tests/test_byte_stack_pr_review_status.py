@@ -65,14 +65,13 @@ def contexts(pr):
 
 def check_run(name, conclusion="SUCCESS", workflow=None, workflow_id=1, event="push",
               started_at="2026-12-04T10:00:00Z", database_id=1, app="github-actions", status="COMPLETED",
-              workflow_run_id=None, run_attempt=1):
+              workflow_run_id=None):
     suite = {"app": {"slug": app}}
     if workflow is not None:
         suite["workflowRun"] = {
             "databaseId": database_id if workflow_run_id is None else workflow_run_id,
-            "runAttempt": run_attempt,
             "event": event,
-            "workflow": {"id": workflow_id, "name": workflow},
+            "workflow": {"id": workflow_id},
         }
     return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
             "startedAt": started_at, "databaseId": database_id, "checkSuite": suite}
@@ -253,6 +252,15 @@ class CheckRunRollupTests(StatusTest):
         ]
         self.run_status(pr, code=0)
 
+    def test_actions_run_without_workflow_run_is_never_deduplicated(self):
+        pr = pull_request()
+        contexts(pr)["nodes"] += [
+            check_run("verify", "FAILURE", started_at="2026-12-04T10:01:00Z", database_id=1),
+            check_run("verify", "SUCCESS", started_at="2026-12-04T10:05:00Z", database_id=2),
+        ]
+        out = self.run_status(pr, code=1).stdout
+        self.assertIn("checks failed: verify (failure)", out)
+
     def test_missing_and_null_fields_still_classify(self):
         pr = pull_request()
         no_suite = {"__typename": "CheckRun", "name": "deploy", "status": "COMPLETED", "conclusion": "FAILURE",
@@ -312,9 +320,9 @@ class CheckRunRollupTests(StatusTest):
         pr = pull_request()
         contexts(pr)["nodes"] += [
             check_run("review", "FAILURE", workflow="review", started_at="2026-12-04T10:01:00Z",
-                      database_id=1, workflow_run_id=10, run_attempt=1),
+                      database_id=1, workflow_run_id=10),
             check_run("review", "SUCCESS", workflow="review", started_at="2026-12-04T10:02:00Z",
-                      database_id=2, workflow_run_id=10, run_attempt=1),
+                      database_id=2, workflow_run_id=10),
         ]
         out = self.run_status(pr, code=1).stdout
         self.assertIn("checks failed: review (failure)", out)

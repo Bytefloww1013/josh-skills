@@ -32,8 +32,8 @@ query($owner: String!, $name: String!, $number: Int!) {
           nodes {
             __typename
             ... on CheckRun {
-              name status conclusion startedAt databaseId
-              checkSuite { app { slug } workflowRun { databaseId runAttempt event workflow { id name } } }
+              name status conclusion databaseId
+              checkSuite { app { slug } workflowRun { databaseId event workflow { id } } }
             }
             ... on StatusContext { context state }
           }
@@ -106,7 +106,10 @@ def skipped(run):
 
 
 def check_key(run):
-    """Identify a CheckRun across reruns: workflow id, event and name, or app slug and name; else None."""
+    """Identify a CheckRun across reruns: workflow id, event and name, or app slug and name; else None.
+
+    An Actions run with no workflow run has no key: its app slug alone would merge different workflows.
+    """
     suite = run.get("checkSuite") or {}
     workflow_run = suite.get("workflowRun") or {}
     workflow = workflow_run.get("workflow") or {}
@@ -114,24 +117,25 @@ def check_key(run):
     name = run.get("name", "")
     if workflow:
         return ("workflow", workflow.get("id"), workflow_run.get("event") or "", name)
-    if app.get("slug"):
+    if app.get("slug") and app["slug"] != "github-actions":
         return ("app", app["slug"], name)
     return None
 
 
 def attempt_key(run):
-    """The workflow run attempt a CheckRun belongs to; any other CheckRun is alone in its attempt."""
+    """The workflow run a CheckRun belongs to. GitHub keeps all attempts of a run in one check suite and lists
+    only the latest attempt's CheckRuns in the rollup. Any other CheckRun is alone."""
     workflow_run = ((run.get("checkSuite") or {}).get("workflowRun") or {})
     if workflow_run.get("workflow"):
-        return (workflow_run.get("databaseId"), workflow_run.get("runAttempt"))
+        return (workflow_run.get("databaseId"),)
     return (id(run),)
 
 
 def current_check_runs(nodes):
     """Return the ids of the CheckRuns to judge.
 
-    A run with no key or no databaseId is judged on its own. Per key, the winning attempt holds the highest
-    CheckRun databaseId among runs that do not skip; every CheckRun of that key in that attempt counts, so
+    A run with no key or no databaseId is judged on its own. Per key, the winning workflow run holds the highest
+    CheckRun databaseId among runs that do not skip; every CheckRun of that key in that workflow run counts, so
     sibling jobs with one name all report. A skipped run never replaces another run.
     """
     runs = [run for run in nodes if run.get("__typename") == "CheckRun"]
