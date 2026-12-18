@@ -54,18 +54,24 @@ ADVISORY = re.compile(r"\b(?:RUSTSEC-\d{4}-\d{4}|CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-
 # Reserve two dots for ranges so an invalid endpoint cannot pass as punctuation.
 UNIT_END = r"""(?:\Z|[\s,;:)\]}!?'"`‘’“”]|\.(?![\w.]))"""
 # Percentages, times and byte counts can take a rate denominator.
-RATE_UNIT = r"(?:%|[mu\u00b5\u03bcn]?s|[KMG]i?B)(?:/(?:s|ms|op|req|sec|call|iter))?"
+RATE_UNIT = r"(?:%|[mu\u00b5\u03bcn]?s|[KMG]i?B)"
 # Multipliers stand alone.
-UNIT_BODY = rf"(?:{RATE_UNIT}|[x×])"
+MULTIPLIER = r"[x×]"
+# A unit follows a digit, possibly after one space. A prerelease can end in a letter or dot, so check any digit-hyphen.
+MAY_HAVE_UNIT = re.compile(rf"\d(?:-| ?(?:{RATE_UNIT}|{MULTIPLIER}))")
+# Only rate units allow a denominator.
+UNIT_BODY = rf"(?:{RATE_UNIT}(?:/(?:s|ms|op|req|sec|call|iter))?|{MULTIPLIER})"
 # The second endpoint needs its own unit, even for an integer.
 RANGE_END = rf"(?:[-–]|\.\.)\d+(?:\.\d+)? ?{UNIT_BODY}"
-# Both version lookaheads require the whole measurement to end here.
+# A unit or range must end at a measurement boundary.
 UNIT = rf"{UNIT_BODY}(?:{RANGE_END})?{UNIT_END}"
-VERSION = re.compile(
-    rf"(?<![\w.])(?!\d+\.\d+ ?{UNIT})"
-    r"v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"
-    rf"(?:(?![\w.]*\w)|(?={UNIT}))"  # An attached unit can still follow v1.2 or 1.2.3.
-)
+# The numeric parts can have a v prefix and a prerelease suffix.
+VERSION_BODY = r"(?<![\w.])v?\d+(?:\.\d+)+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?"
+# A word after any number of dots continues the identifier.
+VERSION_END = r"(?!\.*\w)"
+VERSION = re.compile(VERSION_BODY + VERSION_END)
+# Compile the unit check only when needed. Try it first because a space or % also satisfies VERSION_END.
+VERSION_WITH_UNIT = rf"{VERSION_BODY}(?:(?= ?(?P<unit>{UNIT}))|{VERSION_END})"
 SHA = re.compile(r"(?<![\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])")
 ISSUE_REF = re.compile(r"(?<![\w&#/])#\d+\b")
 CROSS_REF = re.compile(r"(?<![\w./-])[\w.-]+/[\w.-]+#\d+\b")  # owner/repo#N
@@ -131,12 +137,19 @@ def tokens(text, kinds=FILE_KINDS, names=frozenset()):
                 found.append((kind, token))
             text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
 
+    def keep_version(m):
+        # Only a bare two-part decimal can be a measurement.
+        if m.lastgroup == "unit" and re.fullmatch(r"\d+\.\d+", m[0]):
+            return False
+        return not re.match(r":\d", text[m.end():m.end() + 2])  # not host:port
+
     take("url", URL)
     take("path:line", PLACE, lambda m: "/" in m.group(1) or m.group(2).lower() not in HOST_SUFFIXES)
     take("path:line", DIR_PLACE)
     take("path:line", BARE_PLACE, lambda m: m.group(1) in names)
     take("advisory", ADVISORY)
-    take("version", VERSION, lambda m: not re.match(r":\d", text[m.end():m.end() + 2]))  # not host:port
+    version = re.compile(VERSION_WITH_UNIT) if MAY_HAVE_UNIT.search(text) else VERSION
+    take("version", version, keep_version)
     take("sha", SHA)
     take("#N", CROSS_REF)
     take("#N", ISSUE_REF)

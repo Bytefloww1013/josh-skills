@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -306,6 +307,21 @@ class CheckerTests(Fixture):
         for version in ("1.2-rc1", "v1.2-rc1", "1.2.3-rc1"):
             for suffix in ("%", " ms", "μs", "×"):
                 self.assertVersions(version + suffix, version)
+
+    def test_prerelease_backtracks_to_a_complete_unit(self):
+        self.assertEqual(claims.tokens("1.2-rcms..٢s"), [("version", "1.2-rcm")])
+        self.assertEqual(claims.tokens("1.2-rcµs"), [("version", "1.2-rc")])
+        rng = random.Random(138)
+        for _ in range(64):
+            version = rng.choice(("1.2", "v1.2", "1.2.3"))
+            tag = rng.choice(("-rc", "-rc.1", "-beta", "-a."))
+            unit = rng.choice(("s", "KB", "MiB", "x", "µs", "μs"))
+            # A non-ASCII digit can start the second endpoint but cannot extend the prerelease.
+            tail = unit + ".." + rng.choice(("٢", "३", "４")) + rng.choice(("s", " ms/op", "×", "%"))
+            text = version + tag + tail
+            with self.subTest(text=text):
+                self.assertEqual(claims.tokens(text), [("version", version + tag)])
+                self.assertEqual(claims.tokens(text + ".bak"), [("version", version)])
 
     def test_tokens_keep_ambiguous_decimals(self):
         for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more", " MB_max", "  GB", " kB",
