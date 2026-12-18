@@ -50,6 +50,9 @@ Common flags for `run`:
 - `--quick` runs every group except `SUITE`.
 - `--no-update` prints the verdict and skips writing `baseline.json` even when marks improve.
 - `--src DIR` benchmarks an alternate `plugins/byte-stack` directory.
+  If Git tracks files in `DIR`, the scan uses their working tree contents and skips untracked and ignored files.
+  Run `git add` on new files to include them in the benchmark.
+  If Git tracks no files in `DIR`, the scan uses the directory as is.
 - `--json` prints the structured report as JSON.
 
 ## Categories and scoring

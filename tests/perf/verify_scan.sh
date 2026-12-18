@@ -204,10 +204,21 @@ echo "  PASS V3 fingerprint mismatch"
 
 echo "==> Preparing scratch copy with time.sleep(0.050) in init.py"
 DELAYED_SRC="${WORK}/delayed-byte-stack"
-cp -r "${PLUGIN_SRC}" "${DELAYED_SRC}"
-python3 - "${DELAYED_SRC}/skills/init/scripts/init.py" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
+python3 - "${SCRIPT_DIR}" "${PLUGIN_SRC}" "${DELAYED_SRC}" <<'PY'
+import pathlib, shutil, sys
+perf_dir, src, dest = map(pathlib.Path, sys.argv[1:])
+sys.path.insert(0, str(perf_dir))
+import fixtures
+
+try:
+    staged = fixtures.tracked_plugin(src, dest.parent)
+except fixtures.FixtureError as exc:
+    sys.exit(f"perf scan error: {exc}")
+if staged == src:
+    shutil.copytree(src, dest, symlinks=True)
+else:
+    staged.rename(dest)
+p = dest / "skills/init/scripts/init.py"
 p.write_text("import time\ntime.sleep(0.050)\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
 PY
 

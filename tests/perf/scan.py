@@ -224,6 +224,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 
     run_samples: list[dict[str, dict[str, Any]]] = []
     with tempfile.TemporaryDirectory(prefix="bs-perf-calib-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         for run_idx in range(runs):
             _check_load_average(float(cfg["max_load_avg"]))
@@ -354,6 +355,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     selected_benches = _select_benchmarks(cfg, all_categories)
 
     with tempfile.TemporaryDirectory(prefix="bs-perf-init-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         samples = samp_mod.sample_benchmarks(
             selected_benches,
@@ -463,6 +465,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     selected_benches = _select_benchmarks(cfg, selected_categories)
 
     with tempfile.TemporaryDirectory(prefix="bs-perf-run-") as tmp:
+        plugin_src = fix_mod.tracked_plugin(plugin_src, Path(tmp))
         fixture_info = _prepare_checked_fixtures(plugin_src, expected, Path(tmp) / "fixtures")
         samples = samp_mod.sample_benchmarks(
             selected_benches,
@@ -540,7 +543,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     common = _FixedParser(add_help=False)
-    common.add_argument("--src", type=Path, default=DEFAULT_PLUGIN_SRC, help="Path to plugins/byte-stack source tree")
+    common.add_argument(
+        "--src",
+        type=Path,
+        default=DEFAULT_PLUGIN_SRC,
+        help=(
+            "Path to plugins/byte-stack. If Git tracks files here, the scan skips untracked and ignored files. "
+            "Run git add on new files to include them."
+        ),
+    )
     common.add_argument("--state-dir", type=Path, default=None, help="Override state directory (default: $XDG_STATE_HOME/byte-stack-perf)")
     common.add_argument("--ru", type=Path, default=None, help="Path to compiled ru binary (default: tests/perf/ru)")
     common.add_argument("--hyperfine", default="hyperfine", help="Path or name of hyperfine executable")
@@ -581,7 +592,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             return _cmd_run(args)
         return 2
-    except (EnvironmentErrorExit2, samp_mod.HarnessError, fp_mod.FingerprintError, base_mod.BaselineValidationError) as exc:
+    except (
+        EnvironmentErrorExit2,
+        fix_mod.FixtureError,
+        samp_mod.HarnessError,
+        fp_mod.FingerprintError,
+        base_mod.BaselineValidationError,
+    ) as exc:
         print(f"perf scan error: {exc}", file=sys.stderr)
         return 2
     except Exception:
