@@ -340,9 +340,19 @@ def _scout_report_text() -> str:
 
 def tracked_plugin(plugin_src: Path, tmp_root: Path) -> Path:
     """Copy tracked working files. Use the source in place if Git tracks no files there."""
-    worktree = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"], cwd=plugin_src, capture_output=True
-    )
+    if not plugin_src.is_dir():
+        raise FixtureError("missing plugin source directory")
+
+    # Git hooks can pass the caller's repository and index to child processes.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+        try:
+            return subprocess.run(["git", *args], cwd=plugin_src, env=env, capture_output=True)
+        except OSError:
+            raise FixtureError("could not run Git") from None
+
+    worktree = git("rev-parse", "--is-inside-work-tree")
     if worktree.returncode:
         # A broken .git file and a directory outside Git both fail rev-parse.
         source = plugin_src.resolve()
@@ -352,7 +362,7 @@ def tracked_plugin(plugin_src: Path, tmp_root: Path) -> Path:
     if worktree.stdout.strip() != b"true":
         return plugin_src
 
-    tracked = subprocess.run(["git", "ls-files", "-z"], cwd=plugin_src, capture_output=True)
+    tracked = git("ls-files", "-z")
     if tracked.returncode:
         raise FixtureError("Git could not list tracked plugin files")
     if not tracked.stdout:
@@ -360,7 +370,7 @@ def tracked_plugin(plugin_src: Path, tmp_root: Path) -> Path:
 
     dest = tmp_root / "byte-stack"
     dest.mkdir()
-    for name in tracked.stdout.split(b"\0")[:-1]:
+    for name in dict.fromkeys(tracked.stdout.split(b"\0")[:-1]):
         relative = Path(os.fsdecode(name))
         src = plugin_src / relative
         if not os.path.lexists(src) or (not src.is_symlink() and not src.is_file()):

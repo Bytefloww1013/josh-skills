@@ -340,6 +340,50 @@ class FixturesTests(unittest.TestCase):
 
             self.assertEqual(fix_mod.tracked_plugin(plugin, repo), plugin)
 
+    def test_tracked_plugin_rejects_missing_source(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            with self.assertRaisesRegex(fix_mod.FixtureError, "^missing plugin source directory$"):
+                fix_mod.tracked_plugin(Path(d) / "missing", Path(d))
+
+    def test_tracked_plugin_reports_missing_git(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d, mock.patch.dict(os.environ, {"PATH": d}):
+            with self.assertRaisesRegex(fix_mod.FixtureError, "^could not run Git$"):
+                fix_mod.tracked_plugin(Path(d), Path(d))
+
+    def test_tracked_plugin_copies_conflicted_symlink_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            repo = Path(d)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "link").symlink_to("working")
+            # A conflict lists the same path once per index stage.
+            entries = []
+            for stage, target in ((2, "ours"), (3, "theirs")):
+                blob = subprocess.check_output(
+                    ["git", "hash-object", "-w", "--stdin"], cwd=repo, input=target, text=True
+                ).strip()
+                entries.append(f"120000 {blob} {stage}\tlink\n")
+            subprocess.run(
+                ["git", "update-index", "--index-info"], cwd=repo, input="".join(entries), text=True, check=True
+            )
+
+            copied = fix_mod.tracked_plugin(repo, repo)
+            self.assertNotEqual(copied, repo)
+            self.assertEqual(os.readlink(copied / "link"), "working")
+
+    def test_tracked_plugin_ignores_unrelated_git_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
+            repo = Path(d)
+            other = repo / "other"
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "init", "-q", str(other)], cwd=repo, check=True)
+            (repo / "tracked").touch()
+            (repo / "local").touch()
+            subprocess.run(["git", "add", "-f", "tracked"], cwd=repo, check=True)
+
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+                copied = fix_mod.tracked_plugin(repo, repo)
+            self.assertEqual(list(copied.iterdir()), [copied / "tracked"])
+
     def test_tracked_plugin_reports_git_errors_without_paths(self) -> None:
         for broken in ("index", "gitfile"):
             with self.subTest(broken=broken), tempfile.TemporaryDirectory(prefix="fix-plugin-") as d:
@@ -1001,6 +1045,22 @@ class ScanCliSyntheticTests(unittest.TestCase):
             return out
 
         return fake_sample
+
+    def test_run_reports_fixture_error_without_changing_baseline(self) -> None:
+        original = self.base_file.read_bytes()
+        plugin = self.tmp / "plugin"
+        plugin.mkdir()
+        (plugin / ".git").write_text(f"gitdir: {self.tmp}/missing\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with mock.patch("os.getloadavg", return_value=(0.1, 0.1, 0.1)), mock.patch("sys.stderr", stderr):
+            rc = scan_mod.main([
+                "run", "--src", str(plugin), "--state-dir", str(self.state),
+                "--ru", str(self.fake_ru), "--hyperfine", str(self.fake_hf),
+            ])
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(stderr.getvalue(), "perf scan error: Git could not read the plugin repository\n")
+        self.assertEqual(self.base_file.read_bytes(), original)
 
     def test_v3_missing_ru_and_fingerprint_mismatch_and_v6_nope(self) -> None:
         orig_hash = base_mod.file_sha256(self.base_file)

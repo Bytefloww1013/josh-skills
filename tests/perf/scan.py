@@ -592,7 +592,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             return _cmd_run(args)
         return 2
-    except (EnvironmentErrorExit2, samp_mod.HarnessError, fp_mod.FingerprintError, base_mod.BaselineValidationError) as exc:
+    except (
+        EnvironmentErrorExit2,
+        fix_mod.FixtureError,
+        samp_mod.HarnessError,
+        fp_mod.FingerprintError,
+        base_mod.BaselineValidationError,
+    ) as exc:
         print(f"perf scan error: {exc}", file=sys.stderr)
         return 2
     except Exception:
