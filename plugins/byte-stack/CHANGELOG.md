@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.10
+
+- Gate a shell script that sends a report to stderr. <!-- #194 -->
+
 ## 1.7.9
 
 - Gate report reads after a mid-word hash or a multi-line quote. <!-- #192 -->
