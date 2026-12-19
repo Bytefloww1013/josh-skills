@@ -487,7 +487,7 @@ def summary_advice(path, block):
 def sed_lines(script):
     """Lines a `sed -n` script prints when every part is a numeric `N` or `N,Mp`; None when a part has no numeric bound."""
     total = 0
-    for part in filter(None, (s.strip() for s in script.split(";"))):
+    for part in filter(None, (s.strip() for s in re.split(r"[;\n]", script))):
         m = re.fullmatch(r"(\d+)(?:,(\d+))?p", part)
         if not m:
             return None
@@ -508,13 +508,10 @@ def stream_path(word):
 
 
 def join_continuations(cmd):
-    """Remove backslash-newline continuations outside quotes and comments; bash joins no other line ending. report_reads lexes
-    each line of str.splitlines on its own with shlex, so quotes and comments end at each of its line breaks here too, and an
-    unquoted # starts a comment, also mid-word."""
+    """Join unquoted backslash-newline pairs. Leave text after an unescaped # for line_tokens to check for comments."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    # A backslash-newline inside double quotes stays: bash joins it, but the gate reads the lines apart, and a quote that runs
-    # onto the next line makes shlex refuse that line (#179).
+    # Keep double-quoted continuations so line_tokens can also check each inner line for a read.
     eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
     parts = [rf"'[^'{eol}]*'?",                       # single-quoted text, ended by its quote or the line break
              rf'"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?',  # double-quoted text with escapes, ended the same way
@@ -613,22 +610,177 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
+_MARKS = str.maketrans(dict.fromkeys("\\'\"$()#", "\0"))  # the characters quote_scan acts on; str.find, as a regex compiles slowly
+
+
+def quote_scan(line, quote=""):
+    """Read one line as bash quotes it, from an open quote (', " or $') or none. Returns the line as shlex should read it
+    (its comment cut: bash starts one only at an unquoted # that begins a word; each $'...' read as one plain word), the
+    part of that outside any quote that runs past the line (only there can a command name stand), and the quote still open
+    at its end."""
+    out, bare, start, i, n = [], [], 0, 0, len(line)
+    escaped = sub_end = -1  # just after an escaped character, and after the ) that closes a $( <( >( substitution
+    opened, bare_from, quote_at = [], (-1 if quote else 0), 0  # for each ( still open: whether it opened a substitution
+    marks = line.translate(_MARKS)
+    while i < n:
+        if quote:
+            s = line.find("'", i)
+            if quote != "'":  # a backslash escapes in double quotes and in $'...'
+                e = line.find("\\", i)
+                s = line.find(quote[-1], i) if quote == '"' else s
+                s = e if e >= 0 and (s < 0 or e < s) else s
+            if s < 0:
+                break
+            if line[s] == "\\":
+                i = s + 2
+                continue
+            i = s + 1
+            if quote == "$'":
+                out.append("x")
+                start = i
+            if bare_from < 0:
+                bare_from = i
+            quote = ""
+            continue
+        s = marks.find("\0", i)
+        if s < 0:
+            break
+        c, i = line[s], s + 1
+        if c == "#":
+            if s == 0 or s not in (escaped, sub_end) and line[s - 1] in " \t;&|()<>":  # it begins a word: a comment
+                out.append(line[start:s])
+                bare.append(line[bare_from:s] if bare_from >= 0 else "")
+                return "".join(out), "".join(bare), ""
+        elif c == "$" and line.startswith("'", i):
+            out.append(line[start:s])
+            i, quote, quote_at = i + 1, "$'", s
+        elif c == "(":
+            opened.append(s > 0 and s != escaped and line[s - 1] in "$<>")
+        elif c == ")":
+            sub_end = i if opened and opened.pop() else -1
+        elif c == "\\":
+            i = escaped = s + 2
+        elif c in "'\"":
+            quote, quote_at = c, s
+    if quote != "$'":
+        out.append(line[start:])
+    if bare_from >= 0:
+        bare.append(line[bare_from:quote_at] if quote else line[bare_from:])
+    return "".join(out), "".join(bare), quote
+
+
+def heredoc_bodies(lines):
+    """lines with each heredoc body and its closing delimiter emptied: bash reads them as text, not shell, wherever the
+    operator stands, also inside "$(...)". An operator in single quotes, a comment, plain double quotes, a here-string or an
+    arithmetic shift starts none."""
+    out, i, state = list(lines), 0, ""  # state: the quote a line starts in
+    while i < len(out):
+        line, words, at = out[i], [], out[i].find("<<")
+        while at >= 0:
+            j, n = at + 2, len(line)
+            if line.startswith("<", j):  # a here-string <<<
+                at = line.find("<<", j + 1)
+                continue
+            text, _, quote = quote_scan(line[:at], state)
+            if (quote in ("'", "$'") or not state and len(text) < at and "$'" not in line[:at]
+                    or quote == '"' and "$(" not in line[:at] and "`" not in line[:at]):  # in double quotes only within a substitution
+                at = line.find("<<", j)
+                continue
+            dash = line.startswith("-", j)
+            j += dash
+            while j < n and line[j] in " \t":
+                j += 1
+            word = []  # the delimiter, its quotes and backslashes removed
+            while j < n and line[j] not in " \t;&|<>()":
+                if line[j] in "'\"":
+                    end = line.find(line[j], j + 1)
+                    end = n if end < 0 else end
+                    word.append(line[j + 1:end])
+                    j = end + 1
+                elif line[j] == "\\":
+                    word.append(line[j + 1:j + 2])
+                    j += 2
+                else:
+                    word.append(line[j])
+                    j += 1
+            if word and not line[j:].lstrip(" \t").startswith(")"):  # a ) after the word: an arithmetic shift, as in $((1 << x))
+                words.append((dash, "".join(word)))
+            at = line.find("<<", j)
+        state = quote_scan(line, state)[2]
+        i += 1
+        for dash, word in words:  # a body runs to its delimiter line; with none, the << was misread and nothing is emptied
+            end = next((e for e in range(i, len(out)) if (out[e].lstrip("\t") if dash else out[e]) == word), -1)
+            if end < 0:  # bash ends a quoted body at the delimiter line even after a trailing \, which the gate has joined on
+                end = next((e for e in range(i, len(out)) if out[e].endswith(" " + word)), -1)
+            if end >= 0:
+                out[i:end + 1] = [""] * (end + 1 - i)
+                i = end + 1
+    return out
+
+
+def line_tokens(cmd, trim=True):
+    """shlex tokens for each line of cmd. First each line as shlex reads it, skipping a line it refuses. Then the readings
+    shlex misses: a # inside a word, which shlex takes for a comment, and a quote that runs onto later lines, read with
+    them up to its close (bash splits lines only at a newline). Those add reads and hide none."""
+    import shlex
+
+    def lex(text, commenters="#"):
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.commenters, lexer.whitespace_split = commenters, True
+        return list(lexer)
+
+    def odd(text):  # ends in a lone backslash, which shlex refuses
+        return (len(text) - len(text.rstrip("\\"))) % 2
+
+    for line in cmd.splitlines():
+        if trim and odd(line):  # drop it to read the rest
+            line = line[:-1]
+        try:
+            yield lex(line)
+        except ValueError:
+            continue
+    if "cat" not in cmd and "sed" not in cmd:  # no read to find
+        return
+    lines, i = cmd.split("\n"), 0
+    if "<<" in cmd:
+        lines = heredoc_bodies(lines)
+    while i < len(lines):
+        line, k, start = lines[i], i, i
+        if "#" in line or "'" in line or '"' in line:
+            text, bare, quote = quote_scan(line)
+            while k + 1 < len(lines) and (quote or trim and odd(text)):
+                k += 1
+                if quote:  # bash drops a backslash-newline in double quotes, and a $'...' word is already read as x
+                    glue = quote == "$'" or quote == '"' and odd(text)
+                    if quote == '"' and glue:
+                        text = text[:-1]
+                    more, more_bare, quote = quote_scan(lines[k], quote)
+                    text += ("" if glue else "\n") + more
+                else:  # a backslash-newline after the quote closed: bash joins the next line on, inside the word before it
+                    word = text[-2:-1] not in ("", " ", "\t")
+                    more, more_bare, quote = quote_scan("x" * word + lines[k])
+                    more, more_bare = more[word:], more_bare[word:]
+                    text = text[:-1] + more
+                bare += " " + more_bare
+            if quote:  # never closed: bash refuses it, and the next line is read on its own
+                k = start
+            elif (k > i or text != line or "#" in line or len(line.splitlines()) > 1) and ("cat" in bare or "sed" in bare):
+                if odd(text):  # a command name stands only outside a quote that runs on; shlex refuses a lone backslash
+                    text = text[:-1] if trim else ""
+                try:
+                    yield lex(text, "")
+                except ValueError:
+                    pass
+        i = k + 1  # the lines a quote ran onto were read with it
+
+
 def report_reads(cmd, joined=False, trim=True):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
     is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
     whose stdout goes to a file is left out unless a stage redirects stdout to a stream, passes a stream path, or uses a substitution."""
     if not joined:
         cmd = join_continuations(cmd)
-    import shlex
-    for line in cmd.splitlines():
-        if trim and (len(line) - len(line.rstrip("\\"))) % 2:  # shlex refuses a line ending in a lone backslash: drop it to read the rest
-            line = line[:-1]
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            continue
+    for tokens in line_tokens(cmd, trim):
         segs, seg = [], []
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";|&()"):
