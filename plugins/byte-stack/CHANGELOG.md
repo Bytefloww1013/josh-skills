@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.8.0
+
+- Add audit skill. <!-- #197 -->
+
 ## 1.7.10
 
 - Gate a shell script that sends a report to stderr. <!-- #194 -->
