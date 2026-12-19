@@ -610,92 +610,108 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
-def quote_scan(text, quote=""):
-    """Read text as bash quotes it, from an open quote (' or ") or none. Returns where each comment starts (an unquoted # at
-    the start of a word) and the quote still open at the end."""
-    hashes, i, n, escaped = [], 0, len(text), -1
+_CLOSE = {"'": "'", '"': r'\\.|"', "$'": r"\\.|'"}  # what ends each quote; compiled on use, as most events lex nothing
+
+
+def quote_scan(line, quote=""):
+    """Read one line as bash quotes it, from an open quote (', " or $') or none. Returns the line as shlex should read it
+    (its comment cut: bash starts one only at an unquoted # that begins a word; each $'...' read as one plain word), the
+    part of that outside any quote that runs past the line (only there can a command name stand), and the quote still open
+    at its end."""
+    out, bare, start, i, n = [], [], 0, 0, len(line)
+    escaped = sub_end = -1  # just after an escaped character, and after the ) that closes a $( <( >( substitution
+    opened, bare_from, quote_at = [], (-1 if quote else 0), 0  # for each ( still open: whether it opened a substitution
     while i < n:
         if quote:
-            m = re.compile(r"'" if quote == "'" else r'\\.|"', re.S).search(text, i)
+            m = re.compile(_CLOSE[quote], re.S).search(line, i)
             if not m:
-                return hashes, quote
-            i, quote = m.end(), (quote if m[0] != quote else "")
+                break
+            i = m.end()
+            if m[0] in "'\"":
+                if quote == "$'":
+                    out.append("x")
+                    start = i
+                if bare_from < 0:
+                    bare_from = i
+                quote = ""
             continue
-        m = re.compile(r"\\.|['\"]|(?:^|(?<=[ \t\n;&|()<>]))#", re.S).search(text, i)
+        m = re.compile(r"\\.|\$'|['\"]|[$<>]?\(|\)|#", re.S).search(line, i)
         if not m:
             break
-        if m[0] == "#" and m.start() == escaped:  # after an escaped blank: inside a word
-            i = m.end()
-        elif m[0] == "#":
-            hashes.append(m.start())
-            eol = text.find("\n", m.start())
-            i = n if eol < 0 else eol
+        i, s = m.end(), m.start()
+        if m[0] == "#":
+            if s == 0 or s not in (escaped, sub_end) and line[s - 1] in " \t;&|()<>":  # it begins a word: a comment
+                out.append(line[start:s])
+                bare.append(line[bare_from:s] if bare_from >= 0 else "")
+                return "".join(out), "".join(bare), ""
+        elif m[0] == "$'":
+            out.append(line[start:s])
+            quote, quote_at = "$'", s
+        elif m[0].endswith("("):
+            opened.append(len(m[0]) == 2)
+        elif m[0] == ")":
+            sub_end = i if opened and opened.pop() else -1
+        elif m[0][0] == "\\":
+            escaped = i
         else:
-            i, quote = m.end(), (m[0] if m[0] in "'\"" else "")
-            escaped = i if m[0][0] == "\\" else escaped
-    return hashes, quote
-
-
-def readings(text):
-    """Each way bash may run text: its comments removed, and when an expansion, a substitution or a group opens before the
-    last of them (so a # may sit inside it), also kept. A quote left open is closed at the end."""
-    if "cat" not in text and "sed" not in text:  # no read to find
-        return
-    import shlex
-    hashes, _ = quote_scan(text)
-    texts = [text]
-    if hashes:
-        cut, last = [], 0
-        for h in hashes:
-            eol = text.find("\n", h)
-            cut.append(text[last:h])
-            last = len(text) if eol < 0 else eol
-        texts = ["".join(cut) + text[last:]]
-        if re.search(r"[`{()]|\$['\"]", text[:hashes[-1]]):
-            texts.append(text)
-    if "$'" in text:  # shlex has no ANSI-C quotes: also read each $'...' as a plain word
-        texts += [re.sub(r"\$'(?:\\.|[^'\\])*'", "x", t) for t in texts]
-    for t in texts:
-        for end in ("", "'", '"'):
-            lexer = shlex.shlex(t + end, posix=True, punctuation_chars=True)
-            lexer.commenters, lexer.whitespace_split = "", True
-            try:
-                yield list(lexer)
-                break
-            except ValueError:
-                pass
+            quote, quote_at = m[0], s
+    if quote != "$'":
+        out.append(line[start:])
+    if bare_from >= 0:
+        bare.append(line[bare_from:quote_at] if quote else line[bare_from:])
+    return "".join(out), "".join(bare), quote
 
 
 def line_tokens(cmd, trim=True):
-    """shlex tokens for each line of cmd, as bash may read it; bash splits lines only at a newline. A line whose quote runs on
-    is read with the lines after it up to that quote's close, and each of those lines is also read on its own, so a quote
-    the gate misreads, such as an apostrophe in a heredoc body, hides no read."""
-    lines, i = cmd.split("\n"), 0
-    while i < len(lines):
-        line, i = lines[i], i + 1
-        if (len(line) - len(line.rstrip("\\"))) % 2:  # shlex refuses a line ending in a lone backslash
+    """shlex tokens for each line of cmd. First each line as shlex reads it, skipping a line it refuses. Then the readings
+    shlex misses: a # inside a word, which shlex takes for a comment, and a quote that runs onto later lines, read with
+    them up to its close (bash splits lines only at a newline). Those add reads and hide none."""
+    import shlex
+
+    def lex(text, commenters="#"):
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.commenters, lexer.whitespace_split = commenters, True
+        return list(lexer)
+
+    def odd(text):  # ends in a lone backslash, which shlex refuses
+        return (len(text) - len(text.rstrip("\\"))) % 2
+
+    for line in cmd.splitlines():
+        if trim and odd(line):  # drop it to read the rest
+            line = line[:-1]
+        try:
+            yield lex(line)
+        except ValueError:
+            continue
+    if "cat" not in cmd and "sed" not in cmd:  # no read to find
+        return
+    lines = cmd.split("\n")
+    for i, line in enumerate(lines):
+        if "#" not in line and "'" not in line and '"' not in line:
+            continue
+        text, bare, quote = quote_scan(line)
+        k = i
+        while k + 1 < len(lines) and (quote or trim and odd(text)):
+            k += 1
+            if quote:
+                more, more_bare, quote = quote_scan(lines[k], quote)
+                text += "\n" + more
+            else:  # a backslash-newline after the quote closed: bash joins the next line on
+                more, more_bare, quote = quote_scan(lines[k])
+                text = text[:-1] + more
+            bare += " " + more_bare
+        if quote or k == i and text == line and "#" not in line and len(line.splitlines()) < 2:
+            continue  # a quote never closed, or a line read above
+        if "cat" not in bare and "sed" not in bare:  # a command name stands only outside a quote that runs on
+            continue
+        if odd(text):
             if not trim:
                 continue
-            line = line[:-1]
-        quote = quote_scan(line)[1]
-        if quote:
-            for k in range(i, len(lines)):
-                quote = quote_scan(lines[k], quote)[1]
-                if not quote:
-                    joined = "\n".join([line] + lines[i:k + 1])
-                    while (len(joined) - len(joined.rstrip("\\"))) % 2 and trim:  # a continuation after the quote
-                        joined, k = joined[:-1] + (lines[k + 1] if k + 1 < len(lines) else ""), k + 1
-                    if not (len(joined) - len(joined.rstrip("\\"))) % 2:
-                        yield from readings(joined)
-                    for inner in lines[i:k + 1]:
-                        yield from readings(inner)
-                    i = k + 1
-                    break
-            else:
-                yield from readings(line)
-        else:
-            yield from readings(line)
-
+            text = text[:-1]
+        try:
+            yield lex(text, "")
+        except ValueError:
+            continue
 
 
 def report_reads(cmd, joined=False, trim=True):
