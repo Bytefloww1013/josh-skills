@@ -858,6 +858,14 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                    for script in ("cat >&2", "echo done >&2; cat")
                    for sink in ("> o.txt 2>&1", "&> o.txt", "&>> o.txt", "2>/dev/null > o.txt",
                                 "2> err > o.txt", "2>> err > o.txt", "|& cat > o.txt")),
+                 # Known limits: the gate reads shell redirects only, so other languages' stderr writes stay allowed. A
+                 # script on sh's own stdin (here-string or heredoc) replaces the piped report, so nothing leaks there.
+                 *((f"a report piped into {stage} (shell redirects only)", f"cat runs/task/report.md | {stage} > o.txt") for stage in (
+                     "perl -pe 'print STDERR $_'",
+                     "python3 -c 'import sys; sys.stderr.write(sys.stdin.read())'",
+                     "sh <<<'cat >&2'",
+                 )),
+                 ("a report piped into sh reading a heredoc script (stdin replaced)", "cat runs/task/report.md | sh <<'EOF' > o.txt\ncat >&2\nEOF"),
                  ("a commit message about a shell redirect", 'git commit -m "sh -c \'cat >&2\'"'),
                  ("a cat sent to a file after a stderr redirect", "cat runs/task/report.md >&2 > /dev/null"),
                  ("a cat with stderr piped into head and tail", "cat runs/task/report.md 2>&1 | head -80 | tail -20"),

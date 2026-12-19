@@ -780,7 +780,8 @@ def line_tokens(cmd, trim=True, script=False):
 
 
 def shell_script(words):
-    """Return only the script a shell or eval runs, skipping wrapper options and their operands."""
+    """Return only the script a shell or eval runs, skipping wrapper options and their operands. The gate reads shell
+    redirects only: perl, python, node and ruby writes to stderr have an open set of forms, so they stay allowed."""
     operands = {
         "xargs": "-I -n -d -P -L -s -E -a --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var",
         "env": "-u -C -S --unset --chdir --split-string",
