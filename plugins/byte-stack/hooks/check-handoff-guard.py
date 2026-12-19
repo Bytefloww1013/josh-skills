@@ -565,6 +565,13 @@ if len(sys.argv) == 1:
         check(f"guard.py works without a writable cache on {event} {command}", blocked == direct, (blocked, direct))
     check("guard.py caches the guard outside the hooks folder",
           any(cache.rglob("handoff-guard.*.pyc")) and not (hooks / "__pycache__").exists())
+    check("guard.py caches only the guard, not the modules it imports",
+          {p.name.split(".")[0] for p in cache.rglob("*.pyc")} == {"handoff-guard"}, sorted(map(str, cache.rglob("*.pyc"))))
+    relative = f"check-launcher-cache-{os.getpid()}"
+    run_raw("PostToolUse", "check-launcher", {"XDG_CACHE_HOME": relative, "PYTHONDONTWRITEBYTECODE": ""}, hook=launcher,
+            tool_name="Bash", tool_input={"command": "pwd"})
+    check("guard.py ignores a relative XDG_CACHE_HOME and uses ~/.cache",
+          not Path(relative).exists() and any((home / ".cache").rglob("handoff-guard.*.pyc")))
     with source.open("a") as changed:
         changed.write('\n# Mark the new source even if its timestamp has not changed.\nprint("updated")\n')
     updated = run_raw("PostToolUse", "check-launcher", cache_env, hook=launcher, tool_name="Bash", tool_input={"command": "pwd"})
