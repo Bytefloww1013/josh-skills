@@ -82,7 +82,7 @@
       "stdout_sha256": "a7625da5dac7b2fedeaa979654ebee8a0566ea7517512aff147fe186190026ac"
     },
     "suite_check_handoff_guard": {
-      "stdout_sha256": "db9b311ee424fe4b1dafa0b169321f211d380b58cbcd7adbe773bc621b3ec7b9"
+      "stdout_sha256": "9510f690e062f20b0a7741ac520420e0f54a4618afaed7c45288d0663c21a29f"
     },
     "suite_check_plugin_drift_guard": {
       "stdout_sha256": "3faea0e4bd7dd56e0c67730d092b54d4f5c98ad2751b909bc8294c27bf1d999c"

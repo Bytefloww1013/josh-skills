@@ -669,6 +669,54 @@ def quote_scan(line, quote=""):
     return "".join(out), "".join(bare), quote
 
 
+def heredoc_bodies(lines):
+    """lines with each heredoc body and its closing delimiter emptied: bash reads them as text, not shell, wherever the
+    operator stands, also inside "$(...)". An operator in single quotes, a comment, plain double quotes, a here-string or an
+    arithmetic shift starts none."""
+    out, i, state = list(lines), 0, ""  # state: the quote a line starts in
+    while i < len(out):
+        line, words, at = out[i], [], out[i].find("<<")
+        while at >= 0:
+            j, n = at + 2, len(line)
+            if line.startswith("<", j):  # a here-string <<<
+                at = line.find("<<", j + 1)
+                continue
+            text, _, quote = quote_scan(line[:at], state)
+            opened = line.rfind('"', 0, at)
+            if (quote in ("'", "$'") or not state and len(text) < at and "$'" not in line[:at] or line.count("((", 0, at) > line.count("))", 0, at)
+                    or quote == '"' and "$(" not in line[opened:at] and "`" not in line[opened:at]):
+                at = line.find("<<", j)
+                continue
+            dash = line.startswith("-", j)
+            j += dash
+            while j < n and line[j] in " \t":
+                j += 1
+            word = []  # the delimiter, its quotes and backslashes removed
+            while j < n and line[j] not in " \t;&|<>()":
+                if line[j] in "'\"":
+                    end = line.find(line[j], j + 1)
+                    end = n if end < 0 else end
+                    word.append(line[j + 1:end])
+                    j = end + 1
+                elif line[j] == "\\":
+                    word.append(line[j + 1:j + 2])
+                    j += 2
+                else:
+                    word.append(line[j])
+                    j += 1
+            if word:
+                words.append((dash, "".join(word)))
+            at = line.find("<<", j)
+        state = quote_scan(line, state)[2]
+        i += 1
+        for dash, word in words:  # a body runs to its delimiter line; with none, the << was misread and nothing is emptied
+            end = next((e for e in range(i, len(out)) if (out[e].lstrip("\t") if dash else out[e]) == word), -1)
+            if end >= 0:
+                out[i:end + 1] = [""] * (end + 1 - i)
+                i = end + 1
+    return out
+
+
 def line_tokens(cmd, trim=True):
     """shlex tokens for each line of cmd. First each line as shlex reads it, skipping a line it refuses. Then the readings
     shlex misses: a # inside a word, which shlex takes for a comment, and a quote that runs onto later lines, read with
@@ -693,6 +741,8 @@ def line_tokens(cmd, trim=True):
     if "cat" not in cmd and "sed" not in cmd:  # no read to find
         return
     lines, i = cmd.split("\n"), 0
+    if "<<" in cmd:
+        lines = heredoc_bodies(lines)
     while i < len(lines):
         line, k, start = lines[i], i, i
         if "#" in line or "'" in line or '"' in line:
@@ -719,11 +769,6 @@ def line_tokens(cmd, trim=True):
                 except ValueError:
                     pass
         i = k + 1  # the lines a quote ran onto were read with it
-        if k == start and "<<" in line:  # a heredoc body is text, not shell: no quote or comment in it
-            for dash, _, word in re.findall(r"<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line):
-                while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != word:
-                    i += 1
-                i += 1
 
 
 def report_reads(cmd, joined=False, trim=True):
