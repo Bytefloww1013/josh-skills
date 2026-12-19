@@ -40,7 +40,7 @@ newest file there is often another session's (Nov 13 2026: a parallel session's 
 pasted back, in place of this session's 001459).
 State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or set HANDOFF_AT=0 to switch the whole guard off
 (output caps and report gate included).
-The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py, registered in its hooks/hooks.json,
+The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py; its hooks/hooks.json runs it through hooks/guard.py,
 so every project that enables the plugin has the guard. A project may also commit a byte-identical copy at
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (for example, where cloud sessions don't install
 plugins). The plugin's copy then does nothing in that project, so one guard runs. SKILL follows from where this file is.
@@ -946,7 +946,8 @@ def main():
         say(event, "Reminder: the handoff is still required; finish it before other work.")
 
 
-if __name__ == "__main__":
+def run():
+    """Run the guard for one hook event. guard.py calls this so that Python caches the bytecode."""
     try:
         main()
     except Exception as exc:  # never break the session over a guard bug
@@ -954,3 +955,7 @@ if __name__ == "__main__":
     finally:  # also on PreCompact's exit 2, which prints nothing here
         if OUT:
             print(json.dumps(OUT))
+
+
+if __name__ == "__main__":
+    run()
