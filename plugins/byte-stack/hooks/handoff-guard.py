@@ -774,6 +774,68 @@ def line_tokens(cmd, trim=True):
         i = k + 1  # the lines a quote ran onto were read with it
 
 
+def shell_script(words):
+    """Return only the script a shell or eval runs, skipping wrapper options and their operands."""
+    operands = {
+        "xargs": "-I -n -d -P -L -s -E -a --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var",
+        "env": "-u -C -S --unset --chdir --split-string",
+        "command": "", "exec": "-a", "nohup": "",
+        "time": "-f -o --format --output", "nice": "-n --adjustment",
+        "timeout": "-k -s --kill-after --signal", "stdbuf": "-o -e -i --output --error --input",
+        "sudo": "-u -g -h -p -C -D -R -T -r -t -U --user --group --host --prompt --close-from --chdir --chroot --command-timeout --role --type --other-user",
+    }
+    args = iter(words)
+    word = next(args, "")
+    while word:
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+            word = next(args, "")
+            continue
+        name = os.path.basename(word)
+        if name == "eval":
+            return " ".join(args)
+        if name in ("sh", "bash", "dash", "zsh", "ksh"):
+            for option in args:
+                if not option.startswith("-") or option in ("-", "--"):
+                    break
+                if option in ("-o", "-O", "--rcfile", "--init-file"):
+                    next(args, None)
+                elif not option.startswith("--") and "c" in option:
+                    return next(args, "")
+            break
+        if name not in operands:
+            break
+        word = next(args, "")
+        while word.startswith("-"):
+            option, word = word, next(args, "")
+            if option == "--":
+                break
+            if name == "command" and option != "-p":  # -v and -V only describe the command
+                return ""
+            if option in operands[name].split():
+                word = next(args, "")
+        if name == "timeout":  # duration
+            word = next(args, "")
+    return ""
+
+
+def script_leaks(words, depth=3):
+    """Check stdout redirects in each simple command, including nested shell scripts."""
+    script = shell_script(words)
+    if not script:
+        return False
+    for tokens in line_tokens(join_continuations(script)):
+        command = []
+        for token in tokens + [";"]:
+            if token and set(token) <= set(";|&()"):
+                plain, stdout = strip_redirects(command)
+                if stdout == "fd" or any(stream_path(w) for w in plain) or (depth > 1 and script_leaks(plain, depth - 1)):
+                    return True
+                command = []
+            else:
+                command.append(token)
+    return False
+
+
 def report_reads(cmd, joined=False, trim=True):
     """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
     is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
@@ -786,7 +848,8 @@ def report_reads(cmd, joined=False, trim=True):
             if tok and set(tok) <= set(";|&()"):
                 # shlex splits unquoted command substitutions at the opening parenthesis.
                 substitution = tok == "(" or any("$(" in w or "`" in w or procsub(w) for w in seg)
-                while seg and (seg[0] in ("rtk", "command") or
+                while seg and (seg[0] == "rtk" or
+                               seg[0] == "command" and (len(seg) == 1 or not seg[1].startswith("-")) or
                                "=" in seg[0] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0])):
                     seg = seg[1:]
                 if tok.startswith(("|(", "|&(")):  # shlex groups the pipe with the opening parenthesis
@@ -817,7 +880,10 @@ def report_reads(cmd, joined=False, trim=True):
                 redirected = separator == "|&" or (plain != stage and not only_stderr_to_file(stage))
                 limits.append(None if redirected or substitution else piped_lines(plain))
             if destination == "file" and not leaked and not has_sub:
-                continue
+                # Only a pipeline we would otherwise skip needs a second look inside shell scripts.
+                leaked = any(script_leaks(strip_redirects(stage)[0]) for stage, _, _ in segs[n + 1:last + 1])
+                if not leaked:
+                    continue
             unbounded = stdout == "procsub" or has_sub or ((stdout == "file" or destination == "file") and leaked)
             cap = None if unbounded else (min(limits) if limits and None not in limits else None)
             if words[0] == "cat":
