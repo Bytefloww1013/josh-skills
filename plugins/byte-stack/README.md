@@ -96,7 +96,7 @@ Invoke `issue-queue` with a repo and either a number of issues or a list of issu
 
 ## Audit a skill or the plugin
 
-Invoke `/byte-stack:audit <skill>` to audit one byte-stack skill, or `/byte-stack:audit --full` to audit every skill and agent in the plugin. Audit playbooks with `/byte-stack:audit bmode`. The skill is manual only.
+Invoke `/byte-stack:audit <skill>` to audit one byte-stack skill, `/byte-stack:audit bmode` to audit all of `bmode`, `/byte-stack:audit bmode <playbook>` to audit one bundled playbook (bare name, no `.md`), or `/byte-stack:audit --full` to audit every skill and agent in the plugin. The skill is manual only.
 
 Options: `--full` audits the whole plugin and takes no skill name; `--paid` allows the opt-in measured eval step (off by default); `--approve` skips the y/n approval prompt and applies changes uncommitted in a source checkout only; `--help` (or `-h`) prints the fixed help text verbatim and exits.
 

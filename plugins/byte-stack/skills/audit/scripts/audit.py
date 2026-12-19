@@ -18,16 +18,17 @@ import subprocess
 import sys
 from typing import Any, Optional
 
-HELP_TEXT = """Usage: /byte-stack:audit <skill> | --full [--paid] [--approve] | --help
+HELP_TEXT = """Usage: /byte-stack:audit <skill> | bmode [<playbook>] | --full [--paid] [--approve] | --help
 
-Argument:
-  <skill>       Bare name of one byte-stack skill (audit playbooks with bmode).
+Arguments:
+  <skill>             Bare name of one byte-stack skill.
+  bmode [<playbook>]  Audit all of bmode, or one bundled playbook (bare name, no .md).
 
 Options:
-  --full        Audit every skill and agent in the plugin; takes no skill name.
-  --paid        Allow the opt-in measured eval step (off by default).
-  --approve     Approve all findings and apply changes without a y/n prompt (source checkout only).
-  --help, -h    Print this help text and exit.
+  --full              Audit every skill and agent in the plugin; takes no skill or playbook name.
+  --paid              Allow the opt-in measured eval step (off by default).
+  --approve           Approve all findings and apply changes without a y/n prompt (source checkout only).
+  --help, -h          Print this help text and exit.
 """
 
 SKILL_NAME_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -239,7 +240,7 @@ def list_playbooks(plugin_root: Path) -> list[str]:
     playbooks_dir = plugin_root / "skills/bmode/playbooks"
     if not playbooks_dir.is_dir():
         return []
-    return sorted(p.stem for p in playbooks_dir.glob("*.md") if p.is_file())
+    return sorted(p.stem for p in playbooks_dir.glob("*.md") if p.is_file() and not p.is_symlink())
 
 
 def copy_snapshot(src: Path, dst: Path) -> None:
@@ -505,20 +506,40 @@ def is_whole_file_candidate(entry: dict[str, Any]) -> bool:
     return entry["line"] == 1 and Path(entry["path"]).name != "SKILL.md"
 
 
+def iter_playbook_frontmatter_skills(text: str) -> list[tuple[int, str, bool]]:
+    """Return (line_no, skill_name, is_optional) for bare names in playbook frontmatter."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return []
+    end_idx = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), None)
+    if end_idx is None:
+        return []
+    entries: list[tuple[int, str, bool]] = []
+    for idx in range(1, end_idx):
+        line = lines[idx]
+        if ":" not in line or line.startswith((" ", "\t", "#")):
+            continue
+        key, _, val = line.partition(":")
+        key = key.strip()
+        if key not in ("skills", "principles", "optional-companions"):
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        is_opt = key == "optional-companions"
+        for part in val.split(","):
+            name = part.strip()
+            if name and ":" not in name:
+                entries.append((idx + 1, name, is_opt))
+    return entries
+
+
 def read_declared_skills(snap: Path, playbook: str) -> set[str]:
     pb_path = snap / "skills/bmode/playbooks" / f"{playbook}.md"
     text = read_text_if_utf8(pb_path)
     if text is None:
         return set()
-    meta, _body = parse_frontmatter(text)
-    declared: set[str] = set()
-    for field in ("skills", "principles", "optional-companions"):
-        raw = meta.get(field, "")
-        for part in raw.split(","):
-            name = part.strip()
-            if name and ":" not in name:
-                declared.add(name)
-    return declared
+    return {name for _line_no, name, _is_opt in iter_playbook_frontmatter_skills(text)}
 
 
 def validate_patch_rel_path(run_dir: Path, raw_patch: Any) -> Path:
@@ -588,49 +609,56 @@ def asset_exists(snap: Path, owner_skill: str, full_ref: str) -> bool:
     return False
 
 
-def run_static_checks(snap: Path, target_skills: list[str], full: bool) -> dict[str, Any]:
+def run_static_checks(
+    snap: Path,
+    target_skills: list[str],
+    full: bool,
+    playbook: str = "",
+) -> dict[str, Any]:
     all_files = walk_shipped_files(snap)
     all_skills = set(list_skills(snap))
-    referrer_texts: dict[str, str] = {}
-    for path in all_files:
-        rel = path.relative_to(snap).as_posix()
-        if rel in NON_REFERRERS:
-            continue
-        content = read_text_if_utf8(path)
-        if content is not None:
-            referrer_texts[rel] = content
-
     findings: list[dict[str, Any]] = []
     target_set = set(target_skills)
 
     # 1. Unreferenced asset files under skills/<skill>/{references,scripts}/
-    for path in all_files:
-        rel = path.relative_to(snap).as_posix()
-        parts = rel.split("/")
-        if len(parts) < 4 or parts[0] != "skills" or parts[1] not in target_set:
-            continue
-        if parts[2] not in ("references", "scripts"):
-            continue
-        if is_glob_loaded(rel):
-            continue
-        named = any(
-            other_rel != rel and is_named_in(rel, text)
-            for other_rel, text in referrer_texts.items()
-        )
-        if not named:
-            findings.append({
-                "evidence": "static",
-                "kind": "unreferenced file",
-                "severity": "Low",
-                "path": rel,
-                "line": 1,
-                "quote": "",
-                "problem": UNREF_WORDING,
-                "proposed": f"Remove `{rel}` after confirming no external caller uses it.",
-                "removal_label": "unreferenced",
-            })
+    # Skipped in playbook mode because one playbook cannot prove a shared file unused.
+    if not playbook:
+        referrer_texts: dict[str, str] = {}
+        for path in all_files:
+            rel = path.relative_to(snap).as_posix()
+            if rel in NON_REFERRERS:
+                continue
+            content = read_text_if_utf8(path)
+            if content is not None:
+                referrer_texts[rel] = content
 
-    # 2. Dangling references and size checks on audited skills
+        for path in all_files:
+            rel = path.relative_to(snap).as_posix()
+            parts = rel.split("/")
+            if len(parts) < 4 or parts[0] != "skills" or parts[1] not in target_set:
+                continue
+            if parts[2] not in ("references", "scripts"):
+                continue
+            if is_glob_loaded(rel):
+                continue
+            named = any(
+                other_rel != rel and is_named_in(rel, text)
+                for other_rel, text in referrer_texts.items()
+            )
+            if not named:
+                findings.append({
+                    "evidence": "static",
+                    "kind": "unreferenced file",
+                    "severity": "Low",
+                    "path": rel,
+                    "line": 1,
+                    "quote": "",
+                    "problem": UNREF_WORDING,
+                    "proposed": f"Remove `{rel}` after confirming no external caller uses it.",
+                    "removal_label": "unreferenced",
+                })
+
+    # 2. Dangling references and size checks on audited skills (or bmode + one playbook)
     total_desc_chars = 0
     for skill in sorted(all_skills):
         skill_md = snap / "skills" / skill / "SKILL.md"
@@ -671,80 +699,112 @@ def run_static_checks(snap: Path, target_skills: list[str], full: bool) -> dict[
                     "removal_label": "",
                 })
 
-        for md_path in sorted(skill_dir.rglob("*.md")):
-            if any(part in SKIP_DIRS for part in md_path.parts) or md_path.is_symlink():
-                continue
-            rel = md_path.relative_to(snap).as_posix()
-            text = read_text_if_utf8(md_path)
-            if text is None:
-                continue
-            lines = text.splitlines()
-            parts = rel.split("/")
-            if len(parts) >= 4 and parts[2] == "references" and len(lines) > REFERENCE_LINE_LIMIT:
-                head_text = "\n".join(lines[:40])
-                if not CONTENTS_RE.search(head_text):
+    if playbook:
+        target_md_paths = [
+            p for p in (
+                snap / "skills/bmode/SKILL.md",
+                snap / "skills/bmode/playbooks" / f"{playbook}.md",
+            )
+            if p.is_file() and not p.is_symlink()
+        ]
+        pb_rel = f"skills/bmode/playbooks/{playbook}.md"
+        pb_text = read_text_if_utf8(snap / pb_rel)
+        if pb_text is not None:
+            pb_lines = pb_text.splitlines()
+            for line_no, name, is_opt in iter_playbook_frontmatter_skills(pb_text):
+                if name not in all_skills:
                     findings.append({
                         "evidence": "static",
-                        "kind": "size",
-                        "severity": "Info",
-                        "path": rel,
-                        "line": 1,
-                        "quote": "",
-                        "problem": f"Reference is {len(lines)} lines with no contents list.",
-                        "proposed": "Add a short contents list near the top.",
+                        "kind": "dangling reference",
+                        "severity": "Info" if is_opt else "Low",
+                        "path": pb_rel,
+                        "line": line_no,
+                        "quote": pb_lines[line_no - 1].strip(),
+                        "problem": f"Declared skill `{name}` is not bundled.",
+                        "proposed": "None: marked optional." if is_opt else "Add the skill or fix the frontmatter name.",
                         "removal_label": "",
                     })
+    else:
+        target_md_paths = [
+            md_path
+            for skill in sorted(target_set)
+            for md_path in sorted((snap / "skills" / skill).rglob("*.md"))
+            if not any(part in SKIP_DIRS for part in md_path.parts) and not md_path.is_symlink()
+        ]
 
-            paragraphs = line_paragraphs(lines)
-            in_fence = False
-            for line_no, line in enumerate(lines, start=1):
-                if FENCE_RE.match(line):
-                    in_fence = not in_fence
+    for md_path in target_md_paths:
+        rel = md_path.relative_to(snap).as_posix()
+        text = read_text_if_utf8(md_path)
+        if text is None:
+            continue
+        lines = text.splitlines()
+        parts = rel.split("/")
+        skill = parts[1]
+        if len(parts) >= 4 and parts[2] == "references" and len(lines) > REFERENCE_LINE_LIMIT:
+            head_text = "\n".join(lines[:40])
+            if not CONTENTS_RE.search(head_text):
+                findings.append({
+                    "evidence": "static",
+                    "kind": "size",
+                    "severity": "Info",
+                    "path": rel,
+                    "line": 1,
+                    "quote": "",
+                    "problem": f"Reference is {len(lines)} lines with no contents list.",
+                    "proposed": "Add a short contents list near the top.",
+                    "removal_label": "",
+                })
+
+        paragraphs = line_paragraphs(lines)
+        in_fence = False
+        for line_no, line in enumerate(lines, start=1):
+            if FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            paragraph = paragraphs[line_no - 1]
+            seen_refs: set[str] = set()
+            for match in ASSET_REF_RE.finditer(line):
+                full_match = match.group(0).rstrip(".,:;)")
+                prefix, _, rest = full_match.partition("/")
+                if is_placeholder_ref(rest):
                     continue
-                if in_fence:
+                norm_ref = f"{prefix}/{rest}"
+                if norm_ref in seen_refs:
                     continue
-                paragraph = paragraphs[line_no - 1]
-                seen_refs: set[str] = set()
-                for match in ASSET_REF_RE.finditer(line):
-                    full_match = match.group(0).rstrip(".,:;)")
-                    prefix, _, rest = full_match.partition("/")
-                    if is_placeholder_ref(rest):
-                        continue
-                    norm_ref = f"{prefix}/{rest}"
-                    if norm_ref in seen_refs:
-                        continue
-                    seen_refs.add(norm_ref)
-                    sent = sentence_for_ref(paragraph, norm_ref)
-                    if prefix == "scripts" and EXTERNAL_REPO_RE.search(sent):
-                        continue
-                    is_opt = is_optional_ref(paragraph, sent)
-                    if not asset_exists(snap, skill, norm_ref):
-                        findings.append({
-                            "evidence": "static",
-                            "kind": "dangling reference",
-                            "severity": "Info" if is_opt else "Low",
-                            "path": rel,
-                            "line": line_no,
-                            "quote": line.strip(),
-                            "problem": f"Referenced asset `{norm_ref}` is not bundled.",
-                            "proposed": "None: marked optional." if is_opt else f"Add `{norm_ref}` or fix the reference.",
-                            "removal_label": "",
-                        })
-                for match in BYTE_STACK_REF_RE.finditer(line):
-                    name = match.group(1)
-                    if name not in all_skills:
-                        is_opt = is_optional_ref(paragraph, sentence_for_ref(paragraph, f"byte-stack:{name}"))
-                        findings.append({
-                            "evidence": "static",
-                            "kind": "dangling reference",
-                            "severity": "Info" if is_opt else "Low",
-                            "path": rel,
-                            "line": line_no,
-                            "quote": line.strip(),
-                            "problem": f"Referenced skill `byte-stack:{name}` does not exist.",
-                            "proposed": "None: marked optional." if is_opt else "Fix or remove the skill name.",
-                            "removal_label": "",
-                        })
+                seen_refs.add(norm_ref)
+                sent = sentence_for_ref(paragraph, norm_ref)
+                if prefix == "scripts" and EXTERNAL_REPO_RE.search(sent):
+                    continue
+                is_opt = is_optional_ref(paragraph, sent)
+                if not asset_exists(snap, skill, norm_ref):
+                    findings.append({
+                        "evidence": "static",
+                        "kind": "dangling reference",
+                        "severity": "Info" if is_opt else "Low",
+                        "path": rel,
+                        "line": line_no,
+                        "quote": line.strip(),
+                        "problem": f"Referenced asset `{norm_ref}` is not bundled.",
+                        "proposed": "None: marked optional." if is_opt else f"Add `{norm_ref}` or fix the reference.",
+                        "removal_label": "",
+                    })
+            for match in BYTE_STACK_REF_RE.finditer(line):
+                name = match.group(1)
+                if name not in all_skills:
+                    is_opt = is_optional_ref(paragraph, sentence_for_ref(paragraph, f"byte-stack:{name}"))
+                    findings.append({
+                        "evidence": "static",
+                        "kind": "dangling reference",
+                        "severity": "Info" if is_opt else "Low",
+                        "path": rel,
+                        "line": line_no,
+                        "quote": line.strip(),
+                        "problem": f"Referenced skill `byte-stack:{name}` does not exist.",
+                        "proposed": "None: marked optional." if is_opt else "Fix or remove the skill name.",
+                        "removal_label": "",
+                    })
 
     if full and total_desc_chars > TOTAL_DESCRIPTION_BUDGET:
         findings.append({
@@ -770,7 +830,20 @@ def run_static_checks(snap: Path, target_skills: list[str], full: bool) -> dict[
     }
 
 
-def collect_md_units(snap: Path, target_skills: list[str], full: bool) -> list[tuple[str, list[dict[str, Any]]]]:
+def collect_md_units(
+    snap: Path,
+    target_skills: list[str],
+    full: bool,
+    playbook: str = "",
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    if playbook:
+        files: list[dict[str, Any]] = []
+        for rel in ("skills/bmode/SKILL.md", f"skills/bmode/playbooks/{playbook}.md"):
+            md_path = snap / rel
+            if md_path.is_file() and not md_path.is_symlink():
+                text = read_text_if_utf8(md_path) or ""
+                files.append({"path": rel, "lines": len(text.splitlines())})
+        return [(f"playbook:{playbook}", files)] if files else []
     units: list[tuple[str, list[dict[str, Any]]]] = []
     for skill in sorted(target_skills):
         skill_dir = snap / "skills" / skill
@@ -846,7 +919,21 @@ def write_briefs(plugin_root: Path, run_dir: Path, groups: list[list[dict[str, A
         (run_dir / f"brief-{idx}.md").write_text(content, encoding="utf-8")
 
 
-def eval_coverage_for(snap: Path, target: str, full: bool) -> dict[str, Any]:
+def eval_coverage_for(snap: Path, target: str, full: bool, playbook: str = "") -> dict[str, Any]:
+    if playbook:
+        cases_map = dict(PLAYBOOK_TUNING_FIRES)
+        if playbook not in cases_map:
+            return {
+                "reachable": False, "weak": False, "playbooks": [], "cases": [],
+                "note": "no eval coverage", "model": "", "attempts": 0, "cap_usd": 0.0, "worst_case_usd": 0.0,
+            }
+        cases = sorted(cases_map[playbook])
+        return {
+            "reachable": True, "weak": False, "playbooks": [playbook], "cases": cases,
+            "note": f"Reaches {playbook}.md tuning cases.",
+            "model": EVAL_MODEL_NOTE, "attempts": DEFAULT_ATTEMPTS, "cap_usd": DEFAULT_CAP_USD,
+            "worst_case_usd": round(2 * DEFAULT_ATTEMPTS * len(cases) * DEFAULT_CAP_USD, 2),
+        }
     if full or target == "bmode":
         playbooks = [pb for pb, _cids in PLAYBOOK_TUNING_FIRES]
         cases = list(ALL_TUNING_FIRES)
@@ -1142,6 +1229,15 @@ def escape_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def format_target(plan: dict[str, Any]) -> str:
+    if plan["full"]:
+        return "--full"
+    playbook = plan.get("playbook", "")
+    if playbook:
+        return f"{plan['target']} {playbook}"
+    return plan["target"]
+
+
 def build_report_markdown(
     plan: dict[str, Any],
     findings: list[dict[str, Any]],
@@ -1159,7 +1255,7 @@ def build_report_markdown(
     inline_any: bool,
 ) -> str:
     mode = plan["mode"]
-    target = "--full" if plan["full"] else plan["target"]
+    target = format_target(plan)
     header_parts = [mode, f"byte-stack {plan['version']}"]
     if mode == "source":
         header_parts.append(plan["head"])
@@ -1279,6 +1375,9 @@ def build_report_markdown(
     ]
     if mode == "source":
         scope_lines.append(f"- Commit: {plan['head']} ({plan['cleanliness']})")
+    playbook = plan.get("playbook", "")
+    if playbook:
+        scope_lines.append(f"- Playbook: {playbook} (`skills/bmode/playbooks/{playbook}.md`)")
     scope_lines.append(f"- Markdown files assigned: {file_count} in {len(groups)} group(s)")
     scope_lines.extend(group_lines)
 
@@ -1358,6 +1457,11 @@ def build_report_markdown(
         )
     else:
         cov_lines.append(f"- Eval coverage: {cov['note']}")
+    if plan.get("playbook"):
+        cov_lines.append(
+            "- Unreferenced-file checks: skipped in playbook mode "
+            "(one playbook cannot prove a shared file unused)."
+        )
     if plan["full"]:
         cov_lines.append(
             f"- Total description characters: {static_data['total_description_chars']} "
@@ -1444,14 +1548,13 @@ def cmd_plan(argv: list[str]) -> int:
     valid_skills = list_skills(plugin_root)
     if full and targets:
         fail("usage error: --full takes no skill name")
-    if len(targets) > 1:
-        fail("usage error: expected one skill name or --full")
+    if len(targets) > 2:
+        fail("usage error: expected <skill>, bmode [<playbook>], or --full")
     if not full and not targets:
-        fail("usage error: pass a skill name or --full\nValid skills: " + ", ".join(valid_skills))
-    if out_raw is None:
-        fail("usage error: --out RUN_DIR is required")
+        fail("usage error: pass a skill name, bmode [<playbook>], or --full\nValid skills: " + ", ".join(valid_skills))
 
     target = ""
+    playbook = ""
     if not full:
         target = targets[0]
         if not SKILL_NAME_RE.fullmatch(target):
@@ -1459,7 +1562,7 @@ def cmd_plan(argv: list[str]) -> int:
         if target not in valid_skills:
             if target in list_playbooks(plugin_root):
                 fail(
-                    "unknown skill; audit playbooks with /byte-stack:audit bmode\n"
+                    "unknown skill; audit playbooks with /byte-stack:audit bmode [<playbook>]\n"
                     "Valid skills: " + ", ".join(valid_skills)
                 )
             close = difflib.get_close_matches(target, valid_skills, n=3, cutoff=0.6)
@@ -1468,6 +1571,23 @@ def cmd_plan(argv: list[str]) -> int:
                 msg += "\nClose matches: " + ", ".join(close)
             msg += "\nValid skills: " + ", ".join(valid_skills)
             fail(msg)
+        if len(targets) == 2:
+            if target != "bmode":
+                fail("usage error: only bmode accepts a playbook name")
+            playbook = targets[1]
+            if not SKILL_NAME_RE.fullmatch(playbook):
+                fail("invalid playbook name; expected a bare lowercase kebab-case name")
+            valid_playbooks = list_playbooks(plugin_root)
+            if playbook not in valid_playbooks:
+                close = difflib.get_close_matches(playbook, valid_playbooks, n=3, cutoff=0.6)
+                msg = "unknown playbook"
+                if close:
+                    msg += "\nClose matches: " + ", ".join(close)
+                msg += "\nValid playbooks: " + ", ".join(valid_playbooks)
+                fail(msg)
+
+    if out_raw is None:
+        fail("usage error: --out RUN_DIR is required")
 
     run_dir = validate_out_dir(out_raw)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1476,10 +1596,10 @@ def cmd_plan(argv: list[str]) -> int:
 
     mode, _repo_root, head, cleanliness = detect_mode(plugin_root)
     target_skills = list_skills(snap) if full else [target]
-    static_data = run_static_checks(snap, target_skills, full)
+    static_data = run_static_checks(snap, target_skills, full, playbook)
     write_json(run_dir / "static.json", static_data)
 
-    units = collect_md_units(snap, target_skills, full)
+    units = collect_md_units(snap, target_skills, full, playbook)
     groups = pack_groups(units)
     write_briefs(plugin_root, run_dir, groups)
 
@@ -1490,10 +1610,11 @@ def cmd_plan(argv: list[str]) -> int:
         "cleanliness": cleanliness,
         "full": full,
         "target": target,
+        "playbook": playbook,
         "paid": paid,
         "approve": approve,
         "groups": groups,
-        "eval_coverage": eval_coverage_for(snap, target, full),
+        "eval_coverage": eval_coverage_for(snap, target, full, playbook),
     }
     write_json(run_dir / "plan.json", plan)
     return 0
@@ -1688,7 +1809,7 @@ def cmd_report(argv: list[str]) -> int:
     out_findings = {
         "mode": plan["mode"],
         "version": plan["version"],
-        "target": "--full" if plan["full"] else plan["target"],
+        "target": format_target(plan),
         "paid": paid,
         "approve": approve,
         "groups": group_reports,

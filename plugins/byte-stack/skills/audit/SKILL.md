@@ -1,13 +1,13 @@
 ---
 name: audit
-description: "Audit one byte-stack skill or the whole plugin (--full) for dead files, broken references, flow bugs, and bloat. Only the user starts /audit (/byte-stack:audit). Not for tightening prose (use sharpen), checking repo docs against code (use docs-review), or A/B eval runs alone (use /bmode eval)."
+description: "Audit one byte-stack skill, one bmode playbook (bmode <playbook>), or the whole plugin (--full) for dead files, broken references, flow bugs, and bloat. Only the user starts /audit (/byte-stack:audit). Not for tightening prose (use sharpen), checking repo docs against code (use docs-review), or A/B eval runs alone (use /bmode eval)."
 disable-model-invocation: true
-argument-hint: "<skill> | --full [--paid] [--approve] | --help"
+argument-hint: "<skill> | bmode [<playbook>] | --full [--paid] [--approve] | --help"
 ---
 
 # Audit
 
-Only the user starts this skill. It audits one byte-stack skill or the whole plugin (`--full`) and changes plugin files only after approval in a source checkout.
+Only the user starts this skill. It audits one byte-stack skill, one bmode playbook (`bmode <playbook>`), or the whole plugin (`--full`) and changes plugin files only after approval in a source checkout.
 
 Let `<audit-dir>` be this skill's directory and `<script>` be `python3 "<audit-dir>/scripts/audit.py"`.
 
@@ -15,7 +15,7 @@ If the user passes `--help` or `-h` anywhere in the arguments, run `<script> --h
 
 ## Steps
 
-1. **Plan.** Pick a new `RUN_DIR` in the host scratch folder (outside any Git checkout), or run `mktemp -d`. Run `<script> plan <args> --out <RUN_DIR>`, forwarding `<skill>` or `--full`, plus `--paid` and `--approve` if given. On exit 2, show the output and stop.
+1. **Plan.** Pick a new `RUN_DIR` in the host scratch folder (outside any Git checkout), or run `mktemp -d`. Run `<script> plan <args> --out <RUN_DIR>`, forwarding `<skill>`, `bmode [<playbook>]`, or `--full`, plus `--paid` and `--approve` if given. On exit 2, show the output and stop.
 2. **Tests before (source mode).** Check `mode` in `<RUN_DIR>/plan.json`. In `source` mode, run the `python3 -m unittest` module list from `.github/workflows/byte-stack-release.yml` with `PYTHONPATH=tests` and save the output to `<RUN_DIR>/tests-before.log`. In `installed` mode, skip this step.
 3. **Judgment pass.** Check the parent of `RUN_DIR` with `python3 "<audit-dir>/../bmode/scripts/run_dir_usage.py"` if present. For each `<RUN_DIR>/brief-<n>.md` (filled from `references/reviewer.md`, up to 4 in `--full`, run in one round), spawn a fresh `auditor` delegate with that brief. It reads only Markdown in the snapshot and writes only `<RUN_DIR>/findings-<n>.json`. If it cannot write files, save its JSON reply there. Without delegates, follow the brief yourself with `"inline": true` and disclose `inline, not independent`.
 4. **Draft report and refute.** Run `<script> report <RUN_DIR>`. If `<RUN_DIR>/refute-brief.md` exists (filled from `references/refuter.md`), spawn a fresh `refuter` delegate with that brief (never pass `findings-*.json`, severity, or proposed fixes). It writes `<RUN_DIR>/refute.json`, or returns the JSON for you to save. Without delegates, follow the brief yourself with `"inline": true`. Then run `<script> report <RUN_DIR>` again.

@@ -188,7 +188,7 @@ class AuditContractTests(unittest.TestCase):
         self.assertEqual(meta.get("name"), "audit")
         self.assertEqual(meta.get("disable-model-invocation"), "true")
         hint = meta.get("argument-hint", "")
-        for token in ("<skill>", "--full", "--paid", "--approve", "--help"):
+        for token in ("<skill>", "bmode [<playbook>]", "--full", "--paid", "--approve", "--help"):
             self.assertIn(token, hint)
 
         desc = meta.get("description", "")
@@ -232,12 +232,12 @@ class AuditContractTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stderr, "")
         help_text = res.stdout
-        for needle in ("Usage:", "<skill>", "--full", "--paid", "--approve", "--help", "-h"):
+        for needle in ("Usage:", "<skill>", "bmode [<playbook>]", "--full", "--paid", "--approve", "--help", "-h"):
             self.assertIn(needle, help_text)
         self.assertNotIn("Audit:", help_text)
         self.assertNotIn("## Summary", help_text)
 
-        for argv in (("-h",), ("--full", "../bad", "--help"), ("plan", "alpha", "beta", "-h")):
+        for argv in (("-h",), ("--full", "../bad", "--help"), ("plan", "alpha", "beta", "-h"), ("plan", "bmode", "feature", "--help")):
             with self.subTest(argv=argv):
                 other = run_audit(AUDIT_SCRIPT, *argv)
                 self.assertEqual(other.returncode, 0)
@@ -416,6 +416,165 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         res_link = run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(link))
         self.assertEqual(res_link.returncode, 2)
 
+    def test_playbook_mode_invocation_errors_and_hostile_names(self):
+        out = str(self.tmp / "pb-run")
+
+        # bmode without playbook stays unchanged: covers all bundled playbooks.
+        bmode_dir = self.tmp / "bmode-all"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "--out", str(bmode_dir)).returncode, 0)
+        bmode_plan = json.loads((bmode_dir / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(bmode_plan["playbook"], "")
+        bmode_paths = {item["path"] for g in bmode_plan["groups"] for item in g}
+        expected_playbooks = {
+            p.relative_to(PLUGIN).as_posix()
+            for p in (PLUGIN / "skills/bmode/playbooks").glob("*.md")
+        }
+        self.assertTrue(expected_playbooks.issubset(bmode_paths))
+        self.assertIn("pr85-fires", bmode_plan["eval_coverage"]["cases"])
+
+        # bmode <playbook> assigns exactly SKILL.md and the named playbook.
+        feat_dir = self.tmp / "bmode-feat"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "feature", "--out", str(feat_dir)).returncode, 0)
+        feat_plan = json.loads((feat_dir / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(feat_plan["target"], "bmode")
+        self.assertEqual(feat_plan["playbook"], "feature")
+        self.assertEqual(len(feat_plan["groups"]), 1)
+        self.assertEqual(
+            [item["path"] for item in feat_plan["groups"][0]],
+            ["skills/bmode/SKILL.md", "skills/bmode/playbooks/feature.md"],
+        )
+        brief_text = (feat_dir / "brief-1.md").read_text(encoding="utf-8")
+        self.assertIn("skills/bmode/SKILL.md", brief_text)
+        self.assertIn("skills/bmode/playbooks/feature.md", brief_text)
+        self.assertNotIn("skills/bmode/playbooks/bug-fix.md", brief_text)
+
+        # --paid and --approve combine with bmode <playbook> in any position.
+        combos = (
+            ("bmode", "feature", "--paid"),
+            ("bmode", "feature", "--approve"),
+            ("bmode", "feature", "--paid", "--approve"),
+            ("--paid", "--approve", "bmode", "feature"),
+            ("bmode", "--approve", "feature", "--paid"),
+        )
+        for idx, flags in enumerate(combos):
+            with self.subTest(flags=flags):
+                cdir = self.tmp / f"pb-combo-{idx}"
+                res = run_audit(AUDIT_SCRIPT, "plan", *flags, "--out", str(cdir))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                plan = json.loads((cdir / "plan.json").read_text(encoding="utf-8"))
+                self.assertEqual(plan["target"], "bmode")
+                self.assertEqual(plan["playbook"], "feature")
+                self.assertEqual(plan["paid"], "--paid" in flags)
+                self.assertEqual(plan["approve"], "--approve" in flags)
+
+        # Unknown playbook lists valid keys (and up to 3 close matches) without echoing input.
+        unknown = run_audit(AUDIT_SCRIPT, "plan", "bmode", "nosuchkey", "--out", out)
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("unknown playbook", unknown.stderr)
+        self.assertIn("Valid playbooks:", unknown.stderr)
+        self.assertIn("feature", unknown.stderr)
+        self.assertNotIn("nosuchkey", unknown.stderr)
+
+        typo = run_audit(AUDIT_SCRIPT, "plan", "bmode", "featrue", "--out", out)
+        self.assertEqual(typo.returncode, 2)
+        self.assertIn("unknown playbook", typo.stderr)
+        self.assertIn("Close matches:", typo.stderr)
+        self.assertIn("feature", typo.stderr)
+        self.assertNotIn("featrue", typo.stderr)
+
+        # Second name after any skill other than bmode.
+        for other_skill in ("sharpen", "docs-review"):
+            with self.subTest(other_skill=other_skill):
+                res = run_audit(AUDIT_SCRIPT, "plan", other_skill, "feature", "--out", out)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("only bmode accepts a playbook name", res.stderr)
+                self.assertNotIn(other_skill, res.stderr)
+                self.assertNotIn("feature", res.stderr)
+
+        # Three or more names, and --full with any name(s).
+        for argv, needle in (
+            (("plan", "bmode", "feature", "extra", "--out", out), "usage error"),
+            (("plan", "sharpen", "alpha", "beta", "--out", out), "usage error"),
+            (("plan", "--full", "bmode", "feature", "--out", out), "--full takes no skill name"),
+            (("plan", "--full", "feature", "--out", out), "--full takes no skill name"),
+        ):
+            with self.subTest(argv=argv):
+                res = run_audit(AUDIT_SCRIPT, *argv)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn(needle, res.stderr)
+                self.assertNotIn("extra", res.stderr)
+                self.assertNotIn("beta", res.stderr)
+
+        # Hostile second names are rejected by the name pattern before lookup.
+        hostile_playbooks = (
+            "../x",
+            "/abs/x",
+            "feature/",
+            "byte-stack:feature",
+            "FEATURE",
+            "feature.md",
+            "x.md",
+            "",
+            "feature\n",
+            "feature;rm -rf /tmp/x",
+        )
+        for bad in hostile_playbooks:
+            with self.subTest(bad=bad):
+                res = run_audit(AUDIT_SCRIPT, "plan", "bmode", bad, "--out", out)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("invalid playbook name", res.stderr)
+                if bad:
+                    self.assertNotIn(bad, res.stderr)
+                    self.assertNotIn(repr(bad), res.stderr)
+
+    def test_playbook_mode_static_checks_scoped_to_playbook_and_bmode_skill(self):
+        _repo, plugin = build_synthetic_plugin(self.tmp / "pbsyn", source_mode=False)
+        (plugin / "skills/bmode/references/orphan-shared.md").write_text("# Orphan\n", encoding="utf-8")
+        (plugin / "skills/bmode/scripts").mkdir(parents=True)
+        (plugin / "skills/bmode/scripts/orphan_script.py").write_text("print('orphan')\n", encoding="utf-8")
+        (plugin / "skills/bmode/playbooks/feature.md").write_text(
+            "---\n"
+            "skills: alpha, ghost-fm\n"
+            "optional-companions: ghost-opt, arch-skills:something\n"
+            "---\n\n"
+            "# Feature\n\n"
+            "Use when: Build feature.\n\n"
+            "Read `references/missing-pb.md`, run `scripts/missing_pb.py`, and invoke `byte-stack:ghost`.\n",
+            encoding="utf-8",
+        )
+        (plugin / "skills/bmode/playbooks/other.md").write_text(
+            "# Other\nUse when: Other.\nRead `references/only-in-other.md`.\n",
+            encoding="utf-8",
+        )
+        run_dir = self.tmp / "pbsyn-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "bmode", "feature", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [item["path"] for g in plan["groups"] for item in g],
+            ["skills/bmode/SKILL.md", "skills/bmode/playbooks/feature.md"],
+        )
+        static = json.loads((run_dir / "static.json").read_text(encoding="utf-8"))
+        findings = static["findings"]
+        self.assertFalse(any(f["kind"] == "unreferenced file" for f in findings))
+        self.assertFalse(any("only-in-other.md" in f["problem"] for f in findings))
+        self.assertFalse(any("arch-skills:something" in f["problem"] for f in findings))
+
+        dangling = {(f["path"], f["severity"], f["problem"]) for f in findings if f["kind"] == "dangling reference"}
+        pb_path = "skills/bmode/playbooks/feature.md"
+        self.assertTrue(any(p == pb_path and sev == "Low" and "missing-pb.md" in prob for p, sev, prob in dangling))
+        self.assertTrue(any(p == pb_path and sev == "Low" and "missing_pb.py" in prob for p, sev, prob in dangling))
+        self.assertTrue(any(p == pb_path and sev == "Low" and "byte-stack:ghost" in prob for p, sev, prob in dangling))
+        self.assertTrue(any(p == pb_path and sev == "Low" and "ghost-fm" in prob for p, sev, prob in dangling))
+        self.assertTrue(any(p == pb_path and sev == "Info" and "ghost-opt" in prob for p, sev, prob in dangling))
+
+        report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        coverage = section_text(report_md, "Coverage and passes not run")
+        self.assertIn("Unreferenced-file checks: skipped in playbook mode", coverage)
+        self.assertIn("cannot prove a shared file unused", coverage)
+
 
 class AuditReportAndApplyTests(unittest.TestCase):
     def setUp(self):
@@ -569,6 +728,43 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("$1.00 cap", report_md)
         self.assertIn("$24.00", report_md)
         self.assertIn("python3 -m evals.run ab --held-out --model <model-id> --attempts 3 --max-budget-usd 1 --change <patch>", report_md)
+
+    def test_playbook_mode_eval_coverage_title_and_scope(self):
+        # Covered playbook shows only its own tuning fires cases.
+        feat_dir = self.tmp / "pb-feat-paid"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "feature", "--paid", "--out", str(feat_dir)).returncode, 0)
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(feat_dir)).returncode, 0)
+        feat_report = (feat_dir / "report.md").read_text(encoding="utf-8")
+        self.assertTrue(feat_report.startswith("# Audit: bmode feature ("))
+        feat_scope = section_text(feat_report, "Scope")
+        self.assertIn("feature", feat_scope)
+        self.assertIn("skills/bmode/playbooks/feature.md", feat_scope)
+        self.assertIn("pr35-fires", feat_report)
+        self.assertIn("pr95-fires", feat_report)
+        self.assertNotIn("pr85-fires", feat_report)
+        self.assertNotIn("pr87-fires", feat_report)
+        self.assertIn("$12.00", feat_report)
+        self.assertNotIn("weak coverage", feat_report.lower())
+        feat_cov = section_text(feat_report, "Coverage and passes not run")
+        self.assertIn("Unreferenced-file checks: skipped in playbook mode", feat_cov)
+        feat_findings = json.loads((feat_dir / "findings.json").read_text(encoding="utf-8"))
+        self.assertEqual(feat_findings["target"], "bmode feature")
+        self.assertFalse(any(f["kind"] == "unreferenced file" for f in feat_findings["findings"]))
+
+        # Uncovered playbook reports no eval coverage.
+        inv_dir = self.tmp / "pb-inv-paid"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "investigation", "--paid", "--out", str(inv_dir)).returncode, 0)
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(inv_dir)).returncode, 0)
+        inv_report = (inv_dir / "report.md").read_text(encoding="utf-8")
+        self.assertTrue(inv_report.startswith("# Audit: bmode investigation ("))
+        self.assertIn("Measured: no eval coverage.", inv_report)
+        inv_cov = section_text(inv_report, "Coverage and passes not run")
+        self.assertIn("Eval coverage: no eval coverage", inv_cov)
+        self.assertIn("Unreferenced-file checks: skipped in playbook mode", inv_cov)
+        for cid in ("pr35-fires", "pr85-fires", "pr87-fires", "pr95-fires"):
+            self.assertNotIn(cid, inv_report)
+        inv_findings = json.loads((inv_dir / "findings.json").read_text(encoding="utf-8"))
+        self.assertFalse(any(f["kind"] == "unreferenced file" for f in inv_findings["findings"]))
 
     def test_wrong_line_quote_rejected_and_duplicate_quote_matches_claimed_line(self):
         run_dir = self.tmp / "quote-line"
@@ -996,6 +1192,64 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(skill_md.read_text(encoding="utf-8"), orig_skill)
         self.assertFalse(created.exists())
         self.assertIn("reverted", (run_dir / "report.md").read_text(encoding="utf-8"))
+
+    def test_settle_revert_preserves_staged_changes_outside_plugin(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "outside-stage", source_mode=True)
+        outside = repo / "outside.txt"
+        outside.write_text("base\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+        (repo / "tests/test_sample.py").write_text(
+            "from pathlib import Path\n"
+            "import unittest\n"
+            "class SampleTest(unittest.TestCase):\n"
+            "    def test_needs_orphan(self):\n"
+            "        orphan = Path(__file__).resolve().parents[1] / 'plugins/byte-stack/skills/alpha/references/orphan.md'\n"
+            "        self.assertTrue(orphan.is_file())\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "add outside file and test").returncode, 0)
+
+        # Stage a change outside plugins/byte-stack and leave an untracked file outside it.
+        outside.write_text("staged outside change\n", encoding="utf-8")
+        self.assertEqual(git_cmd(repo, "add", "outside.txt").returncode, 0)
+        untracked_outside = repo / "outside-untracked.txt"
+        untracked_outside.write_text("keep me\n", encoding="utf-8")
+
+        run_dir = self.tmp / "outside-stage-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+
+        # Unrelated staged and untracked work outside plugins/byte-stack does not block apply.
+        apply_res = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+        self.assertFalse((plugin / "skills/alpha/references/orphan.md").exists())
+
+        # Also stage a refactor edit inside plugins/byte-stack to confirm reset stays scoped.
+        skill_md = plugin / "skills/alpha/SKILL.md"
+        orig_skill = skill_md.read_text(encoding="utf-8")
+        skill_md.write_text(orig_skill + "Staged plugin edit.\n", encoding="utf-8")
+        self.assertEqual(git_cmd(repo, "add", "plugins/byte-stack/skills/alpha/SKILL.md").returncode, 0)
+
+        settle_res = run_audit(script, "settle", str(run_dir))
+        self.assertEqual(settle_res.returncode, 0, settle_res.stderr)
+        adata = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertTrue(adata["reverted"])
+        self.assertFalse(adata["revert_failed"])
+
+        # Plugin tree is back at HEAD.
+        self.assertEqual(git_cmd(repo, "status", "--porcelain", "--", "plugins/byte-stack").stdout.strip(), "")
+        self.assertTrue((plugin / "skills/alpha/references/orphan.md").is_file())
+        self.assertEqual(skill_md.read_text(encoding="utf-8"), orig_skill)
+
+        # Outside file stays staged and unchanged; untracked outside file remains.
+        outside_status = git_cmd(repo, "status", "--porcelain", "--", "outside.txt").stdout
+        self.assertEqual(outside_status, "M  outside.txt\n")
+        self.assertEqual(outside.read_text(encoding="utf-8"), "staged outside change\n")
+        self.assertIn("+staged outside change", git_cmd(repo, "diff", "--cached", "--", "outside.txt").stdout)
+        self.assertEqual(untracked_outside.read_text(encoding="utf-8"), "keep me\n")
 
     def test_settle_reports_revert_failure_and_residual_paths(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "revfail", source_mode=True)
