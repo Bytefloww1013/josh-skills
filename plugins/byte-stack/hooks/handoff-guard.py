@@ -682,9 +682,8 @@ def heredoc_bodies(lines):
                 at = line.find("<<", j + 1)
                 continue
             text, _, quote = quote_scan(line[:at], state)
-            opened = line.rfind('"', 0, at)
-            if (quote in ("'", "$'") or not state and len(text) < at and "$'" not in line[:at] or line.count("((", 0, at) > line.count("))", 0, at)
-                    or quote == '"' and "$(" not in line[opened:at] and "`" not in line[opened:at]):
+            if (quote in ("'", "$'") or not state and len(text) < at and "$'" not in line[:at]
+                    or quote == '"' and "$(" not in line[:at] and "`" not in line[:at]):  # in double quotes only within a substitution
                 at = line.find("<<", j)
                 continue
             dash = line.startswith("-", j)
@@ -704,13 +703,15 @@ def heredoc_bodies(lines):
                 else:
                     word.append(line[j])
                     j += 1
-            if word:
+            if word and not line[j:].lstrip(" \t").startswith(")"):  # a ) after the word: an arithmetic shift, as in $((1 << x))
                 words.append((dash, "".join(word)))
             at = line.find("<<", j)
         state = quote_scan(line, state)[2]
         i += 1
         for dash, word in words:  # a body runs to its delimiter line; with none, the << was misread and nothing is emptied
             end = next((e for e in range(i, len(out)) if (out[e].lstrip("\t") if dash else out[e]) == word), -1)
+            if end < 0:  # bash ends a quoted body at the delimiter line even after a trailing \, which the gate has joined on
+                end = next((e for e in range(i, len(out)) if out[e].endswith(" " + word)), -1)
             if end >= 0:
                 out[i:end + 1] = [""] * (end + 1 - i)
                 i = end + 1
@@ -755,8 +756,10 @@ def line_tokens(cmd, trim=True):
                         text = text[:-1]
                     more, more_bare, quote = quote_scan(lines[k], quote)
                     text += ("" if glue else "\n") + more
-                else:  # a backslash-newline after the quote closed: bash joins the next line on
-                    more, more_bare, quote = quote_scan(lines[k])
+                else:  # a backslash-newline after the quote closed: bash joins the next line on, inside the word before it
+                    word = text[-2:-1] not in ("", " ", "\t")
+                    more, more_bare, quote = quote_scan("x" * word + lines[k])
+                    more, more_bare = more[word:], more_bare[word:]
                     text = text[:-1] + more
                 bare += " " + more_bare
             if quote:  # never closed: bash refuses it, and the next line is read on its own
