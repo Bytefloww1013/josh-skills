@@ -508,13 +508,10 @@ def stream_path(word):
 
 
 def join_continuations(cmd):
-    """Remove backslash-newline continuations outside quotes and comments; bash joins no other line ending. report_reads lexes
-    each line of str.splitlines on its own with shlex, so quotes and comments end at each of its line breaks here too, and an
-    unquoted # starts a comment, also mid-word."""
+    """Join unquoted backslash-newline pairs. Leave text after an unescaped # for line_tokens to check for comments."""
     if "\\" not in cmd or "\n" not in cmd:
         return cmd
-    # A backslash-newline inside double quotes stays: bash joins it, but the gate reads the lines apart, and a quote that runs
-    # onto the next line makes shlex refuse that line (#179).
+    # Keep double-quoted continuations so line_tokens can also check each inner line for a read.
     eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
     parts = [rf"'[^'{eol}]*'?",                       # single-quoted text, ended by its quote or the line break
              rf'"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?',  # double-quoted text with escapes, ended the same way
@@ -613,59 +610,92 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
-def comment_cuts(text):
-    """Each way bash may read text's comments, as the text it runs. A # starts a comment only at a word start; when nothing
-    before it can open a quote, an expansion or a substitution, it surely does, else the gate reads it both ways."""
-    for m in re.finditer(r"(?:^|(?<=[ \t\n;&|()<>]))#", text):
-        yield text[:m.start()]
-        if not re.search(r"[\"'`$\\{}()]", text[:m.start()]):
-            return
-    yield text
+def quote_scan(text, quote=""):
+    """Read text as bash quotes it, from an open quote (' or ") or none. Returns where each comment starts (an unquoted # at
+    the start of a word) and the quote still open at the end."""
+    hashes, i, n, escaped = [], 0, len(text), -1
+    while i < n:
+        if quote:
+            m = re.compile(r"'" if quote == "'" else r'\\.|"', re.S).search(text, i)
+            if not m:
+                return hashes, quote
+            i, quote = m.end(), (quote if m[0] != quote else "")
+            continue
+        m = re.compile(r"\\.|['\"]|(?:^|(?<=[ \t\n;&|()<>]))#", re.S).search(text, i)
+        if not m:
+            break
+        if m[0] == "#" and m.start() == escaped:  # after an escaped blank: inside a word
+            i = m.end()
+        elif m[0] == "#":
+            hashes.append(m.start())
+            eol = text.find("\n", m.start())
+            i = n if eol < 0 else eol
+        else:
+            i, quote = m.end(), (m[0] if m[0] in "'\"" else "")
+            escaped = i if m[0][0] == "\\" else escaped
+    return hashes, quote
+
+
+def readings(text):
+    """Each way bash may run text: its comments removed, and when an expansion, a substitution or a group opens before the
+    last of them (so a # may sit inside it), also kept. A quote left open is closed at the end."""
+    if "cat" not in text and "sed" not in text:  # no read to find
+        return
+    import shlex
+    hashes, _ = quote_scan(text)
+    texts = [text]
+    if hashes:
+        cut, last = [], 0
+        for h in hashes:
+            eol = text.find("\n", h)
+            cut.append(text[last:h])
+            last = len(text) if eol < 0 else eol
+        texts = ["".join(cut) + text[last:]]
+        if re.search(r"[`{()]|\$['\"]", text[:hashes[-1]]):
+            texts.append(text)
+    if "$'" in text:  # shlex has no ANSI-C quotes: also read each $'...' as a plain word
+        texts += [re.sub(r"\$'(?:\\.|[^'\\])*'", "x", t) for t in texts]
+    for t in texts:
+        for end in ("", "'", '"'):
+            lexer = shlex.shlex(t + end, posix=True, punctuation_chars=True)
+            lexer.commenters, lexer.whitespace_split = "", True
+            try:
+                yield list(lexer)
+                break
+            except ValueError:
+                pass
 
 
 def line_tokens(cmd, trim=True):
-    """shlex tokens for each way bash may read each line of cmd; bash splits lines only at a newline. A quote left open joins
-    the lines after it up to its close; when none closes it, the line is read with the quote closed at its end. The next
-    lines are still read on their own, and also as if they began inside the quote, so a misread quote hides no read."""
-    import shlex
-
-    def lex(text):
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lexer.commenters, lexer.whitespace_split = "", True
-        return list(lexer)
-
-    def readings(text):
-        found = []
-        for cut in comment_cuts(text):
-            try:
-                found.append(lex(cut))
-            except ValueError:
-                pass
-        return found
-
-    lines, carry = cmd.split("\n"), ""
-    for i, line in enumerate(lines):
+    """shlex tokens for each line of cmd, as bash may read it; bash splits lines only at a newline. A line whose quote runs on
+    is read with the lines after it up to that quote's close, and each of those lines is also read on its own, so a quote
+    the gate misreads, such as an apostrophe in a heredoc body, hides no read."""
+    lines, i = cmd.split("\n"), 0
+    while i < len(lines):
+        line, i = lines[i], i + 1
         if (len(line) - len(line.rstrip("\\"))) % 2:  # shlex refuses a line ending in a lone backslash
             if not trim:
-                carry = ""
                 continue
             line = line[:-1]
-        starts = [line] + [q + line for q in carry] + ([re.sub(r"\\.", "", line)] if "$'" in line else [])
-        carry = ""
-        for start in starts:
-            for j in range(i, min(len(lines), i + 50)):
-                found = readings("\n".join([start] + lines[i + 1:j + 1]))
-                if found:
-                    yield from found
+        quote = quote_scan(line)[1]
+        if quote:
+            for k in range(i, len(lines)):
+                quote = quote_scan(lines[k], quote)[1]
+                if not quote:
+                    joined = "\n".join([line] + lines[i:k + 1])
+                    while (len(joined) - len(joined.rstrip("\\"))) % 2 and trim:  # a continuation after the quote
+                        joined, k = joined[:-1] + (lines[k + 1] if k + 1 < len(lines) else ""), k + 1
+                    if not (len(joined) - len(joined.rstrip("\\"))) % 2:
+                        yield from readings(joined)
+                    for inner in lines[i:k + 1]:
+                        yield from readings(inner)
+                    i = k + 1
                     break
-                carry = "'\""
             else:
-                for cut in comment_cuts(start):
-                    for q in "'\"":
-                        try:
-                            yield lex(cut + q)
-                        except ValueError:
-                            pass
+                yield from readings(line)
+        else:
+            yield from readings(line)
+
 
 
 def report_reads(cmd, joined=False, trim=True):

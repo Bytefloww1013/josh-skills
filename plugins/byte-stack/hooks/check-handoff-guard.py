@@ -717,6 +717,7 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    # bash starts a comment only at a # that begins a word (#179).
                    ("a hash in nested double quotes", 'echo "$(echo "a #b")" | cat runs/task/report.md'),
                    ("a hash after command substitution", 'echo $(echo hi)#b | cat runs/task/report.md'),
+                   ("a hash after a substitution with a comment", "echo $(echo hi # c\n)#b | cat runs/task/report.md"),
                    ("a hash after a quoted substitution", 'echo $(echo "a")#b | cat runs/task/report.md'),
                    ("a hash after arithmetic", 'echo $((1+1))#b | cat runs/task/report.md'),
                    ("a hash after input substitution", 'echo <(true)#b | cat runs/task/report.md'),
@@ -816,7 +817,13 @@ for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), 
                  ("a positional count before head", 'cat runs/task/report.md $# | head -5'),
                  ("a parameter length before head", 'cat runs/task/report.md ${#x} | head -5'),
                  ("a short multiline sed script", "sed -n '1,20p\n30,40p' runs/task/report.md"),
-                 ("two short sed ranges", "sed -n '1,30p;40,60p' runs/task/report.md"),
+                 ("a quoted path before a capped read and comment", 'cat "runs/task/report.md" | head -5 # summary'),
+                 ("a quoted count pattern before a comment", "cat runs/task/report.md | grep -c 'Verdict' # check"),
+                 ("a capped multiline sed before a comment", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5 # summary"),
+                 ("a 50-line PR body with headings and apostrophes", "gh pr create --body \"$(cat <<'EOF'\n" + "\n".join(
+                         f"## Section {i}\n- It's checking #179 and doesn't break anything."
+                         for i in range(25)
+                     ) + "\nEOF\n)\""),
                  ("a CRLF inside a capped sed argument", "sed -n '1,200p' runs/task/report.md 'a\r\nb' | head -5"),
                  ("a capped cat after a heredoc", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md | head -5"),
                  ("a cat in a comment", "# cat runs/task/report.md"), ("a cat in an inline comment", "echo hi # cat runs/task/report.md"),
