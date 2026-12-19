@@ -526,7 +526,7 @@ def procsub(word):
     return re.fullmatch(r"[<>]\(+", word) is not None
 
 
-def strip_redirects(words):
+def strip_redirects(words, redirects=None):
     """Return the command and stdout's last destination (file, fd, procsub, or None for no redirect).
     shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
     kept, stdout, i = [], None, 0
@@ -539,6 +539,8 @@ def strip_redirects(words):
             target = words[i + 1] if i + 1 < len(words) else ""
             if procsub(target):
                 return kept, "procsub"
+            if redirects is not None:
+                redirects.append((fd, op, target))
             if fd == "1" or op.startswith("&"):
                 stdout = (None if not target
                           else "fd" if op == "<&" or (op == ">&" and (target.removesuffix("-").isdigit() or target == "-")) or stream_path(target)
@@ -718,10 +720,11 @@ def heredoc_bodies(lines):
     return out
 
 
-def line_tokens(cmd, trim=True):
+def line_tokens(cmd, trim=True, script=False):
     """shlex tokens for each line of cmd. First each line as shlex reads it, skipping a line it refuses. Then the readings
     shlex misses: a # inside a word, which shlex takes for a comment, and a quote that runs onto later lines, read with
-    them up to its close (bash splits lines only at a newline). Those add reads and hide none."""
+    them up to its close (bash splits lines only at a newline). Those add reads and hide none.
+    For scripts, use only the quote-aware reading, for every command."""
     import shlex
 
     def lex(text, commenters="#"):
@@ -732,21 +735,22 @@ def line_tokens(cmd, trim=True):
     def odd(text):  # ends in a lone backslash, which shlex refuses
         return (len(text) - len(text.rstrip("\\"))) % 2
 
-    for line in cmd.splitlines():
-        if trim and odd(line):  # drop it to read the rest
-            line = line[:-1]
-        try:
-            yield lex(line)
-        except ValueError:
-            continue
-    if "cat" not in cmd and "sed" not in cmd:  # no read to find
-        return
+    if not script:
+        for line in cmd.splitlines():
+            if trim and odd(line):  # drop it to read the rest
+                line = line[:-1]
+            try:
+                yield lex(line)
+            except ValueError:
+                continue
+        if "cat" not in cmd and "sed" not in cmd:  # no read to find
+            return
     lines, i = cmd.split("\n"), 0
     if "<<" in cmd:
         lines = heredoc_bodies(lines)
     while i < len(lines):
         line, k, start = lines[i], i, i
-        if "#" in line or "'" in line or '"' in line:
+        if script or "#" in line or "'" in line or '"' in line:
             text, bare, quote = quote_scan(line)
             while k + 1 < len(lines) and (quote or trim and odd(text)):
                 k += 1
@@ -764,7 +768,8 @@ def line_tokens(cmd, trim=True):
                 bare += " " + more_bare
             if quote:  # never closed: bash refuses it, and the next line is read on its own
                 k = start
-            elif (k > i or text != line or "#" in line or len(line.splitlines()) > 1) and ("cat" in bare or "sed" in bare):
+            elif script or ((k > i or text != line or "#" in line or len(line.splitlines()) > 1)
+                            and ("cat" in bare or "sed" in bare)):
                 if odd(text):  # a command name stands only outside a quote that runs on; shlex refuses a lone backslash
                     text = text[:-1] if trim else ""
                 try:
@@ -792,46 +797,90 @@ def shell_script(words):
             continue
         name = os.path.basename(word)
         if name == "eval":
-            return " ".join(args)
+            parts = list(args)
+            return " ".join(parts[1:] if parts[:1] == ["--"] else parts)
         if name in ("sh", "bash", "dash", "zsh", "ksh"):
+            command_string = False
             for option in args:
-                if not option.startswith("-") or option in ("-", "--"):
-                    break
-                if option in ("-o", "-O", "--rcfile", "--init-file"):
-                    next(args, None)
-                elif not option.startswith("--") and "c" in option:
-                    return next(args, "")
+                if option in ("-", "--"):
+                    return next(args, "") if command_string else ""
+                if not option.startswith(("-", "+")):
+                    return option if command_string else ""
+                if option.startswith("--"):
+                    if option in ("--rcfile", "--init-file"):
+                        next(args, None)
+                else:
+                    command_string |= option.startswith("-") and "c" in option
+                    if option.endswith(("o", "O")):
+                        next(args, None)
             break
         if name not in operands:
             break
+        takes_value = operands[name].split()
         word = next(args, "")
         while word.startswith("-"):
-            option, word = word, next(args, "")
+            option = word
             if option == "--":
+                word = next(args, "")
                 break
             if name == "command" and option != "-p":  # -v and -V only describe the command
                 return ""
-            if option in operands[name].split():
-                word = next(args, "")
+            # The first flag that takes a value owns the rest of its bundle.
+            flag, sep, value = option.partition("=")
+            if not option.startswith("--"):
+                for pos, letter in enumerate(option[1:], 2):
+                    if "-" + letter in takes_value:
+                        flag, value = "-" + letter, option[pos:]
+                        sep = value
+                        break
+            if flag in takes_value:
+                if not sep:
+                    value = next(args, "")
+                if name == "env" and flag in ("-S", "--split-string"):
+                    import shlex
+                    from itertools import chain
+
+                    try:
+                        args = chain(shlex.split(value), args)
+                    except ValueError:
+                        return ""
+            word = next(args, "")
         if name == "timeout":  # duration
             word = next(args, "")
     return ""
 
 
-def script_leaks(words, depth=3):
+def script_redirects(words, stdout, stderr):
+    """Track terminal access in redirect order. A duplication copies the destination at that point."""
+    redirects = []
+    plain, destination = strip_redirects(words, redirects)
+    streams = {"1": stdout, "2": stderr}
+    for fd, op, target in redirects:
+        if op in (">&", "<&") and (target.removesuffix("-").isdigit() or target == "-"):
+            streams[fd] = streams.get(target.removesuffix("-"), False)
+        else:
+            streams[fd] = stream_path(target)
+            if op.startswith("&"):
+                streams["1"] = streams["2"] = streams[fd]
+    return plain, destination == "procsub" or streams["1"], streams["2"]
+
+
+def script_leaks(words, stderr, depth=3):
     """Check stdout redirects in each simple command, including nested shell scripts."""
     script = shell_script(words)
     if not script:
         return False
-    for tokens in line_tokens(join_continuations(script)):
+    for tokens in line_tokens(join_continuations(script), script=True):
         command = []
         for token in tokens + [";"]:
             if token and set(token) <= set(";|&()"):
-                plain, stdout = strip_redirects(command)
-                if stdout == "fd" or any(stream_path(w) for w in plain) or (depth > 1 and script_leaks(plain, depth - 1)):
+                plain, stdout, child_stderr = script_redirects(command, False, stderr)
+                if stdout or any(stream_path(w) for w in plain):
+                    return True
+                if depth > 1 and script_leaks(plain, child_stderr and token != "|&", depth - 1):
                     return True
                 command = []
-            else:
+            elif command or token not in ("{", "if", "then", "else", "elif", "do", "while", "until", "!"):
                 command.append(token)
     return False
 
@@ -881,7 +930,12 @@ def report_reads(cmd, joined=False, trim=True):
                 limits.append(None if redirected or substitution else piped_lines(plain))
             if destination == "file" and not leaked and not has_sub:
                 # Only a pipeline we would otherwise skip needs a second look inside shell scripts.
-                leaked = any(script_leaks(strip_redirects(stage)[0]) for stage, _, _ in segs[n + 1:last + 1])
+                for stage, sep, _ in segs[n + 1:last + 1]:
+                    plain, _, stderr = script_redirects(stage, sep not in ("|", "|&"), True)
+                    # Bash applies |& after the explicit redirects.
+                    if script_leaks(plain, stderr and sep != "|&"):
+                        leaked = True
+                        break
                 if not leaked:
                     continue
             unbounded = stdout == "procsub" or has_sub or ((stdout == "file" or destination == "file") and leaked)
