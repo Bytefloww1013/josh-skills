@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.8
+
+- Run the handoff guard through a bytecode-caching launcher. <!-- #189 -->
+
 ## 1.7.7
 
 - [BUG] Fix handoff guard report gate missing stderr leaks and line continuations. <!-- #184 -->
