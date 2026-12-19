@@ -94,6 +94,7 @@ jobs:
           test_accessibility_audit
           test_arch_skills_distribution
           test_byte_stack_assets
+          test_byte_stack_audit
           test_byte_stack_capture
           test_byte_stack_changelog
           test_byte_stack_claims

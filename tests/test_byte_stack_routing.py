@@ -52,6 +52,7 @@ CONTEXT_GUARD_SIGNALS = re.compile(
 NOT_FOR_BOUNDARY = re.compile(r"\bnot for\b", re.IGNORECASE)
 
 EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
+    "audit",
     "bmode",
     "bro",
     "capture-playbook",
@@ -67,6 +68,7 @@ EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
 # Explicit allowlist of byte-stack skills intentionally not referenced by bmode/SKILL.md,
 # bmode/playbooks/*.md, or bmode/references/. Every entry must explain why bmode does not route to it.
 BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
+    "audit": "Standalone user-only plugin audit (/audit) invoked directly by the user.",
     "catch-up": "Only the user starts /catch-up to resume or drop an old thread.",
     "bro": "Standalone user-only jargon translator (/bro) invoked directly by the user.",
     "correct": "Standalone user-only mistake-hardening workflow (/correct) invoked directly by the user.",

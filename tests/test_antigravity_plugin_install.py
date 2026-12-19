@@ -196,10 +196,10 @@ def main():
             arch_entry,
         )
         check(
-            "byte-stack listed as enabled with source version, byte-agent, and no hooks",
+            "byte-stack listed as enabled with source version, expected agents, and no hooks",
             byte_entry.get("enabled") is True
             and byte_entry.get("version") == byte_agy_ver
-            and byte_entry.get("agents") == ["byte-agent"]
+            and set(byte_entry.get("agents") or []) == {"auditor", "byte-agent", "refuter"}
             and set(byte_entry.get("skills") or []) == {p.parent.name for p in (byte_src / "skills").glob("*/SKILL.md")}
             and not byte_entry.get("hooks"),
             byte_entry,
@@ -256,17 +256,9 @@ def main():
             byte_hooks,
         )
 
-        # 5. Inspect installed byte-agent metadata and `agy agents` visibility.
+        # 5. Inspect installed agent metadata and `agy agents` visibility.
         agent_path = byte_dir / "agents" / "byte-agent.md"
         meta, body = parse_frontmatter(agent_path.read_text(encoding="utf-8")) if agent_path.is_file() else ({}, "")
-        check(
-            "byte-agent frontmatter sets subagent: true, mainAgent: false, and omits harness-specific tools",
-            meta.get("name") == "byte-agent"
-            and meta.get("subagent") == "true"
-            and meta.get("mainAgent") == "false"
-            and "tools" not in meta,
-            meta,
-        )
         check(
             "byte-agent body searches Gemini and Claude plugin paths for skills/bmode/SKILL.md",
             all(
@@ -282,11 +274,22 @@ def main():
             body,
         )
         agents_out = run_cmd([agy, "agents"], env=env)
-        check(
-            "agy agents hides byte-agent from primary agents (mainAgent: false)",
-            agents_out.returncode == 0 and "byte-agent" not in agents_out.stdout.splitlines(),
-            agents_out.stdout.strip() or agents_out.stderr.strip(),
-        )
+        for agent_name in ("byte-agent", "auditor", "refuter"):
+            a_path = byte_dir / "agents" / f"{agent_name}.md"
+            a_meta, _ = parse_frontmatter(a_path.read_text(encoding="utf-8")) if a_path.is_file() else ({}, "")
+            check(
+                f"{agent_name} frontmatter sets subagent: true, mainAgent: false, and omits harness-specific tools",
+                a_meta.get("name") == agent_name
+                and a_meta.get("subagent") == "true"
+                and a_meta.get("mainAgent") == "false"
+                and "tools" not in a_meta,
+                a_meta,
+            )
+            check(
+                f"agy agents hides {agent_name} from primary agents (mainAgent: false)",
+                agents_out.returncode == 0 and agent_name not in agents_out.stdout.splitlines(),
+                agents_out.stdout.strip() or agents_out.stderr.strip(),
+            )
 
         # 6. Run the INSTALLED reminder hook (with cwd=installed arch-skills dir) for both payload shapes.
         docs_repo = tmp / "fixtures" / "docs-only"
