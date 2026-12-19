@@ -61,9 +61,9 @@ The scan scores 8 groups across 4 metrics (`L` for p95 wall time, `U` for p95 CP
 
 | Group | Weight | Targets |
 | --- | --- | --- |
-| `HOOK_HOT` | 0.35 | `handoff-guard.py` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary), `plugin-drift-guard.py`, `claims-guard.py` |
+| `HOOK_HOT` | 0.35 | `guard.py` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary), `plugin-drift-guard.py`, `claims-guard.py` |
 | `ASSETS` | 0.15 | `assets.py` (`list-playbooks`, `resolve`, `record`, `check`) |
-| `HOOK_LIFECYCLE` | 0.10 | `handoff-guard.py` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart`), `plugin-drift-guard.py` (`SessionStart`) |
+| `HOOK_LIFECYCLE` | 0.10 | `guard.py` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart`), `plugin-drift-guard.py` (`SessionStart`) |
 | `BRIEFS` | 0.10 | `fill-brief.py`, `check-report.py`, `check-report.py --summary` |
 | `EXTRACT` | 0.10 | `extract_assets.py` (`inventory` on a 300-file repo, `schema`) |
 | `CAPTURE` | 0.08 | `capture_playbook.py` (`validate`, `write --dry-run`, `schema`) |

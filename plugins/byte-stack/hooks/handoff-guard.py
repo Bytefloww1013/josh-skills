@@ -946,7 +946,8 @@ def main():
         say(event, "Reminder: the handoff is still required; finish it before other work.")
 
 
-if __name__ == "__main__":
+def run():
+    """Run the guard for one hook event. guard.py calls this so that Python caches the bytecode."""
     try:
         main()
     except Exception as exc:  # never break the session over a guard bug
@@ -954,3 +955,7 @@ if __name__ == "__main__":
     finally:  # also on PreCompact's exit 2, which prints nothing here
         if OUT:
             print(json.dumps(OUT))
+
+
+if __name__ == "__main__":
+    run()

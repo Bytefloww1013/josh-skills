@@ -85,7 +85,7 @@ def run_raw(event, sid, env=None, root=None, hook=HOOK, **fields):
     base = {k: v for k, v in os.environ.items() if not k.startswith("HANDOFF_") and k not in drop}
     out = subprocess.run([sys.executable, str(hook)], input=json.dumps(data), capture_output=True, text=True, timeout=30,
                          env={**base, "HOME": str(home), "CLAUDE_PROJECT_DIR": str(root), **(env or {})})
-    return out.returncode, out.stdout, out.stderr.strip()
+    return out.returncode, out.stdout, out.stderr
 
 
 def run(event, sid, env=None, root=None, **fields):
@@ -549,6 +549,27 @@ body = ["# Review report: task", "", "**Verdict:** PASS", "", "## Summary", "", 
         "## 1. Fit with the repo", *[f"detail {n}" for n in range(120)]]
 report.write_text("\n".join(body) + "\n")
 (runs / "plain.md").write_text("# Notes\n" + "x\n" * 100)
+# A project can run this checker against its standalone guard without the plugin launcher.
+if len(sys.argv) == 1:
+    hooks = shutil.copytree(HOOK.parent, home / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    launcher = hooks / "guard.py"
+    source = hooks / HOOK.name
+    cache = home / "cache"
+    cache_env = {"XDG_CACHE_HOME": str(cache), "PYTHONDONTWRITEBYTECODE": ""}
+    for event, command in (("PreToolUse", "cat runs/task/report.md"), ("PreToolUse", "pwd"), ("PostToolUse", "pwd")):
+        fields = dict(tool_name="Bash", tool_input={"command": command})
+        direct = run_raw(event, "check-launcher", hook=source, **fields)
+        launched = run_raw(event, "check-launcher", cache_env, hook=launcher, **fields)
+        check(f"guard.py matches the standalone guard on {event} {command}", launched == direct, (launched, direct))
+        blocked = run_raw(event, "check-launcher", {"XDG_CACHE_HOME": str(report)}, hook=launcher, **fields)
+        check(f"guard.py works without a writable cache on {event} {command}", blocked == direct, (blocked, direct))
+    check("guard.py caches the guard outside the hooks folder",
+          any(cache.rglob("handoff-guard.*.pyc")) and not (hooks / "__pycache__").exists())
+    with source.open("a") as changed:
+        changed.write('\n# Mark the new source even if its timestamp has not changed.\nprint("updated")\n')
+    updated = run_raw("PostToolUse", "check-launcher", cache_env, hook=launcher, tool_name="Bash", tool_input={"command": "pwd"})
+    check("guard.py runs the updated source after a cache hit", updated == (0, "updated\n", ""), updated)
+
 if CHECK_REPORT.is_file():
     summary = f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {shlex.quote(str(report))}"
     advice = (summary,)
