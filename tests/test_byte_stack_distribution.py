@@ -205,6 +205,10 @@ class DistributionTests(unittest.TestCase):
         self.assertTrue((cached / "skills/extract-assets/SKILL.md").is_file())
         self.assertTrue((cached / "skills/issue-queue/references/child-brief.md").is_file())
         self.assertTrue((cached / "skills/extract-assets/scripts/extract_assets.py").is_file())
+        self.assertTrue((cached / "skills/audit/SKILL.md").is_file())
+        self.assertTrue((cached / "skills/audit/scripts/audit.py").is_file())
+        self.assertTrue((cached / "agents/auditor.md").is_file())
+        self.assertTrue((cached / "agents/refuter.md").is_file())
         self.assertIn("ByteStackCapturePayload",
                       self.command("python3", cached / "skills/bmode/scripts/capture_playbook.py", "schema"))
         self.assertIn("ByteStackExtractCandidates",
@@ -219,9 +223,10 @@ class DistributionTests(unittest.TestCase):
         self.command("claude", "plugin", "marketplace", "add", str(ROOT))
         self.command("claude", "plugin", "install", "byte-stack@josh-skills")
         details = self.command("claude", "plugin", "details", "byte-stack@josh-skills")
-        for name in ("bmode", "init", "capture-playbook", "extract-assets", "issue-queue", "review-loop", "byte-agent",
+        for name in ("bmode", "init", "capture-playbook", "extract-assets", "issue-queue", "audit",
+                     "review-loop", "byte-agent", "auditor", "refuter",
                      "SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact"):
-            self.assertIn(name, details)
+            self.assertRegex(details, rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
         self.assertFalse((self.project / ".byte-stack").exists())
 
 
