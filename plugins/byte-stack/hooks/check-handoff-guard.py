@@ -76,14 +76,14 @@ def transcript(sid, model, tokens, *more):
     return write(home / f"{sid}.jsonl", [reply(model, tokens), *more])
 
 
-def run_raw(event, sid, env=None, root=None, hook=HOOK, **fields):
+def run_raw(event, sid, env=None, root=None, hook=HOOK, cwd=None, **fields):
     """Run the hook on one event in root (default: the sample project); return (exit code, stdout, stderr)."""
     root = root or project
     data = {"hook_event_name": event, "session_id": sid, "cwd": str(root), **fields}
     drop = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_CODE_DISABLE_1M_CONTEXT",
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS")  # a developer's shell may hold these
     base = {k: v for k, v in os.environ.items() if not k.startswith("HANDOFF_") and k not in drop}
-    out = subprocess.run([sys.executable, str(hook)], input=json.dumps(data), capture_output=True, text=True, timeout=30,
+    out = subprocess.run([sys.executable, str(hook)], input=json.dumps(data), capture_output=True, text=True, timeout=30, cwd=cwd,
                          env={**base, "HOME": str(home), "CLAUDE_PROJECT_DIR": str(root), **(env or {})})
     return out.returncode, out.stdout, out.stderr
 
@@ -567,11 +567,16 @@ if len(sys.argv) == 1:
           any(cache.rglob("handoff-guard.*.pyc")) and not (hooks / "__pycache__").exists())
     check("guard.py caches only the guard, not the modules it imports",
           {p.name.split(".")[0] for p in cache.rglob("*.pyc")} == {"handoff-guard"}, sorted(map(str, cache.rglob("*.pyc"))))
-    relative = f"check-launcher-cache-{os.getpid()}"
-    run_raw("PostToolUse", "check-launcher", {"XDG_CACHE_HOME": relative, "PYTHONDONTWRITEBYTECODE": ""}, hook=launcher,
+    before = sorted(hooks.iterdir())  # run from the hooks folder: no cache setting may write there
+    run_raw("PostToolUse", "check-launcher", {"XDG_CACHE_HOME": "relcache", "PYTHONDONTWRITEBYTECODE": ""}, hook=launcher, cwd=hooks,
             tool_name="Bash", tool_input={"command": "pwd"})
     check("guard.py ignores a relative XDG_CACHE_HOME and uses ~/.cache",
-          not Path(relative).exists() and any((home / ".cache").rglob("handoff-guard.*.pyc")))
+          sorted(hooks.iterdir()) == before and any((home / ".cache").rglob("handoff-guard.*.pyc")))
+    for missing in ("/nonexistent-byte-stack/cache", "/"):
+        out = run_raw("PostToolUse", "check-launcher", {"XDG_CACHE_HOME": missing, "PYTHONDONTWRITEBYTECODE": ""}, hook=launcher,
+                      cwd=hooks, tool_name="Bash", tool_input={"command": "pwd"})
+        check(f"guard.py writes nothing in the working folder when it can't make the cache {missing}",
+              sorted(hooks.iterdir()) == before and out == (0, "", ""), (out, sorted(set(hooks.iterdir()) - set(before))))
     with source.open("a") as changed:
         changed.write('\n# Mark the new source even if its timestamp has not changed.\nprint("updated")\n')
     updated = run_raw("PostToolUse", "check-launcher", cache_env, hook=launcher, tool_name="Bash", tool_input={"command": "pwd"})
