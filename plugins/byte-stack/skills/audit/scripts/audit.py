@@ -35,6 +35,10 @@ SKILL_NAME_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 ASSET_REF_RE = re.compile(r"(?<![A-Za-z0-9_./:-])(?:references|scripts)/([A-Za-z0-9_./-]+)")
 BYTE_STACK_REF_RE = re.compile(r"`byte-stack:([a-z0-9][a-z0-9-]*)`")
 OPTIONAL_RE = re.compile(r"\boptional\b", re.IGNORECASE)
+NOT_OPTIONAL_RE = re.compile(
+    r"\b(?:(?:not|never|isn['’]t|aren['’]t|no\s+longer)\s+|non-)optional\b",
+    re.IGNORECASE,
+)
 EXTERNAL_REPO_RE = re.compile(
     r"\b(?:home|target|other|external|consumer)\s+repo(?:sitory)?\b"
     r"|\b(?:in|of|from)\s+another\s+repo(?:sitory)?\b"
@@ -45,6 +49,7 @@ LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 CONTENTS_RE = re.compile(r"(?im)^(?:##+\s+(?:table of\s+)?contents\b|contents:)")
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+RAN_TESTS_RE = re.compile(r"^Ran ([1-9][0-9]*) tests? in ", re.M)
 TEST_FAIL_RE = re.compile(
     r"^(?:FAIL|ERROR):\s+(?:([A-Za-z0-9_]+)\s+\(unittest\.loader\._FailedTest|[^\s]+\s+\(([A-Za-z0-9_]+)\.)"
 )
@@ -78,6 +83,7 @@ VALID_CONFIDENCES = ("high", "medium", "low")
 VALID_STATUSES = ("COMPLETE", "GAPS")
 VALID_VERDICTS = ("upheld", "refuted")
 VALID_REMOVAL_SCOPES = ("", "file", "section")
+VALID_APPLY_PHASES = ("applied", "settled", "revert_failed")
 SEVERITY_RANK = {"High": 0, "Medium": 1, "Low": 2, "Info": 3}
 CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
 
@@ -100,6 +106,14 @@ DEFAULT_CAP_USD = 1.0
 PLUGIN_PREFIX = "plugins/byte-stack/"
 
 CLEAN_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+GIT_OP_MARKERS = (
+    "rebase-merge",
+    "rebase-apply",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+)
 
 UNREF_WORDING = (
     "No plugin file names this file. Callers outside the plugin and repo overrides are not checked."
@@ -132,8 +146,139 @@ def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def load_json_file(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _is_str_list(val: Any) -> bool:
+    return isinstance(val, list) and all(isinstance(x, str) for x in val)
+
+
+def _bad_fields(
+    d: dict[str, Any],
+    strs: tuple[str, ...] = (),
+    ints: tuple[str, ...] = (),
+    bools: tuple[str, ...] = (),
+    str_lists: tuple[str, ...] = (),
+    opt_strs: tuple[str, ...] = (),
+    opt_bools: tuple[str, ...] = (),
+) -> bool:
+    return (
+        any(not isinstance(d.get(k), str) for k in strs)
+        or any(not _is_int(d.get(k)) for k in ints)
+        or any(not isinstance(d.get(k), bool) for k in bools)
+        or any(not _is_str_list(d.get(k)) for k in str_lists)
+        or any(k in d and not isinstance(d[k], str) for k in opt_strs)
+        or any(k in d and not isinstance(d[k], bool) for k in opt_bools)
+    )
+
+
+def _check_plan(data: dict[str, Any]) -> str:
+    if data.get("mode") not in ("source", "installed"):
+        return "mode invalid"
+    if _bad_fields(data, ("version", "target"), (), ("full",), (), ("playbook", "head", "cleanliness"), ("paid", "approve")):
+        return "fields invalid"
+    groups = data.get("groups")
+    if not isinstance(groups, list) or not all(
+        isinstance(g, list) and all(isinstance(i, dict) and not _bad_fields(i, ("path",), ("lines",)) for i in g)
+        for g in groups
+    ):
+        return "groups invalid"
+    cov = data.get("eval_coverage")
+    if not isinstance(cov, dict) or _bad_fields(cov, ("note",), (), ("reachable",)):
+        return "eval coverage invalid"
+    if cov["reachable"] and (
+        _bad_fields(cov, ("model",), ("attempts",), (), ("cases",))
+        or not _is_num(cov.get("cap_usd"))
+        or not _is_num(cov.get("worst_case_usd"))
+    ):
+        return "eval coverage fields invalid"
+    return ""
+
+
+def _check_static(data: dict[str, Any]) -> str:
+    if _bad_fields(data, (), ("total_skills", "total_description_chars")):
+        return "totals invalid"
+    items = data.get("findings")
+    if not isinstance(items, list) or not all(
+        isinstance(i, dict)
+        and i.get("severity") in VALID_SEVERITIES
+        and not _bad_fields(i, ("kind", "path", "problem"), ("line",), (), (), ("quote", "proposed", "removal_label"))
+        for i in items
+    ):
+        return "findings invalid"
+    return ""
+
+
+def _check_findings_report(data: dict[str, Any]) -> str:
+    items = data.get("findings")
+    if not isinstance(items, list) or not all(
+        isinstance(i, dict)
+        and not _bad_fields(i, ("id", "kind", "path", "status", "removal_label"), ("line",), (), (), ("proposed", "removal_scope", "patch"))
+        and bool(i["id"])
+        and i["line"] >= 1
+        for i in items
+    ):
+        return "findings invalid"
+    return ""
+
+
+def _check_apply(data: dict[str, Any]) -> str:
+    if data.get("phase") not in VALID_APPLY_PHASES:
+        return "phase invalid"
+    if _bad_fields(
+        data,
+        ("head", "reason"),
+        (),
+        ("reverted", "revert_failed"),
+        ("applied", "applied_ids", "failed_ids", "patch_paths", "refactor_paths", "residual_paths", "newly_failed"),
+        (),
+        ("tests_could_not_run",),
+    ) or not data["head"]:
+        return "fields invalid"
+    outcomes = data.get("outcomes")
+    if not isinstance(outcomes, dict) or not all(
+        isinstance(k, str) and isinstance(v, dict) and not _bad_fields(v, opt_strs=("label", "reason"))
+        for k, v in outcomes.items()
+    ):
+        return "outcomes invalid"
+    return ""
+
+
+def load_state_json(
+    path: Path,
+    label: str,
+    checker: Any = None,
+    *,
+    fail_on_error: bool = True,
+) -> tuple[Optional[dict[str, Any]], str]:
+    reason = ""
+    if path.is_symlink():
+        reason = "must not be a symlink"
+    elif not path.exists():
+        reason = "missing"
+    elif not path.is_file():
+        reason = "must be a regular file"
+    else:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            reason = "invalid JSON"
+        else:
+            if not isinstance(data, dict):
+                reason = "must be an object"
+            else:
+                if checker is not None:
+                    reason = checker(data)
+                if not reason:
+                    return data, ""
+    if fail_on_error:
+        fail(f"{label} {reason}")
+    return None, reason
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -146,7 +291,7 @@ def read_manifest(plugin_root: Path) -> Optional[dict[str, Any]]:
         candidate = plugin_root / rel
         if candidate.is_file() and not candidate.is_symlink():
             try:
-                data = load_json_file(candidate)
+                data = json.loads(candidate.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return None
             if isinstance(data, dict):
@@ -372,6 +517,35 @@ def porcelain_paths(repo_root: Path, scope: str, *, allow_fail: bool = False) ->
     return sorted(paths)
 
 
+def git_operation_in_progress(repo_root: Path) -> bool:
+    for marker in GIT_OP_MARKERS:
+        res = run_git(repo_root, "rev-parse", "--git-path", marker)
+        if res.returncode != 0:
+            fail("git state check failed")
+        raw = res.stdout.strip()
+        if not raw:
+            continue
+        marker_path = Path(raw)
+        if not marker_path.is_absolute():
+            marker_path = repo_root / marker_path
+        if marker_path.exists():
+            return True
+    return False
+
+
+def git_head_sha(repo_root: Path) -> str:
+    res = run_git(repo_root, "rev-parse", "--verify", "HEAD")
+    if res.returncode != 0 or not res.stdout.strip():
+        fail("git HEAD could not be read")
+    return res.stdout.strip()
+
+
+def format_revert_reason(core: str, revert_ok: bool, residual: list[str]) -> str:
+    if revert_ok:
+        return f"reverted: {core}"
+    return f"revert failed: {core}; residual: {', '.join(residual) or 'unknown'}"
+
+
 def restore_plugin_tree(repo_root: Path) -> tuple[bool, list[str]]:
     # Safe only because cmd_apply verified plugins/byte-stack/ had no uncommitted or untracked files first.
     reset_res = run_git(repo_root, "reset", "--quiet", "HEAD", "--", "plugins/byte-stack")
@@ -420,15 +594,9 @@ def line_paragraphs(lines: list[str]) -> list[str]:
     return mapping
 
 
-def is_optional_ref(paragraph: str, sent: str) -> bool:
-    if OPTIONAL_RE.search(sent):
-        return True
-    for other in SENTENCE_SPLIT_RE.split(paragraph):
-        if other == sent:
-            continue
-        if OPTIONAL_RE.search(other) and not ASSET_REF_RE.search(other) and not BYTE_STACK_REF_RE.search(other):
-            return True
-    return False
+def is_optional_ref(sent: str) -> bool:
+    prose = ASSET_REF_RE.sub("", BYTE_STACK_REF_RE.sub("", sent))
+    return bool(OPTIONAL_RE.search(NOT_OPTIONAL_RE.sub("", prose)))
 
 
 def sentence_for_ref(paragraph: str, ref: str) -> str:
@@ -474,25 +642,33 @@ def make_finding(
 
 def make_apply_state(
     *,
+    head: str,
     applied: list[str],
     applied_ids: list[str],
     failed_ids: list[str],
     patch_paths: list[str],
     reason: str,
     outcomes: dict[str, dict[str, str]],
+    phase: str = "applied",
+    reverted: bool = False,
+    revert_failed: bool = False,
+    residual_paths: Optional[list[str]] = None,
+    tests_could_not_run: bool = False,
 ) -> dict[str, Any]:
     return {
-        "phase": "applied",
+        "phase": phase,
+        "head": head,
         "applied": applied,
         "applied_ids": applied_ids,
         "failed_ids": failed_ids,
         "patch_paths": patch_paths,
         "refactor_paths": [],
-        "reverted": False,
-        "revert_failed": False,
-        "residual_paths": [],
+        "reverted": reverted,
+        "revert_failed": revert_failed,
+        "residual_paths": list(residual_paths or []),
         "reason": reason,
         "newly_failed": [],
+        "tests_could_not_run": tests_could_not_run,
         "outcomes": outcomes,
     }
 
@@ -504,6 +680,30 @@ def is_whole_file_candidate(entry: dict[str, Any]) -> bool:
     if scope == "section":
         return False
     return entry["line"] == 1 and Path(entry["path"]).name != "SKILL.md"
+
+
+def is_whole_file_removal(entry: dict[str, Any]) -> bool:
+    return (
+        entry.get("kind") == "unreferenced file"
+        or (entry.get("removal_label") == "candidate" and is_whole_file_candidate(entry))
+    )
+
+
+def has_proposal_text(entry: dict[str, Any]) -> bool:
+    proposed = entry.get("proposed", "")
+    return isinstance(proposed, str) and bool(proposed.strip()) and not proposed.strip().startswith("None:")
+
+
+def is_actionable(entry: dict[str, Any]) -> bool:
+    if entry.get("status") in ("refuted", "unverified"):
+        return False
+    return has_proposal_text(entry) or is_whole_file_removal(entry)
+
+
+def approval_action_text(entry: dict[str, Any]) -> str:
+    if has_proposal_text(entry):
+        return entry["proposed"].strip()
+    return f"Remove `{entry['path']}`."
 
 
 def iter_playbook_frontmatter_skills(text: str) -> list[tuple[int, str, bool]]:
@@ -542,48 +742,46 @@ def read_declared_skills(snap: Path, playbook: str) -> set[str]:
     return {name for _line_no, name, _is_opt in iter_playbook_frontmatter_skills(text)}
 
 
-def validate_patch_rel_path(run_dir: Path, raw_patch: Any) -> Path:
-    if not isinstance(raw_patch, str) or not raw_patch or "\x00" in raw_patch:
-        fail("invalid removal patch path")
-    if raw_patch.startswith("/") or "\\" in raw_patch:
-        fail("invalid removal patch path")
-    parts = raw_patch.split("/")
-    if len(parts) != 2 or parts[0] != "patches" or parts[1] in ("", ".", ".."):
-        fail("invalid removal patch path")
-    if not parts[1].endswith(".patch"):
-        fail("invalid removal patch path")
-    patches_dir = run_dir / parts[0]
-    candidate = patches_dir / parts[1]
-    if patches_dir.is_symlink() or candidate.is_symlink():
-        fail("removal patch path must not be a symlink")
-    resolved = candidate.resolve()
+def validate_delete_target(repo_root: Path, plugin_root: Path, raw_path: Any) -> tuple[str, Path]:
+    if not isinstance(raw_path, str) or not raw_path or any(c in raw_path for c in ("\x00", "\n", "\r")):
+        fail("invalid removal target path")
+    if raw_path.startswith("/") or "\\" in raw_path:
+        fail("invalid removal target path")
+    parts = raw_path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        fail("invalid removal target path")
+    cur = plugin_root
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            fail("removal target path must not be a symlink")
     try:
-        resolved.relative_to(patches_dir.resolve())
+        cur.resolve().relative_to(plugin_root.resolve())
     except ValueError:
-        fail("invalid removal patch path")
-    if not resolved.is_file():
-        fail("removal patch file is missing")
-    return resolved
-
-
-def patch_target_paths(patch_text: str) -> list[str]:
-    paths: list[str] = []
-    for line in patch_text.splitlines():
-        if line.startswith("diff --git "):
-            parts = line.split()
-            if (
-                len(parts) != 4
-                or not parts[2].startswith(f"a/{PLUGIN_PREFIX}")
-                or not parts[3].startswith(f"b/{PLUGIN_PREFIX}")
-            ):
-                fail("removal patch targets path outside plugins/byte-stack")
-            rel = parts[2][len(f"a/{PLUGIN_PREFIX}") :]
-            if not rel or ".." in rel.split("/"):
-                fail("removal patch targets invalid path")
-            paths.append(rel)
-    if not paths:
-        fail("removal patch has no file headers")
-    return paths
+        fail("removal target path escapes plugins/byte-stack")
+    try:
+        st = cur.lstat()
+    except OSError:
+        fail("removal target file is missing")
+    if not stat.S_ISREG(st.st_mode):
+        fail("removal target must be a regular file")
+    expected = f"{PLUGIN_PREFIX}{raw_path}"
+    ls = run_git(repo_root, "ls-files", "-z", "-s", "--", f":(literal){expected}")
+    if ls.returncode != 0:
+        fail("git tracked-file check failed")
+    entries = [e for e in ls.stdout.split("\0") if e]
+    if len(entries) != 1 or "\t" not in entries[0]:
+        fail("removal target must be a tracked regular file")
+    meta, tracked_path = entries[0].split("\t", 1)
+    fields = meta.split()
+    if (
+        len(fields) != 3
+        or fields[0] not in ("100644", "100755")
+        or fields[2] != "0"
+        or tracked_path != expected
+    ):
+        fail("removal target must be a tracked regular file")
+    return raw_path, cur
 
 
 def asset_exists(snap: Path, owner_skill: str, full_ref: str) -> bool:
@@ -777,7 +975,7 @@ def run_static_checks(
                 sent = sentence_for_ref(paragraph, norm_ref)
                 if prefix == "scripts" and EXTERNAL_REPO_RE.search(sent):
                     continue
-                is_opt = is_optional_ref(paragraph, sent)
+                is_opt = is_optional_ref(sent)
                 if not asset_exists(snap, skill, norm_ref):
                     findings.append({
                         "evidence": "static",
@@ -793,7 +991,7 @@ def run_static_checks(
             for match in BYTE_STACK_REF_RE.finditer(line):
                 name = match.group(1)
                 if name not in all_skills:
-                    is_opt = is_optional_ref(paragraph, sentence_for_ref(paragraph, f"byte-stack:{name}"))
+                    is_opt = is_optional_ref(sentence_for_ref(paragraph, f"byte-stack:{name}"))
                     findings.append({
                         "evidence": "static",
                         "kind": "dangling reference",
@@ -981,14 +1179,9 @@ def validate_rel_snapshot_path(snap: Path, raw_path: Any) -> Optional[str]:
 
 def validate_findings_file(path: Path, snap: Path, expected_group: int) -> tuple[str, bool, list[dict[str, Any]], str]:
     """Return (status, inline, findings, reason)."""
-    if not path.is_file() or path.is_symlink():
-        return "not run", False, [], "findings file missing"
-    try:
-        data = load_json_file(path)
-    except (OSError, ValueError):
-        return "not run", False, [], "findings file invalid JSON"
-    if not isinstance(data, dict):
-        return "not run", False, [], "findings file must be an object"
+    data, reason = load_state_json(path, "findings file", fail_on_error=False)
+    if data is None:
+        return "not run", False, [], f"findings file {reason}"
     status = data.get("status")
     if status not in VALID_STATUSES:
         return "not run", False, [], "findings status invalid"
@@ -1082,16 +1275,13 @@ def dedup_judgment(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def load_refute_file(path: Path, expected_ids: set[str]) -> tuple[str, bool, dict[str, dict[str, str]], str]:
     """Return (status, inline, verdicts_by_id, invalid_reason)."""
-    if not path.exists():
-        return "not run", False, {}, ""
-    if path.is_symlink() or not path.is_file():
-        return "invalid", False, {}, "refute file unreadable"
-    try:
-        data = load_json_file(path)
-    except (OSError, ValueError):
-        return "invalid", False, {}, "refute file invalid JSON"
-    if not isinstance(data, dict):
-        return "invalid", False, {}, "refute file must be an object"
+    if not path.exists() and not path.is_symlink():
+        return ("not needed" if not expected_ids else "not run"), False, {}, ""
+    data, reason = load_state_json(path, "refute file", fail_on_error=False)
+    if data is None:
+        return "invalid", False, {}, f"refute file {reason}"
+    if not expected_ids:
+        return "not needed", False, {}, ""
     status = data.get("status")
     inline = data.get("inline", False)
     verdicts = data.get("verdicts")
@@ -1216,9 +1406,15 @@ def parse_collision_warnings(log_text: str) -> list[str]:
     return hits
 
 
-def parse_release_modules(workflow_path: Path) -> list[str]:
+def parse_release_modules(workflow_path: Path) -> Optional[list[str]]:
+    if workflow_path.is_symlink() or not workflow_path.is_file():
+        return None
+    try:
+        text = workflow_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
     modules: list[str] = []
-    for line in workflow_path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("test_") and re.fullmatch(r"test_[a-z0-9_]+", stripped):
             modules.append(stripped)
@@ -1248,6 +1444,8 @@ def build_report_markdown(
     static_data: dict[str, Any],
     tests_before_failed: Optional[list[str]],
     tests_after_failed: Optional[list[str]],
+    before_ran: Optional[bool],
+    after_ran: Optional[bool],
     collision_warnings: list[str],
     apply_data: Optional[dict[str, Any]],
     paid: bool,
@@ -1265,10 +1463,7 @@ def build_report_markdown(
     refuted = [f for f in findings if f["status"] == "refuted"]
     unverified = [f for f in findings if f["status"] == "unverified"]
     active = [f for f in findings if f["status"] not in ("refuted", "unverified")]
-    approval_items = [
-        f for f in active
-        if f.get("proposed") and not f["proposed"].startswith("None:")
-    ]
+    approval_items = [f for f in active if is_actionable(f)]
     no_proposal_count = len(active) - len(approval_items)
     removals = [f for f in active if f.get("removal_label")]
 
@@ -1277,14 +1472,21 @@ def build_report_markdown(
 
     if mode != "source":
         tests_line = "Tests: not run (the installed copy has no tests or harness)."
+    elif apply_data is not None and apply_data.get("tests_could_not_run"):
+        tests_line = "Tests: tests could not run."
     elif tests_after_failed is not None:
-        tests_line = f"Tests: before {len(tests_before_failed or [])} failed, after {len(tests_after_failed)} failed."
+        before_part = "could not run" if (before_ran is False and not tests_before_failed) else f"{len(tests_before_failed or [])} failed"
+        after_part = "could not run" if (after_ran is False and not tests_after_failed) else f"{len(tests_after_failed)} failed"
+        tests_line = f"Tests: before {before_part}, after {after_part}."
     elif tests_before_failed is not None:
-        tests_line = f"Tests: before {len(tests_before_failed)} failed."
+        before_part = "could not run" if (before_ran is False and not tests_before_failed) else f"{len(tests_before_failed)} failed"
+        tests_line = f"Tests: before {before_part}."
     else:
         tests_line = "Tests: not run."
 
-    if refute_status == "not run":
+    if refute_status == "not needed":
+        refuter_line = "Refuter: not needed."
+    elif refute_status == "not run":
         refuter_line = "Refuter: not run."
     elif refute_status == "invalid":
         detail = f": {refute_reason}" if refute_reason else ""
@@ -1399,12 +1601,16 @@ def build_report_markdown(
 
     # Approval list
     approval_lines = [
-        f"- {item['id']} ({item['path']}:{item['line']}): {item['proposed']}"
+        f"- {item['id']} ({item['path']}:{item['line']}): {approval_action_text(item)}"
         for item in approval_items
     ]
     if not approval_lines:
         approval_lines = ["(none)"]
-    exclusions = "Refuted, unverified, and findings with no proposed change (empty or starting with `None:`) are excluded from this list."
+    exclusions = (
+        "Refuted, unverified, and findings with no proposed change "
+        "(empty or starting with `None:`) are excluded; whole-file removal "
+        "candidates always propose removing the file."
+    )
     approval_note = (
         f"Installed copy is read-only; nothing is applied even with `--approve`. {exclusions}"
         if mode != "source"
@@ -1589,12 +1795,17 @@ def cmd_plan(argv: list[str]) -> int:
     if out_raw is None:
         fail("usage error: --out RUN_DIR is required")
 
+    mode, repo_root, head, cleanliness = detect_mode(plugin_root)
+    if mode == "source" and repo_root is not None:
+        modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
+        if not modules:
+            fail("tests could not run: release workflow unreadable or lists no test modules")
+
     run_dir = validate_out_dir(out_raw)
     run_dir.mkdir(parents=True, exist_ok=True)
     snap = run_dir / "plugin"
     copy_snapshot(plugin_root, snap)
 
-    mode, _repo_root, head, cleanliness = detect_mode(plugin_root)
     target_skills = list_skills(snap) if full else [target]
     static_data = run_static_checks(snap, target_skills, full, playbook)
     write_json(run_dir / "static.json", static_data)
@@ -1644,16 +1855,12 @@ def cmd_report(argv: list[str]) -> int:
     plan_path = run_dir / "plan.json"
     static_path = run_dir / "static.json"
     snap = run_dir / "plugin"
-    if not plan_path.is_file() or not static_path.is_file() or not snap.is_dir():
+    if snap.is_symlink() or not snap.is_dir():
         fail("RUN_DIR is missing plan output")
 
-    try:
-        plan = load_json_file(plan_path)
-        static_data = load_json_file(static_path)
-    except (OSError, ValueError):
-        fail("RUN_DIR contains unreadable plan output")
-    if not isinstance(plan, dict) or not isinstance(static_data, dict):
-        fail("RUN_DIR contains invalid plan output")
+    plan, _ = load_state_json(plan_path, "plan.json", _check_plan)
+    static_data, _ = load_state_json(static_path, "static.json", _check_static)
+    assert plan is not None and static_data is not None
     paid = bool(plan.get("paid", False)) if paid_override is None else paid_override
     approve = bool(plan.get("approve", False)) if approve_override is None else approve_override
 
@@ -1661,14 +1868,18 @@ def cmd_report(argv: list[str]) -> int:
     tests_after_path = run_dir / "tests-after.log"
     tests_before_failed: Optional[list[str]] = None
     tests_after_failed: Optional[list[str]] = None
+    before_ran: Optional[bool] = None
+    after_ran: Optional[bool] = None
     collision_warnings: list[str] = []
     if tests_before_path.is_file() and not tests_before_path.is_symlink():
         before_text = tests_before_path.read_text(encoding="utf-8", errors="replace")
         tests_before_failed = parse_failed_modules(before_text)
+        before_ran = bool(RAN_TESTS_RE.search(before_text))
         collision_warnings = parse_collision_warnings(before_text)
     if tests_after_path.is_file() and not tests_after_path.is_symlink():
         after_text = tests_after_path.read_text(encoding="utf-8", errors="replace")
         tests_after_failed = parse_failed_modules(after_text)
+        after_ran = bool(RAN_TESTS_RE.search(after_text))
 
     findings: list[dict[str, Any]] = [
         make_finding(
@@ -1749,7 +1960,7 @@ def cmd_report(argv: list[str]) -> int:
     refute_status, refute_inline, verdicts, refute_reason = load_refute_file(
         run_dir / "refute.json", expected_ids
     )
-    if refute_status not in ("not run", "invalid"):
+    if refute_status not in ("not run", "invalid", "not needed"):
         for entry in verified_judgment:
             verdict_obj = verdicts[entry["id"]]
             entry["status"] = verdict_obj["verdict"]
@@ -1761,34 +1972,27 @@ def cmd_report(argv: list[str]) -> int:
     refute_brief_path = run_dir / "refute-brief.md"
     if verified_judgment and refute_status in ("not run", "invalid"):
         write_refute_brief(plugin_root, run_dir, verified_judgment)
-    elif not verified_judgment and refute_brief_path.exists():
+    elif refute_brief_path.is_symlink() or refute_brief_path.is_file():
         refute_brief_path.unlink()
 
     findings.extend(judgment_entries)
 
     apply_data: Optional[dict[str, Any]] = None
     apply_path = run_dir / "apply.json"
-    if apply_path.is_file() and not apply_path.is_symlink():
-        try:
-            loaded = load_json_file(apply_path)
-            if isinstance(loaded, dict):
-                apply_data = loaded
-        except (OSError, ValueError):
-            apply_data = None
+    if apply_path.exists() or apply_path.is_symlink():
+        apply_data, _ = load_state_json(apply_path, "apply.json", _check_apply)
 
     patches_dir = run_dir / "patches"
+    if patches_dir.is_symlink():
+        fail("RUN_DIR patches path must not be a symlink")
+    if patches_dir.exists() and not patches_dir.is_dir():
+        fail("RUN_DIR patches path must be a directory")
     if apply_data is None:
         if patches_dir.exists():
             shutil.rmtree(patches_dir)
         patches_dir.mkdir(parents=True, exist_ok=True)
     for entry in findings:
-        wants_patch = (
-            entry["status"] not in ("refuted", "unverified")
-            and (
-                entry["kind"] == "unreferenced file"
-                or (entry["removal_label"] == "candidate" and is_whole_file_candidate(entry))
-            )
-        )
+        wants_patch = is_actionable(entry) and is_whole_file_removal(entry)
         if wants_patch:
             patch_name = f"{entry['id'].lower()}-{Path(entry['path']).name}.patch"
             patch_file = patches_dir / patch_name
@@ -1830,6 +2034,8 @@ def cmd_report(argv: list[str]) -> int:
         static_data=static_data,
         tests_before_failed=tests_before_failed,
         tests_after_failed=tests_after_failed,
+        before_ran=before_ran,
+        after_ran=after_ran,
         collision_warnings=collision_warnings,
         apply_data=apply_data,
         paid=paid,
@@ -1840,25 +2046,35 @@ def cmd_report(argv: list[str]) -> int:
     return 0
 
 
-def run_unittest_modules(repo_root: Path, modules: list[str], log_path: Path) -> list[str]:
+def run_unittest_modules(repo_root: Path, modules: list[str], log_path: Path) -> tuple[list[str], list[str], str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = "tests"
     failed: list[str] = []
+    passed: list[str] = []
     chunks: list[str] = []
+    runner_error = ""
     for mod in modules:
-        proc = subprocess.run(
-            [sys.executable, "-m", "unittest", mod],
-            cwd=str(repo_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        chunks.append(f"=== {mod} (exit {proc.returncode}) ===\n{proc.stdout}{proc.stderr}\n")
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "unittest", mod],
+                cwd=str(repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            chunks.append(f"=== {mod} (could not run) ===\ntest runner could not start\n")
+            runner_error = "test runner could not start"
+            break
+        output = proc.stdout + proc.stderr
+        chunks.append(f"=== {mod} (exit {proc.returncode}) ===\n{output}\n")
         if proc.returncode != 0:
             failed.append(mod)
+        elif RAN_TESTS_RE.search(output):
+            passed.append(mod)
     log_path.write_text("".join(chunks), encoding="utf-8")
-    return failed
+    return failed, passed, runner_error
 
 
 def cmd_apply(argv: list[str]) -> int:
@@ -1866,90 +2082,101 @@ def cmd_apply(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0].startswith("-"):
         fail("usage error: apply takes one RUN_DIR")
     run_dir = validate_existing_run_dir(argv[0])
-    plan_path = run_dir / "plan.json"
-    findings_path = run_dir / "findings.json"
-    if not plan_path.is_file() or not findings_path.is_file():
-        fail("RUN_DIR is missing plan or report output")
-    plan = load_json_file(plan_path)
+    plan, _ = load_state_json(run_dir / "plan.json", "plan.json", _check_plan)
+    findings_data, _ = load_state_json(run_dir / "findings.json", "findings.json", _check_findings_report)
+    assert plan is not None and findings_data is not None
+
     mode, repo_root, _head, _clean = detect_mode(plugin_root)
-    if plan.get("mode") != "source" or mode != "source" or repo_root is None:
+    if plan["mode"] != "source" or mode != "source" or repo_root is None:
         fail("nothing applied: the installed copy is read-only")
 
     apply_path = run_dir / "apply.json"
     if apply_path.exists() or apply_path.is_symlink():
         fail("apply already ran for this RUN_DIR")
 
+    if git_operation_in_progress(repo_root):
+        fail("a Git operation is in progress; finish or abort it first")
+
+    modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
+    if not modules:
+        fail("tests could not run: release workflow unreadable or lists no test modules")
+
     before_log = run_dir / "tests-before.log"
-    if not before_log.is_file() or before_log.is_symlink():
+    if before_log.is_symlink() or not before_log.is_file():
         fail("tests-before.log is missing")
+    before_text = before_log.read_text(encoding="utf-8", errors="replace")
+    if not RAN_TESTS_RE.search(before_text):
+        fail("tests could not run: tests before apply did not run")
 
     # Precondition: settle restores the whole plugins/byte-stack/ tree to HEAD on a newly failing test,
     # which is safe only when plugins/byte-stack/ has no uncommitted or untracked files before apply runs.
     if porcelain_paths(repo_root, "plugins/byte-stack"):
         fail("plugins/byte-stack has uncommitted or untracked files")
 
-    findings_data = load_json_file(findings_path)
-    patch_items = [
-        item for item in findings_data.get("findings", [])
-        if item.get("patch") and item.get("status") not in ("refuted", "unverified")
+    head_sha = git_head_sha(repo_root)
+    removal_items = [
+        item for item in findings_data["findings"]
+        if is_actionable(item) and is_whole_file_removal(item)
     ]
-    if not patch_items:
-        write_json(
-            apply_path,
-            make_apply_state(applied=[], applied_ids=[], failed_ids=[], patch_paths=[], reason="no removal patches to apply", outcomes={}),
-        )
-        return cmd_report([str(run_dir)])
-
-    unique_patch_paths: list[str] = []
-    seen_targets: dict[str, bytes] = {}
-    all_target_paths: set[str] = set()
-    for item in patch_items:
-        resolved = validate_patch_rel_path(run_dir, item["patch"])
-        raw_bytes = resolved.read_bytes()
-        try:
-            patch_text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            fail("removal patch is not valid UTF-8")
-        targets = patch_target_paths(patch_text)
-        all_target_paths.update(targets)
-        key = "\0".join(targets)
-        if key in seen_targets and seen_targets[key] == raw_bytes:
-            continue
-        seen_targets[key] = raw_bytes
-        unique_patch_paths.append(str(resolved))
-
-    check_res = run_git(repo_root, "apply", "--check", *unique_patch_paths)
-    if check_res.returncode != 0:
-        outcomes = {item["id"]: {"label": "keep", "reason": "patch does not apply"} for item in patch_items}
+    if not removal_items:
         write_json(
             apply_path,
             make_apply_state(
+                head=head_sha,
                 applied=[],
                 applied_ids=[],
-                failed_ids=[item["id"] for item in patch_items],
+                failed_ids=[],
                 patch_paths=[],
-                reason="patch does not apply",
-                outcomes=outcomes,
+                reason="no removal targets to apply",
+                outcomes={},
             ),
         )
         return cmd_report([str(run_dir)])
 
-    apply_res = run_git(repo_root, "apply", *unique_patch_paths)
-    if apply_res.returncode != 0:
-        restore_plugin_tree(repo_root)
-        fail("git apply failed")
+    # Validate every target path before deleting any file.
+    unique_targets: dict[str, Path] = {}
+    for item in removal_items:
+        rel_path, abs_path = validate_delete_target(repo_root, plugin_root, item["path"])
+        unique_targets[rel_path] = abs_path
+
+    try:
+        for abs_path in unique_targets.values():
+            abs_path.unlink()
+    except OSError:
+        revert_ok, residual_paths = restore_plugin_tree(repo_root)
+        reason = format_revert_reason("removal delete failed", revert_ok, residual_paths)
+        outcomes = {item["id"]: {"label": "keep", "reason": reason} for item in removal_items}
+        write_json(
+            apply_path,
+            make_apply_state(
+                head=head_sha,
+                applied=[],
+                applied_ids=[],
+                failed_ids=[item["id"] for item in removal_items],
+                patch_paths=sorted(unique_targets),
+                reason=reason,
+                outcomes=outcomes,
+                phase="settled" if revert_ok else "revert_failed",
+                reverted=revert_ok,
+                revert_failed=not revert_ok,
+                residual_paths=residual_paths,
+            ),
+        )
+        cmd_report([str(run_dir)])
+        fail("removal delete failed" if revert_ok else "removal delete failed; revert failed")
 
     outcomes = {
         item["id"]: {"label": item.get("removal_label") or "candidate", "reason": "applied uncommitted; awaiting settle"}
-        for item in patch_items
+        for item in removal_items
     }
     write_json(
         apply_path,
         make_apply_state(
-            applied=[item["patch"] for item in patch_items],
-            applied_ids=[item["id"] for item in patch_items],
+            head=head_sha,
+            applied=[item.get("patch") or item["path"] for item in removal_items],
+            applied_ids=[item["id"] for item in removal_items],
             failed_ids=[],
-            patch_paths=sorted(all_target_paths),
+            patch_paths=sorted(unique_targets),
             reason="",
             outcomes=outcomes,
         ),
@@ -1962,84 +2189,139 @@ def cmd_settle(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0].startswith("-"):
         fail("usage error: settle takes one RUN_DIR")
     run_dir = validate_existing_run_dir(argv[0])
-    plan_path = run_dir / "plan.json"
-    findings_path = run_dir / "findings.json"
-    apply_path = run_dir / "apply.json"
-    before_log = run_dir / "tests-before.log"
-    if not plan_path.is_file() or not findings_path.is_file():
-        fail("RUN_DIR is missing plan or report output")
-    if not apply_path.is_file() or apply_path.is_symlink():
-        fail("RUN_DIR is missing apply state")
-    if not before_log.is_file() or before_log.is_symlink():
-        fail("tests-before.log is missing")
+    plan, _ = load_state_json(run_dir / "plan.json", "plan.json", _check_plan)
+    findings_data, _ = load_state_json(run_dir / "findings.json", "findings.json", _check_findings_report)
+    assert plan is not None and findings_data is not None
 
-    plan = load_json_file(plan_path)
     mode, repo_root, _head, _clean = detect_mode(plugin_root)
-    if plan.get("mode") != "source" or mode != "source" or repo_root is None:
+    if plan["mode"] != "source" or mode != "source" or repo_root is None:
         fail("nothing settled: the installed copy is read-only")
 
-    apply_data = load_json_file(apply_path)
-    if not isinstance(apply_data, dict):
-        fail("RUN_DIR contains invalid apply state")
-    if apply_data.get("phase") == "settled":
+    apply_path = run_dir / "apply.json"
+    if not apply_path.exists() and not apply_path.is_symlink():
+        fail("RUN_DIR is missing apply state")
+    apply_data, _ = load_state_json(apply_path, "apply.json", _check_apply)
+    assert apply_data is not None
+
+    if apply_data["phase"] == "settled" and not apply_data["revert_failed"]:
         return 0
 
-    patch_paths = set(apply_data.get("patch_paths", []))
+    if git_operation_in_progress(repo_root):
+        fail("a Git operation is in progress; finish or abort it first")
+
+    if git_head_sha(repo_root) != apply_data["head"]:
+        fail("HEAD changed since apply; settle refused")
+
+    applied_ids = list(apply_data["applied_ids"])
+    failed_ids = list(apply_data["failed_ids"])
+
+    if apply_data["revert_failed"]:
+        core = apply_data["reason"]
+        if core.startswith("revert failed: "):
+            core = core[len("revert failed: ") :]
+        if "; residual: " in core:
+            core = core.split("; residual: ", 1)[0]
+        revert_ok, residual_paths = restore_plugin_tree(repo_root)
+        reason = format_revert_reason(core, revert_ok, residual_paths)
+        outcomes = {fid: {"label": "keep", "reason": reason} for fid in applied_ids + failed_ids}
+        updated = dict(apply_data)
+        updated.update({
+            "phase": "settled" if revert_ok else "revert_failed",
+            "reverted": revert_ok,
+            "revert_failed": not revert_ok,
+            "residual_paths": residual_paths,
+            "reason": reason,
+            "outcomes": outcomes,
+        })
+        write_json(apply_path, updated)
+        return cmd_report([str(run_dir)])
+
+    before_log = run_dir / "tests-before.log"
+    if before_log.is_symlink() or not before_log.is_file():
+        fail("tests-before.log is missing")
+
+    patch_paths = set(apply_data["patch_paths"])
     changed_now = porcelain_paths(repo_root, "plugins/byte-stack")
     refactor_paths = sorted(p for p in changed_now if p not in patch_paths)
 
     modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
-    before_failed = set(parse_failed_modules(before_log.read_text(encoding="utf-8", errors="replace")))
-    after_failed = set(run_unittest_modules(repo_root, modules, run_dir / "tests-after.log"))
-    newly_failed = sorted(after_failed - before_failed)
+    before_text = before_log.read_text(encoding="utf-8", errors="replace")
+    before_failed = set(parse_failed_modules(before_text))
+    before_ran = bool(RAN_TESTS_RE.search(before_text))
+    after_log = run_dir / "tests-after.log"
 
-    findings_data = load_json_file(findings_path)
-    orig_labels = {
-        item["id"]: item.get("removal_label", "")
-        for item in findings_data.get("findings", [])
-    }
-    applied_ids = list(apply_data.get("applied_ids", []))
-    failed_ids = list(apply_data.get("failed_ids", []))
+    tests_could_not_run = False
+    unrun_reason = ""
+    newly_failed: list[str] = []
+    passed_both: set[str] = set()
+    if modules is None:
+        tests_could_not_run = True
+        unrun_reason = "release workflow unreadable"
+        after_log.write_text(f"tests could not run: {unrun_reason}\n", encoding="utf-8")
+    elif not modules:
+        tests_could_not_run = True
+        unrun_reason = "release workflow lists no test modules"
+        after_log.write_text(f"tests could not run: {unrun_reason}\n", encoding="utf-8")
+    elif not before_ran:
+        tests_could_not_run = True
+        unrun_reason = "tests before apply did not run"
+        after_log.write_text(f"tests could not run: {unrun_reason}\n", encoding="utf-8")
+    else:
+        after_failed_list, after_passed_list, runner_error = run_unittest_modules(repo_root, modules, after_log)
+        after_failed = set(after_failed_list)
+        after_passed = set(after_passed_list)
+        if runner_error:
+            tests_could_not_run = True
+            unrun_reason = runner_error
+        elif not after_failed and not after_passed:
+            tests_could_not_run = True
+            unrun_reason = "no test module ran"
+        else:
+            newly_failed = sorted(after_failed - before_failed)
+            passed_both = (set(modules) - before_failed) & after_passed
 
+    orig_labels = {item["id"]: item["removal_label"] for item in findings_data["findings"]}
     outcomes: dict[str, dict[str, str]] = {}
     reverted = False
     revert_failed = False
     residual_paths: list[str] = []
-    reason = apply_data.get("reason", "")
+    reason = apply_data["reason"]
+    phase = "settled"
 
-    if newly_failed:
+    if tests_could_not_run or newly_failed:
+        core = (
+            f"tests could not run ({unrun_reason})"
+            if tests_could_not_run
+            else "newly failing module(s): " + ", ".join(newly_failed)
+        )
         revert_ok, residual_paths = restore_plugin_tree(repo_root)
         reverted = revert_ok
         revert_failed = not revert_ok
-        if revert_ok:
-            reason = "reverted: newly failing module(s): " + ", ".join(newly_failed)
-        else:
-            reason = (
-                "revert failed after newly failing module(s): "
-                + ", ".join(newly_failed)
-                + "; residual: "
-                + (", ".join(residual_paths) or "unknown")
-            )
+        phase = "settled" if revert_ok else "revert_failed"
+        reason = format_revert_reason(core, revert_ok, residual_paths)
         for fid in applied_ids + failed_ids:
             outcomes[fid] = {"label": "keep", "reason": reason}
     else:
         for fid in applied_ids:
-            if orig_labels.get(fid) == "unreferenced":
+            if orig_labels.get(fid) == "unreferenced" and passed_both:
                 outcomes[fid] = {"label": "removed", "reason": REMOVED_WORDING}
+            elif orig_labels.get(fid) == "unreferenced":
+                outcomes[fid] = {"label": "candidate", "reason": "no test module ran and passed both before and after"}
             else:
                 outcomes[fid] = {"label": "candidate", "reason": ""}
         for fid in failed_ids:
-            outcomes[fid] = {"label": "keep", "reason": "patch does not apply"}
+            outcomes[fid] = {"label": "keep", "reason": "removal failed"}
 
     updated = dict(apply_data)
     updated.update({
-        "phase": "settled",
+        "phase": phase,
         "refactor_paths": refactor_paths,
         "reverted": reverted,
         "revert_failed": revert_failed,
         "residual_paths": residual_paths,
         "reason": reason,
         "newly_failed": newly_failed,
+        "tests_could_not_run": tests_could_not_run,
         "outcomes": outcomes,
     })
     write_json(apply_path, updated)
