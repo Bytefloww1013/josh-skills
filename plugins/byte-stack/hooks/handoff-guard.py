@@ -610,7 +610,7 @@ def piped_lines(words):
     return int(value) if value.isdecimal() else None
 
 
-_CLOSE = {"'": "'", '"': r'\\.|"', "$'": r"\\.|'"}  # what ends each quote; compiled on use, as most events lex nothing
+_MARKS = str.maketrans(dict.fromkeys("\\'\"$()#", "\0"))  # the characters quote_scan acts on; str.find, as a regex compiles slowly
 
 
 def quote_scan(line, quote=""):
@@ -621,40 +621,47 @@ def quote_scan(line, quote=""):
     out, bare, start, i, n = [], [], 0, 0, len(line)
     escaped = sub_end = -1  # just after an escaped character, and after the ) that closes a $( <( >( substitution
     opened, bare_from, quote_at = [], (-1 if quote else 0), 0  # for each ( still open: whether it opened a substitution
+    marks = line.translate(_MARKS)
     while i < n:
         if quote:
-            m = re.compile(_CLOSE[quote], re.S).search(line, i)
-            if not m:
+            s = line.find("'", i)
+            if quote != "'":  # a backslash escapes in double quotes and in $'...'
+                e = line.find("\\", i)
+                s = line.find(quote[-1], i) if quote == '"' else s
+                s = e if e >= 0 and (s < 0 or e < s) else s
+            if s < 0:
                 break
-            i = m.end()
-            if m[0] in "'\"":
-                if quote == "$'":
-                    out.append("x")
-                    start = i
-                if bare_from < 0:
-                    bare_from = i
-                quote = ""
+            if line[s] == "\\":
+                i = s + 2
+                continue
+            i = s + 1
+            if quote == "$'":
+                out.append("x")
+                start = i
+            if bare_from < 0:
+                bare_from = i
+            quote = ""
             continue
-        m = re.compile(r"\\.|\$'|['\"]|[$<>]?\(|\)|#", re.S).search(line, i)
-        if not m:
+        s = marks.find("\0", i)
+        if s < 0:
             break
-        i, s = m.end(), m.start()
-        if m[0] == "#":
+        c, i = line[s], s + 1
+        if c == "#":
             if s == 0 or s not in (escaped, sub_end) and line[s - 1] in " \t;&|()<>":  # it begins a word: a comment
                 out.append(line[start:s])
                 bare.append(line[bare_from:s] if bare_from >= 0 else "")
                 return "".join(out), "".join(bare), ""
-        elif m[0] == "$'":
+        elif c == "$" and line.startswith("'", i):
             out.append(line[start:s])
-            quote, quote_at = "$'", s
-        elif m[0].endswith("("):
-            opened.append(len(m[0]) == 2)
-        elif m[0] == ")":
+            i, quote, quote_at = i + 1, "$'", s
+        elif c == "(":
+            opened.append(s > 0 and s != escaped and line[s - 1] in "$<>")
+        elif c == ")":
             sub_end = i if opened and opened.pop() else -1
-        elif m[0][0] == "\\":
-            escaped = i
-        else:
-            quote, quote_at = m[0], s
+        elif c == "\\":
+            i = escaped = s + 2
+        elif c in "'\"":
+            quote, quote_at = c, s
     if quote != "$'":
         out.append(line[start:])
     if bare_from >= 0:
@@ -685,33 +692,38 @@ def line_tokens(cmd, trim=True):
             continue
     if "cat" not in cmd and "sed" not in cmd:  # no read to find
         return
-    lines = cmd.split("\n")
-    for i, line in enumerate(lines):
-        if "#" not in line and "'" not in line and '"' not in line:
-            continue
-        text, bare, quote = quote_scan(line)
-        k = i
-        while k + 1 < len(lines) and (quote or trim and odd(text)):
-            k += 1
-            if quote:
-                more, more_bare, quote = quote_scan(lines[k], quote)
-                text += "\n" + more
-            else:  # a backslash-newline after the quote closed: bash joins the next line on
-                more, more_bare, quote = quote_scan(lines[k])
-                text = text[:-1] + more
-            bare += " " + more_bare
-        if quote or k == i and text == line and "#" not in line and len(line.splitlines()) < 2:
-            continue  # a quote never closed, or a line read above
-        if "cat" not in bare and "sed" not in bare:  # a command name stands only outside a quote that runs on
-            continue
-        if odd(text):
-            if not trim:
-                continue
-            text = text[:-1]
-        try:
-            yield lex(text, "")
-        except ValueError:
-            continue
+    lines, i = cmd.split("\n"), 0
+    while i < len(lines):
+        line, k, start = lines[i], i, i
+        if "#" in line or "'" in line or '"' in line:
+            text, bare, quote = quote_scan(line)
+            while k + 1 < len(lines) and (quote or trim and odd(text)):
+                k += 1
+                if quote:  # bash drops a backslash-newline in double quotes, and a $'...' word is already read as x
+                    glue = quote == "$'" or quote == '"' and odd(text)
+                    if quote == '"' and glue:
+                        text = text[:-1]
+                    more, more_bare, quote = quote_scan(lines[k], quote)
+                    text += ("" if glue else "\n") + more
+                else:  # a backslash-newline after the quote closed: bash joins the next line on
+                    more, more_bare, quote = quote_scan(lines[k])
+                    text = text[:-1] + more
+                bare += " " + more_bare
+            if quote:  # never closed: bash refuses it, and the next line is read on its own
+                k = start
+            elif (k > i or text != line or "#" in line or len(line.splitlines()) > 1) and ("cat" in bare or "sed" in bare):
+                if odd(text):  # a command name stands only outside a quote that runs on; shlex refuses a lone backslash
+                    text = text[:-1] if trim else ""
+                try:
+                    yield lex(text, "")
+                except ValueError:
+                    pass
+        i = k + 1  # the lines a quote ran onto were read with it
+        if k == start and "<<" in line:  # a heredoc body is text, not shell: no quote or comment in it
+            for dash, _, word in re.findall(r"<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2", line):
+                while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != word:
+                    i += 1
+                i += 1
 
 
 def report_reads(cmd, joined=False, trim=True):
