@@ -199,7 +199,7 @@ def main():
             "byte-stack listed as enabled with source version, expected agents, and no hooks",
             byte_entry.get("enabled") is True
             and byte_entry.get("version") == byte_agy_ver
-            and set(byte_entry.get("agents") or []) == {"auditor", "byte-agent", "refuter"}
+            and byte_entry.get("agents") == ["auditor", "byte-agent", "refuter"]
             and set(byte_entry.get("skills") or []) == {p.parent.name for p in (byte_src / "skills").glob("*/SKILL.md")}
             and not byte_entry.get("hooks"),
             byte_entry,

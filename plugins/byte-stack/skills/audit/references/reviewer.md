@@ -47,7 +47,8 @@ Write valid JSON matching this shape to `{{FINDINGS_OUT}}`:
       "quote": "Exact text from the snapshot file",
       "claim": "Short statement of the problem.",
       "proposed": "Short concrete fix, or empty string if none.",
-      "removal_candidate": false
+      "removal_candidate": false,
+      "removal_scope": ""
     }
   ]
 }
@@ -58,4 +59,5 @@ Write valid JSON matching this shape to `{{FINDINGS_OUT}}`:
 - `severity`: `High`, `Medium`, `Low`, or `Info`.
 - `confidence`: `high`, `medium`, or `low`.
 - `line`: positive integer line number where the quote starts.
+- `removal_scope`: `file` for a whole-file removal candidate, `section` for a section removal candidate, else `""`.
 - Return an empty `findings` list when nothing fails the checklist.

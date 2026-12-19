@@ -198,6 +198,12 @@ class AuditContractTests(unittest.TestCase):
         self.assertIn("docs-review", desc)
         self.assertIn("/bmode eval", desc)
         self.assertIn("Only the user starts", body)
+        self.assertIn("playbooks/eval.md", body)
+        self.assertIn("references/plugin-evals.md", body)
+        self.assertIn("audit.py", body)
+        self.assertIn("settle", body)
+        self.assertIn("findings with no proposed change", body)
+        self.assertIn("section removal candidates", body)
 
         policy = (SKILL / "agents/openai.yaml").read_text(encoding="utf-8")
         self.assertRegex(policy, r"(?m)^policy:\s*\n\s+allow_implicit_invocation:\s*false\s*$")
@@ -558,8 +564,503 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
         self.assertIn("pr35-fires", report_md)
+        self.assertIn("3 attempts", report_md)
+        self.assertIn("selected by bmode's eval playbook", report_md)
+        self.assertIn("$1.00 cap", report_md)
         self.assertIn("$24.00", report_md)
-        self.assertIn("--held-out", report_md)
+        self.assertIn("python3 -m evals.run ab --held-out --model <model-id> --attempts 3 --max-budget-usd 1 --change <patch>", report_md)
+
+    def test_wrong_line_quote_rejected_and_duplicate_quote_matches_claimed_line(self):
+        run_dir = self.tmp / "quote-line"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        target = run_dir / "plugin/skills/docs-review/SKILL.md"
+        # Add a repeated line so we verify matching occurs at the claimed line, not only first match.
+        target.write_text(
+            target.read_text(encoding="utf-8") + "\nGive an independent refuter the quotes and locations.\n",
+            encoding="utf-8",
+        )
+        last_line = len(target.read_text(encoding="utf-8").splitlines())
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "broken flow",
+                        "severity": "High",
+                        "confidence": "high",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 1,
+                        "quote": "Give an independent refuter the quotes and locations",
+                        "claim": "wrong line",
+                        "proposed": "fix",
+                        "removal_candidate": False,
+                    },
+                    {
+                        "kind": "wasted work",
+                        "severity": "Low",
+                        "confidence": "medium",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": last_line,
+                        "quote": "Give an independent refuter the quotes and locations",
+                        "claim": "second occurrence",
+                        "proposed": "dedup note",
+                        "removal_candidate": False,
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        by_claim = {f["problem"]: f for f in data["findings"] if f["evidence"] == "judgment"}
+        self.assertEqual(by_claim["wrong line"]["status"], "unverified")
+        self.assertEqual(by_claim["second occurrence"]["status"], "not run")
+        self.assertEqual(by_claim["second occurrence"]["line"], last_line)
+
+    def test_verify_runs_before_dedup_and_assigns_ids_after(self):
+        run_dir = self.tmp / "verify-before-dedup"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "broken flow",
+                        "severity": "High",
+                        "confidence": "high",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 14,
+                        "quote": "NOT IN FILE",
+                        "claim": "bad high",
+                        "proposed": "p1",
+                        "removal_candidate": False,
+                    },
+                    {
+                        "kind": "broken flow",
+                        "severity": "Low",
+                        "confidence": "low",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 14,
+                        "quote": "Give an independent refuter the quotes and locations",
+                        "claim": "good low",
+                        "proposed": "p2",
+                        "removal_candidate": False,
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        judgments = [f for f in data["findings"] if f["evidence"] == "judgment"]
+        self.assertEqual(len(judgments), 1)
+        self.assertEqual(judgments[0]["id"], "J-01")
+        self.assertEqual(judgments[0]["status"], "not run")
+        self.assertEqual(judgments[0]["severity"], "Low")
+        self.assertEqual(judgments[0]["problem"], "good low")
+
+    def test_judgment_removal_candidates_file_gets_patch_section_stays_refactor(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "jcand", source_mode=True)
+        run_dir = self.tmp / "jcand-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "unused content",
+                        "severity": "Low",
+                        "confidence": "high",
+                        "path": "skills/alpha/references/foo-bar.md",
+                        "line": 1,
+                        "quote": "# Foo bar",
+                        "claim": "unused whole file",
+                        "proposed": "Remove file.",
+                        "removal_candidate": True,
+                        "removal_scope": "file",
+                    },
+                    {
+                        "kind": "unused content",
+                        "severity": "Low",
+                        "confidence": "high",
+                        "path": "skills/alpha/references/helper.md",
+                        "line": 1,
+                        "quote": "# Helper",
+                        "claim": "also flagged as unreferenced file",
+                        "proposed": "Remove helper.",
+                        "removal_candidate": True,
+                    },
+                    {
+                        "kind": "unused content",
+                        "severity": "Low",
+                        "confidence": "medium",
+                        "path": "skills/alpha/SKILL.md",
+                        "line": 5,
+                        "quote": "Run `<dir>/scripts/named_path.py` and read `references/noext`.",
+                        "claim": "unused section",
+                        "proposed": "Remove section.",
+                        "removal_candidate": True,
+                        "removal_scope": "section",
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        judgments = {f["problem"]: f for f in data["findings"] if f["evidence"] == "judgment"}
+        self.assertTrue(judgments["unused whole file"]["patch"].startswith("patches/"))
+        self.assertEqual(judgments["unused whole file"]["removal_label"], "candidate")
+        self.assertTrue(judgments["also flagged as unreferenced file"]["patch"].startswith("patches/"))
+        self.assertEqual(judgments["unused section"]["patch"], "")
+        self.assertEqual(judgments["unused section"]["removal_label"], "candidate")
+
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+        self.assertFalse((plugin / "skills/alpha/references/foo-bar.md").exists())
+        self.assertFalse((plugin / "skills/alpha/references/helper.md").exists())
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        settled = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        settled_j = {f["problem"]: f for f in settled["findings"] if f["evidence"] == "judgment"}
+        # Whole-file judgment candidates stay labeled candidate even after passing settle.
+        self.assertEqual(settled_j["unused whole file"]["removal_label"], "candidate")
+        self.assertEqual(settled_j["unused section"]["removal_label"], "candidate")
+        # Shared unreferenced static finding reaches removed.
+        static_helper = [f for f in settled["findings"] if f["evidence"] == "static" and f["path"].endswith("helper.md")]
+        self.assertEqual(static_helper[0]["removal_label"], "removed")
+        self.assertTrue(git_cmd(repo, "status", "--porcelain", "--", "plugins/byte-stack").stdout.strip())
+
+    def test_non_bmode_eval_coverage_derived_from_snapshot(self):
+        cases = (
+            ("unslop", True, ("pr35-fires", "pr85-fires", "pr95-fires"), "$18.00"),
+            ("architect", True, ("pr35-fires", "pr95-fires"), "$12.00"),
+            ("principle-type-system-discipline", False, (), ""),
+        )
+        for skill_name, reachable, expected_cases, expected_cost in cases:
+            with self.subTest(skill=skill_name):
+                run_dir = self.tmp / f"cov-{skill_name}"
+                self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", skill_name, "--paid", "--out", str(run_dir)).returncode, 0)
+                self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+                report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+                if reachable:
+                    for cid in expected_cases:
+                        self.assertIn(cid, report_md)
+                    self.assertIn(expected_cost, report_md)
+                    self.assertIn("weak coverage", report_md.lower())
+                    self.assertIn("only as needed", report_md.lower())
+                    self.assertIn("--held-out", report_md)
+                else:
+                    self.assertIn("Measured: no eval coverage.", report_md)
+                    self.assertIn("Eval coverage: no eval coverage", report_md)
+
+    def test_refuter_rejects_missing_extra_and_duplicate_ids(self):
+        run_dir = self.tmp / "refute-strict"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "broken flow",
+                        "severity": "Low",
+                        "confidence": "medium",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 14,
+                        "quote": "Give an independent refuter the quotes and locations",
+                        "claim": "c1",
+                        "proposed": "p1",
+                        "removal_candidate": False,
+                    },
+                    {
+                        "kind": "wasted work",
+                        "severity": "Low",
+                        "confidence": "medium",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 15,
+                        "quote": "Honor `--no-post` and omit empty reports from the tracker.",
+                        "claim": "c2",
+                        "proposed": "p2",
+                        "removal_candidate": False,
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        bad_payloads = {
+            "missing": [
+                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
+            ],
+            "extra": [
+                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
+                {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+                {"id": "J-99", "verdict": "refuted", "where": "skills/docs-review/SKILL.md:1", "evidence": "extra"},
+            ],
+            "duplicate": [
+                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
+                {"id": "J-01", "verdict": "refuted", "where": "skills/docs-review/SKILL.md:14", "evidence": "dup"},
+                {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+            ],
+        }
+        for label, verdicts in bad_payloads.items():
+            with self.subTest(case=label):
+                (run_dir / "refute.json").write_text(
+                    json.dumps({"status": "COMPLETE", "inline": False, "verdicts": verdicts}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+                data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+                report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+                self.assertEqual(data["refuter_status"], "invalid")
+                self.assertIn("Refuter: invalid", report_md)
+                self.assertNotIn("Refuter: COMPLETE", report_md)
+                judgments = [f for f in data["findings"] if f["evidence"] == "judgment"]
+                self.assertTrue(all(f["status"] == "not run" for f in judgments))
+
+    def test_dangling_refs_skip_external_repo_scripts_and_check_paragraph_optional(self):
+        _repo, plugin = build_synthetic_plugin(self.tmp / "extref", source_mode=False)
+        (plugin / "skills/extskill").mkdir(parents=True)
+        (plugin / "skills/extskill/SKILL.md").write_text(
+            "---\nname: extskill\ndescription: External ref fixture.\n---\n"
+            "- The local path of the home repo (`Bytefloww1013/home-repo`), when present, for optional helper scripts (`scripts/next_issues.py`, `scripts/names-check.ts`, `scripts/public_scan.py`).\n\n"
+            "If the home repo (`Bytefloww1013/home-repo`) has `scripts/next_issues.py`, run it with `--help` first.\n\n"
+            "This check is optional.\n"
+            "Read `references/multi-line-opt.md` when needed.\n\n"
+            "Optional `references/sent-opt.md`.\n"
+            "Required `references/sent-req.md`.\n\n"
+            "The home repo uses shared standards. Run `scripts/local-missing.py`.\n",
+            encoding="utf-8",
+        )
+        run_dir = self.tmp / "extref-run"
+        self.assertEqual(run_audit(plugin / "skills/audit/scripts/audit.py", "plan", "extskill", "--out", str(run_dir)).returncode, 0)
+        static = json.loads((run_dir / "static.json").read_text(encoding="utf-8"))
+        dangling = [(f["severity"], f["problem"]) for f in static["findings"] if f["kind"] == "dangling reference"]
+        self.assertFalse(any("next_issues.py" in p or "names-check.ts" in p or "public_scan.py" in p for _, p in dangling))
+        self.assertTrue(any(sev == "Info" and "multi-line-opt.md" in p for sev, p in dangling))
+        self.assertTrue(any(sev == "Info" and "sent-opt.md" in p for sev, p in dangling))
+        self.assertTrue(any(sev == "Low" and "sent-req.md" in p for sev, p in dangling))
+        self.assertTrue(any(sev == "Low" and "local-missing.py" in p for sev, p in dangling))
+
+    def test_scope_lists_files_and_approval_counts_match_summary(self):
+        run_dir = self.tmp / "scope-counts"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "broken flow",
+                        "severity": "Low",
+                        "confidence": "medium",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 14,
+                        "quote": "Give an independent refuter the quotes and locations",
+                        "claim": "actionable item",
+                        "proposed": "Name the brief.",
+                        "removal_candidate": False,
+                    },
+                    {
+                        "kind": "unused content",
+                        "severity": "Info",
+                        "confidence": "low",
+                        "path": "skills/docs-review/SKILL.md",
+                        "line": 15,
+                        "quote": "Honor `--no-post` and omit empty reports from the tracker.",
+                        "claim": "no proposal item",
+                        "proposed": "",
+                        "removal_candidate": False,
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        scope = section_text(report_md, "Scope")
+        self.assertIn("skills/docs-review/SKILL.md", scope)
+        approval = section_text(report_md, "Approval list")
+        self.assertIn("Refuted, unverified, and findings with no proposed change", approval)
+        self.assertIn("J-01", approval)
+        self.assertNotIn("J-02", approval)
+        summary = section_text(report_md, "Summary")
+        self.assertIn("1 actionable", summary)
+        self.assertIn("2 with no proposed change", summary)
+
+    def test_apply_preconditions_idempotency_and_settle_noop(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "precond", source_mode=True)
+        run_dir = self.tmp / "precond-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+
+        # Missing tests-before.log refuses apply without touching checkout.
+        missing_log = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(missing_log.returncode, 2)
+        self.assertIn("tests-before.log", missing_log.stderr)
+        self.assertTrue((plugin / "skills/alpha/references/orphan.md").is_file())
+
+        # Dirty tracked file under plugins/byte-stack refuses apply.
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+        skill_md = plugin / "skills/alpha/SKILL.md"
+        orig_skill = skill_md.read_text(encoding="utf-8")
+        skill_md.write_text(orig_skill + "dirty\n", encoding="utf-8")
+        dirty_res = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(dirty_res.returncode, 2)
+        self.assertIn("uncommitted or untracked", dirty_res.stderr)
+        skill_md.write_text(orig_skill, encoding="utf-8")
+
+        # Untracked file under plugins/byte-stack refuses apply.
+        untracked = plugin / "skills/alpha/extra.txt"
+        untracked.write_text("x\n", encoding="utf-8")
+        untracked_res = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(untracked_res.returncode, 2)
+        self.assertIn("uncommitted or untracked", untracked_res.stderr)
+        untracked.unlink()
+
+        # Valid apply succeeds without running tests (no tests-after.log yet).
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+        self.assertFalse((run_dir / "tests-after.log").exists())
+        first_apply = (run_dir / "apply.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(first_apply)["phase"], "applied")
+
+        # Second apply refuses and preserves first apply.json and deleted files.
+        second_apply = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(second_apply.returncode, 2)
+        self.assertIn("apply already ran", second_apply.stderr)
+        self.assertEqual((run_dir / "apply.json").read_text(encoding="utf-8"), first_apply)
+        self.assertFalse((plugin / "skills/alpha/references/orphan.md").exists())
+
+        # First settle writes tests-after.log and marks removed; second settle is a no-op.
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        settled_apply = (run_dir / "apply.json").read_text(encoding="utf-8")
+        settled_log = (run_dir / "tests-after.log").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(settled_apply)["phase"], "settled")
+        (run_dir / "tests-after.log").write_text("SENTINEL", encoding="utf-8")
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        self.assertEqual((run_dir / "tests-after.log").read_text(encoding="utf-8"), "SENTINEL")
+        self.assertEqual((run_dir / "apply.json").read_text(encoding="utf-8"), settled_apply)
+        self.assertTrue(settled_log)
+
+    def test_settle_reverts_removal_patches_and_refactor_edits_together(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "refrev", source_mode=True)
+        (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+        (repo / "tests/test_sample.py").write_text(
+            "from pathlib import Path\n"
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_recreate_and_check_refactor(self):\n"
+            "        root = Path(__file__).resolve().parents[1] / 'plugins/byte-stack/skills/alpha'\n"
+            "        hostile = root / 'scripts/hostile.py'\n"
+            "        if not hostile.exists():\n"
+            "            hostile.write_text('recreated\\n', encoding='utf-8')\n"
+            "            self.fail('recreated hostile.py')\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "recreate test").returncode, 0)
+
+        run_dir = self.tmp / "refrev-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+
+        # Simulate auditor refactor edits: modify a tracked file and create an untracked file.
+        skill_md = plugin / "skills/alpha/SKILL.md"
+        orig_skill = skill_md.read_text(encoding="utf-8")
+        skill_md.write_text(orig_skill + "Refactored line.\n", encoding="utf-8")
+        created = plugin / "skills/alpha/references/new-refactor.md"
+        created.write_text("# New\n", encoding="utf-8")
+
+        res = run_audit(script, "settle", str(run_dir))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        adata = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertTrue(adata["reverted"])
+        self.assertFalse(adata["revert_failed"])
+        self.assertEqual(adata["residual_paths"], [])
+        self.assertIn("skills/alpha/SKILL.md", adata["refactor_paths"])
+        self.assertIn("skills/alpha/references/new-refactor.md", adata["refactor_paths"])
+        self.assertEqual(git_cmd(repo, "status", "--porcelain").stdout.strip(), "")
+        self.assertEqual(skill_md.read_text(encoding="utf-8"), orig_skill)
+        self.assertFalse(created.exists())
+        self.assertIn("reverted", (run_dir / "report.md").read_text(encoding="utf-8"))
+
+    def test_settle_reports_revert_failure_and_residual_paths(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "revfail", source_mode=True)
+        (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+        ro_dir = plugin / "skills/alpha/locked"
+        ro_dir.mkdir(parents=True)
+        (ro_dir / "keep.txt").write_text("ok\n", encoding="utf-8")
+        self.addCleanup(lambda: ro_dir.chmod(0o755) if ro_dir.exists() else None)
+        (repo / "tests/test_sample.py").write_text(
+            "from pathlib import Path\n"
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_fail_after_lock(self):\n"
+            "        lock = Path(__file__).resolve().parents[1] / 'plugins/byte-stack/skills/alpha/locked/new.txt'\n"
+            "        self.assertFalse(lock.exists())\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "lock fixture").returncode, 0)
+
+        run_dir = self.tmp / "revfail-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+
+        # Create an untracked file and lock its parent directory so git clean cannot delete it.
+        (ro_dir / "new.txt").write_text("stuck\n", encoding="utf-8")
+        ro_dir.chmod(0o555)
+        res = run_audit(script, "settle", str(run_dir))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        adata = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertTrue(adata["revert_failed"])
+        self.assertIn("skills/alpha/locked/new.txt", adata["residual_paths"])
+        report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        self.assertIn("revert FAILED", report_md)
+        self.assertIn("skills/alpha/locked/new.txt", report_md)
+
+    def test_apply_rejects_patch_path_traversal_and_symlinks(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "trav", source_mode=True)
+        run_dir = self.tmp / "trav-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text("", encoding="utf-8")
+
+        real_patch = next((run_dir / "patches").glob("*.patch"))
+        evil_patch = self.tmp / "evil.patch"
+        evil_patch.write_text(real_patch.read_text(encoding="utf-8"), encoding="utf-8")
+        link_patch = run_dir / "patches/symlink.patch"
+        link_patch.symlink_to(evil_patch)
+
+        orig_findings = (run_dir / "findings.json").read_text(encoding="utf-8")
+        for bad_patch in ("../evil.patch", str(evil_patch), "patches/../evil.patch", "patches/sub/x.patch", "patches/symlink.patch"):
+            with self.subTest(patch=bad_patch):
+                data = json.loads(orig_findings)
+                for item in data["findings"]:
+                    if item.get("patch"):
+                        item["patch"] = bad_patch
+                (run_dir / "findings.json").write_text(json.dumps(data), encoding="utf-8")
+                res = run_audit(script, "apply", str(run_dir))
+                self.assertEqual(res.returncode, 2)
+                self.assertNotIn(bad_patch, res.stderr)
+                self.assertEqual(git_cmd(repo, "status", "--porcelain", "--", "plugins/byte-stack").stdout.strip(), "")
 
     def test_generated_patches_pass_git_apply_and_apply_subcommand_source_vs_installed(self):
         # 1. Installed copy refuses apply even with --approve.
@@ -588,15 +1089,17 @@ class AuditReportAndApplyTests(unittest.TestCase):
         sscript = plugin / "skills/audit/scripts/audit.py"
         self.assertEqual(run_audit(sscript, "plan", "alpha", "--approve", "--out", str(srun)).returncode, 0)
         self.assertEqual(run_audit(sscript, "report", str(srun)).returncode, 0)
+        (srun / "tests-before.log").write_text("", encoding="utf-8")
         patches = sorted((srun / "patches").glob("*.patch"))
         self.assertGreaterEqual(len(patches), 4)
         for patch in patches:
             chk = git_cmd(repo, "apply", "--check", str(patch))
             self.assertEqual(chk.returncode, 0, f"{patch.name}: {chk.stderr}")
 
-        # 3. Apply succeeds when tests still pass -> removed label, uncommitted.
+        # 3. Apply + settle succeed when tests still pass -> removed label, uncommitted.
         self.assertEqual(run_audit(sscript, "apply", str(srun)).returncode, 0)
         self.assertFalse((plugin / "skills/alpha/references/orphan.md").exists())
+        self.assertEqual(run_audit(sscript, "settle", str(srun)).returncode, 0)
         apply_data = json.loads((srun / "apply.json").read_text(encoding="utf-8"))
         self.assertFalse(apply_data["reverted"])
         self.assertIn("removed", (srun / "report.md").read_text(encoding="utf-8"))
@@ -620,7 +1123,9 @@ class AuditReportAndApplyTests(unittest.TestCase):
         rscript = plugin2 / "skills/audit/scripts/audit.py"
         self.assertEqual(run_audit(rscript, "plan", "alpha", "--approve", "--out", str(rrun)).returncode, 0)
         self.assertEqual(run_audit(rscript, "report", str(rrun)).returncode, 0)
+        (rrun / "tests-before.log").write_text("", encoding="utf-8")
         self.assertEqual(run_audit(rscript, "apply", str(rrun)).returncode, 0)
+        self.assertEqual(run_audit(rscript, "settle", str(rrun)).returncode, 0)
         self.assertTrue((plugin2 / "skills/alpha/references/orphan.md").is_file())
         rdata = json.loads((rrun / "apply.json").read_text(encoding="utf-8"))
         self.assertTrue(rdata["reverted"])

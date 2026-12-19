@@ -20,9 +20,9 @@ When the coordinator gives you `brief-<n>.md`:
 
 ## Refactor pass (after approval only)
 
-When the coordinator explicitly assigns approved non-removal findings in a source checkout:
+When the coordinator explicitly assigns approved non-removal findings or section removal candidates in a source checkout (after `audit.py apply`):
 
 1. Apply only the approved changes as a small refactor of the target skill.
 2. In this pass, you may read helper scripts or code when the skill depends on them.
-3. Leave every change uncommitted and push nothing.
+3. Leave every change uncommitted for `audit.py settle` to test (and revert on any newly failing module), and push nothing.
 4. Return each edited plugin-relative path and a one-line summary of the change.
