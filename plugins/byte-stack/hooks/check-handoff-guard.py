@@ -744,9 +744,14 @@ for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (reso
                    ("a multiline cat after a tabbed heredoc", "cat <<-E\n\tdon't\n\tE\ncat runs/task/report.md 'a\nb'"),
                    ("a multiline cat after a single-quoted delimiter", "cat <<'E'\ndon't\nE\ncat runs/task/report.md 'a\nb'"),
                    ("a multiline cat after a double-quoted delimiter", 'cat <<"E"\ndon\'t\nE\ncat runs/task/report.md \'a\nb\''),
-                   ("a cat after a quoted heredoc operator", "echo '<<E'\ncat runs/task/report.md"),
-                   ("a cat after a here-string", 'cat <<<E\ncat runs/task/report.md'),
-                   ("a cat after a shift", 'echo $((1 << 2))\ncat runs/task/report.md'),
+                   ("a hash before a cat after a quoted heredoc operator", "echo '<<E'\necho $# | cat runs/task/report.md\nE"),
+                   ("a hash before a cat after a here-string", 'cat <<<E\necho $# | cat runs/task/report.md\nE'),
+                   ("a hash before a cat after a shift", 'echo $((1 << 2))\necho $# | cat runs/task/report.md\n2'),
+                   ("a multiline sed after a shift by a name", "echo $((1 << E))\nsed -n '1,200p' runs/task/report.md 'a\nb'\nE"),
+                   ("a cat after a heredoc in a double-quoted substitution with a lone quote",
+                    'echo "$(cat <<\'EOF\'\nhi "there\nEOF\n)" | cat runs/task/report.md'),
+                   ("a multiline cat after time and a continuation", 'time \\\n  cat runs/task/report.md "a\nb"'),
+                   ("a cat after time, a continuation and a multiline echo", 'time \\\n  echo "a\nb" | cat runs/task/report.md'),
                    *((f"a quoted {sep!r} in sed", f"sed -n '1,200p' runs/task/report.md 'a{sep}b'")
                      for sep in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
                    *((f"a hash after {sep!r}", f"echo a{sep}#b | cat runs/task/report.md")
