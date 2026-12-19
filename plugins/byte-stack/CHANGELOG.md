@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.7.9
+
+- Gate report reads after a mid-word hash or a multi-line quote. <!-- #192 -->
+
 ## 1.7.8
 
 - Run the handoff guard through a bytecode-caching launcher. <!-- #189 -->
