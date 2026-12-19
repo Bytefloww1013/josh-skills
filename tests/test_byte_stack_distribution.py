@@ -226,7 +226,7 @@ class DistributionTests(unittest.TestCase):
         for name in ("bmode", "init", "capture-playbook", "extract-assets", "issue-queue", "audit",
                      "review-loop", "byte-agent", "auditor", "refuter",
                      "SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact"):
-            self.assertIn(name, details)
+            self.assertRegex(details, rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])")
         self.assertFalse((self.project / ".byte-stack").exists())
 
 

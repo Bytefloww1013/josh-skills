@@ -218,7 +218,7 @@ def _check_findings_report(data: dict[str, Any]) -> str:
     items = data.get("findings")
     if not isinstance(items, list) or not all(
         isinstance(i, dict)
-        and not _bad_fields(i, ("id", "kind", "path", "status", "removal_label"), ("line",), (), (), ("proposed", "removal_scope", "patch"))
+        and not _bad_fields(i, ("id", "evidence", "kind", "path", "status", "removal_label"), ("line",), (), (), ("proposed", "removal_scope", "patch"))
         and bool(i["id"])
         and i["line"] >= 1
         for i in items
@@ -403,27 +403,29 @@ def copy_snapshot(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=ignore, symlinks=False)
 
 
-def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+def parse_frontmatter_entries(text: str) -> tuple[list[tuple[int, str, str]], str]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return {}, text
-    end_idx = None
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
+        return [], text
+    end_idx = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), None)
     if end_idx is None:
-        return {}, text
-    meta: dict[str, str] = {}
-    for line in lines[1:end_idx]:
+        return [], text
+    entries: list[tuple[int, str, str]] = []
+    for idx in range(1, end_idx):
+        line = lines[idx]
         if ":" not in line or line.startswith((" ", "\t", "#")):
             continue
         key, _, val = line.partition(":")
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
-        meta[key.strip()] = val
-    return meta, "\n".join(lines[end_idx + 1 :])
+        entries.append((idx + 1, key.strip(), val))
+    return entries, "\n".join(lines[end_idx + 1 :])
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    entries, body = parse_frontmatter_entries(text)
+    return {key: val for _line_no, key, val in entries}, body
 
 
 def walk_shipped_files(snap: Path) -> list[Path]:
@@ -640,6 +642,30 @@ def make_finding(
     }
 
 
+def static_finding(
+    kind: str,
+    severity: str,
+    path: str,
+    line: int,
+    problem: str,
+    proposed: str,
+    *,
+    quote: str = "",
+    removal_label: str = "",
+) -> dict[str, Any]:
+    return {
+        "evidence": "static",
+        "kind": kind,
+        "severity": severity,
+        "path": path,
+        "line": line,
+        "quote": quote,
+        "problem": problem,
+        "proposed": proposed,
+        "removal_label": removal_label,
+    }
+
+
 def make_apply_state(
     *,
     head: str,
@@ -653,7 +679,6 @@ def make_apply_state(
     reverted: bool = False,
     revert_failed: bool = False,
     residual_paths: Optional[list[str]] = None,
-    tests_could_not_run: bool = False,
 ) -> dict[str, Any]:
     return {
         "phase": phase,
@@ -668,24 +693,15 @@ def make_apply_state(
         "residual_paths": list(residual_paths or []),
         "reason": reason,
         "newly_failed": [],
-        "tests_could_not_run": tests_could_not_run,
+        "tests_could_not_run": False,
         "outcomes": outcomes,
     }
-
-
-def is_whole_file_candidate(entry: dict[str, Any]) -> bool:
-    scope = entry.get("removal_scope", "")
-    if scope == "file":
-        return True
-    if scope == "section":
-        return False
-    return entry["line"] == 1 and Path(entry["path"]).name != "SKILL.md"
 
 
 def is_whole_file_removal(entry: dict[str, Any]) -> bool:
     return (
         entry.get("kind") == "unreferenced file"
-        or (entry.get("removal_label") == "candidate" and is_whole_file_candidate(entry))
+        or (entry.get("removal_label") == "candidate" and entry.get("removal_scope") == "file")
     )
 
 
@@ -695,6 +711,10 @@ def has_proposal_text(entry: dict[str, Any]) -> bool:
 
 
 def is_actionable(entry: dict[str, Any]) -> bool:
+    if entry.get("evidence") == "test" or entry.get("status") == "test":
+        return False
+    if entry.get("evidence") == "judgment" and entry.get("status") != "upheld":
+        return False
     if entry.get("status") in ("refuted", "unverified"):
         return False
     return has_proposal_text(entry) or is_whole_file_removal(entry)
@@ -708,30 +728,17 @@ def approval_action_text(entry: dict[str, Any]) -> str:
 
 def iter_playbook_frontmatter_skills(text: str) -> list[tuple[int, str, bool]]:
     """Return (line_no, skill_name, is_optional) for bare names in playbook frontmatter."""
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return []
-    end_idx = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), None)
-    if end_idx is None:
-        return []
-    entries: list[tuple[int, str, bool]] = []
-    for idx in range(1, end_idx):
-        line = lines[idx]
-        if ":" not in line or line.startswith((" ", "\t", "#")):
-            continue
-        key, _, val = line.partition(":")
-        key = key.strip()
+    entries, _body = parse_frontmatter_entries(text)
+    out: list[tuple[int, str, bool]] = []
+    for line_no, key, val in entries:
         if key not in ("skills", "principles", "optional-companions"):
             continue
-        val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
         is_opt = key == "optional-companions"
         for part in val.split(","):
             name = part.strip()
             if name and ":" not in name:
-                entries.append((idx + 1, name, is_opt))
-    return entries
+                out.append((line_no, name, is_opt))
+    return out
 
 
 def read_declared_skills(snap: Path, playbook: str) -> set[str]:
@@ -742,13 +749,20 @@ def read_declared_skills(snap: Path, playbook: str) -> set[str]:
     return {name for _line_no, name, _is_opt in iter_playbook_frontmatter_skills(text)}
 
 
-def validate_delete_target(repo_root: Path, plugin_root: Path, raw_path: Any) -> tuple[str, Path]:
+def _safe_rel_parts(raw_path: Any) -> Optional[list[str]]:
     if not isinstance(raw_path, str) or not raw_path or any(c in raw_path for c in ("\x00", "\n", "\r")):
-        fail("invalid removal target path")
+        return None
     if raw_path.startswith("/") or "\\" in raw_path:
-        fail("invalid removal target path")
+        return None
     parts = raw_path.split("/")
     if any(p in ("", ".", "..") for p in parts):
+        return None
+    return parts
+
+
+def validate_delete_target(repo_root: Path, plugin_root: Path, raw_path: Any) -> tuple[str, Path]:
+    parts = _safe_rel_parts(raw_path)
+    if parts is None:
         fail("invalid removal target path")
     cur = plugin_root
     for part in parts:
@@ -844,17 +858,11 @@ def run_static_checks(
                 for other_rel, text in referrer_texts.items()
             )
             if not named:
-                findings.append({
-                    "evidence": "static",
-                    "kind": "unreferenced file",
-                    "severity": "Low",
-                    "path": rel,
-                    "line": 1,
-                    "quote": "",
-                    "problem": UNREF_WORDING,
-                    "proposed": f"Remove `{rel}` after confirming no external caller uses it.",
-                    "removal_label": "unreferenced",
-                })
+                findings.append(static_finding(
+                    "unreferenced file", "Low", rel, 1, UNREF_WORDING,
+                    f"Remove `{rel}` after confirming no external caller uses it.",
+                    removal_label="unreferenced",
+                ))
 
     # 2. Dangling references and size checks on audited skills (or bmode + one playbook)
     total_desc_chars = 0
@@ -872,30 +880,18 @@ def run_static_checks(
             meta, body = parse_frontmatter(skill_text)
             desc_len = len(meta.get("description", ""))
             if desc_len > DESCRIPTION_CHAR_LIMIT:
-                findings.append({
-                    "evidence": "static",
-                    "kind": "size",
-                    "severity": "Info",
-                    "path": f"skills/{skill}/SKILL.md",
-                    "line": 1,
-                    "quote": "",
-                    "problem": f"Description is {desc_len} characters (limit {DESCRIPTION_CHAR_LIMIT}).",
-                    "proposed": "Trim description text.",
-                    "removal_label": "",
-                })
+                findings.append(static_finding(
+                    "size", "Info", f"skills/{skill}/SKILL.md", 1,
+                    f"Description is {desc_len} characters (limit {DESCRIPTION_CHAR_LIMIT}).",
+                    "Trim description text.",
+                ))
             body_lines = body.splitlines()
             if len(body_lines) > SKILL_BODY_LINE_LIMIT:
-                findings.append({
-                    "evidence": "static",
-                    "kind": "size",
-                    "severity": "Info",
-                    "path": f"skills/{skill}/SKILL.md",
-                    "line": 1,
-                    "quote": "",
-                    "problem": f"SKILL.md body is {len(body_lines)} lines (limit {SKILL_BODY_LINE_LIMIT}).",
-                    "proposed": "Move detail into references/ files.",
-                    "removal_label": "",
-                })
+                findings.append(static_finding(
+                    "size", "Info", f"skills/{skill}/SKILL.md", 1,
+                    f"SKILL.md body is {len(body_lines)} lines (limit {SKILL_BODY_LINE_LIMIT}).",
+                    "Move detail into references/ files.",
+                ))
 
     if playbook:
         target_md_paths = [
@@ -911,17 +907,12 @@ def run_static_checks(
             pb_lines = pb_text.splitlines()
             for line_no, name, is_opt in iter_playbook_frontmatter_skills(pb_text):
                 if name not in all_skills:
-                    findings.append({
-                        "evidence": "static",
-                        "kind": "dangling reference",
-                        "severity": "Info" if is_opt else "Low",
-                        "path": pb_rel,
-                        "line": line_no,
-                        "quote": pb_lines[line_no - 1].strip(),
-                        "problem": f"Declared skill `{name}` is not bundled.",
-                        "proposed": "None: marked optional." if is_opt else "Add the skill or fix the frontmatter name.",
-                        "removal_label": "",
-                    })
+                    findings.append(static_finding(
+                        "dangling reference", "Info" if is_opt else "Low", pb_rel, line_no,
+                        f"Declared skill `{name}` is not bundled.",
+                        "None: marked optional." if is_opt else "Add the skill or fix the frontmatter name.",
+                        quote=pb_lines[line_no - 1].strip(),
+                    ))
     else:
         target_md_paths = [
             md_path
@@ -941,17 +932,11 @@ def run_static_checks(
         if len(parts) >= 4 and parts[2] == "references" and len(lines) > REFERENCE_LINE_LIMIT:
             head_text = "\n".join(lines[:40])
             if not CONTENTS_RE.search(head_text):
-                findings.append({
-                    "evidence": "static",
-                    "kind": "size",
-                    "severity": "Info",
-                    "path": rel,
-                    "line": 1,
-                    "quote": "",
-                    "problem": f"Reference is {len(lines)} lines with no contents list.",
-                    "proposed": "Add a short contents list near the top.",
-                    "removal_label": "",
-                })
+                findings.append(static_finding(
+                    "size", "Info", rel, 1,
+                    f"Reference is {len(lines)} lines with no contents list.",
+                    "Add a short contents list near the top.",
+                ))
 
         paragraphs = line_paragraphs(lines)
         in_fence = False
@@ -977,48 +962,32 @@ def run_static_checks(
                     continue
                 is_opt = is_optional_ref(sent)
                 if not asset_exists(snap, skill, norm_ref):
-                    findings.append({
-                        "evidence": "static",
-                        "kind": "dangling reference",
-                        "severity": "Info" if is_opt else "Low",
-                        "path": rel,
-                        "line": line_no,
-                        "quote": line.strip(),
-                        "problem": f"Referenced asset `{norm_ref}` is not bundled.",
-                        "proposed": "None: marked optional." if is_opt else f"Add `{norm_ref}` or fix the reference.",
-                        "removal_label": "",
-                    })
+                    findings.append(static_finding(
+                        "dangling reference", "Info" if is_opt else "Low", rel, line_no,
+                        f"Referenced asset `{norm_ref}` is not bundled.",
+                        "None: marked optional." if is_opt else f"Add `{norm_ref}` or fix the reference.",
+                        quote=line.strip(),
+                    ))
             for match in BYTE_STACK_REF_RE.finditer(line):
                 name = match.group(1)
                 if name not in all_skills:
                     is_opt = is_optional_ref(sentence_for_ref(paragraph, f"byte-stack:{name}"))
-                    findings.append({
-                        "evidence": "static",
-                        "kind": "dangling reference",
-                        "severity": "Info" if is_opt else "Low",
-                        "path": rel,
-                        "line": line_no,
-                        "quote": line.strip(),
-                        "problem": f"Referenced skill `byte-stack:{name}` does not exist.",
-                        "proposed": "None: marked optional." if is_opt else "Fix or remove the skill name.",
-                        "removal_label": "",
-                    })
+                    findings.append(static_finding(
+                        "dangling reference", "Info" if is_opt else "Low", rel, line_no,
+                        f"Referenced skill `byte-stack:{name}` does not exist.",
+                        "None: marked optional." if is_opt else "Fix or remove the skill name.",
+                        quote=line.strip(),
+                    ))
 
     if full and total_desc_chars > TOTAL_DESCRIPTION_BUDGET:
-        findings.append({
-            "evidence": "static",
-            "kind": "size",
-            "severity": "Info",
-            "path": "skills",
-            "line": 1,
-            "quote": "",
-            "problem": (
+        findings.append(static_finding(
+            "size", "Info", "skills", 1,
+            (
                 f"Total description text is {total_desc_chars} characters across "
                 f"{len(all_skills)} skills (listing budget {TOTAL_DESCRIPTION_BUDGET})."
             ),
-            "proposed": "Trim skill descriptions if listings truncate.",
-            "removal_label": "",
-        })
+            "Trim skill descriptions if listings truncate.",
+        ))
 
     findings.sort(key=lambda f: (SEVERITY_RANK[f["severity"]], f["path"], f["line"], f["kind"], f["problem"]))
     return {
@@ -1117,55 +1086,49 @@ def write_briefs(plugin_root: Path, run_dir: Path, groups: list[list[dict[str, A
         (run_dir / f"brief-{idx}.md").write_text(content, encoding="utf-8")
 
 
-def eval_coverage_for(snap: Path, target: str, full: bool, playbook: str = "") -> dict[str, Any]:
-    if playbook:
-        cases_map = dict(PLAYBOOK_TUNING_FIRES)
-        if playbook not in cases_map:
-            return {
-                "reachable": False, "weak": False, "playbooks": [], "cases": [],
-                "note": "no eval coverage", "model": "", "attempts": 0, "cap_usd": 0.0, "worst_case_usd": 0.0,
-            }
-        cases = sorted(cases_map[playbook])
-        return {
-            "reachable": True, "weak": False, "playbooks": [playbook], "cases": cases,
-            "note": f"Reaches {playbook}.md tuning cases.",
-            "model": EVAL_MODEL_NOTE, "attempts": DEFAULT_ATTEMPTS, "cap_usd": DEFAULT_CAP_USD,
-            "worst_case_usd": round(2 * DEFAULT_ATTEMPTS * len(cases) * DEFAULT_CAP_USD, 2),
-        }
-    if full or target == "bmode":
-        playbooks = [pb for pb, _cids in PLAYBOOK_TUNING_FIRES]
-        cases = list(ALL_TUNING_FIRES)
-        weak = False
-        note = "Reaches feature.md, bug-fix.md, and refactoring.md tuning cases (other playbooks have no case)."
-    else:
-        playbooks = []
-        matched_cases: set[str] = set()
-        for pb, cids in PLAYBOOK_TUNING_FIRES:
-            if target in read_declared_skills(snap, pb):
-                playbooks.append(pb)
-                matched_cases.update(cids)
-        if not matched_cases:
-            return {
-                "reachable": False, "weak": False, "playbooks": [], "cases": [],
-                "note": "no eval coverage", "model": "", "attempts": 0, "cap_usd": 0.0, "worst_case_usd": 0.0,
-            }
-        cases = sorted(matched_cases)
-        weak = True
-        note = f"Weak coverage: declared by {', '.join(f'{pb}.md' for pb in playbooks)}; bmode reads it only as needed."
+def _no_eval_coverage() -> dict[str, Any]:
     return {
-        "reachable": True, "weak": weak, "playbooks": playbooks, "cases": cases, "note": note,
+        "reachable": False, "weak": False, "cases": [],
+        "note": "no eval coverage", "model": "", "attempts": 0, "cap_usd": 0.0, "worst_case_usd": 0.0,
+    }
+
+
+def _eval_coverage(cases: list[str], note: str, *, weak: bool = False) -> dict[str, Any]:
+    return {
+        "reachable": True, "weak": weak, "cases": cases, "note": note,
         "model": EVAL_MODEL_NOTE, "attempts": DEFAULT_ATTEMPTS, "cap_usd": DEFAULT_CAP_USD,
         "worst_case_usd": round(2 * DEFAULT_ATTEMPTS * len(cases) * DEFAULT_CAP_USD, 2),
     }
 
 
+def eval_coverage_for(snap: Path, target: str, full: bool, playbook: str = "") -> dict[str, Any]:
+    if playbook:
+        cases_map = dict(PLAYBOOK_TUNING_FIRES)
+        if playbook not in cases_map:
+            return _no_eval_coverage()
+        return _eval_coverage(sorted(cases_map[playbook]), f"Reaches {playbook}.md tuning cases.")
+    if full or target == "bmode":
+        return _eval_coverage(
+            list(ALL_TUNING_FIRES),
+            "Reaches feature.md, bug-fix.md, and refactoring.md tuning cases (other playbooks have no case).",
+        )
+    playbooks = []
+    matched_cases: set[str] = set()
+    for pb, cids in PLAYBOOK_TUNING_FIRES:
+        if target in read_declared_skills(snap, pb):
+            playbooks.append(pb)
+            matched_cases.update(cids)
+    if not matched_cases:
+        return _no_eval_coverage()
+    return _eval_coverage(
+        sorted(matched_cases),
+        f"Weak coverage: declared by {', '.join(f'{pb}.md' for pb in playbooks)}; bmode reads it only as needed.",
+        weak=True,
+    )
+
+
 def validate_rel_snapshot_path(snap: Path, raw_path: Any) -> Optional[str]:
-    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
-        return None
-    if raw_path.startswith("/") or "\\" in raw_path:
-        return None
-    parts = raw_path.split("/")
-    if any(p in ("", ".", "..") for p in parts):
+    if _safe_rel_parts(raw_path) is None:
         return None
     candidate = (snap / raw_path).resolve()
     try:
@@ -1189,7 +1152,7 @@ def validate_findings_file(path: Path, snap: Path, expected_group: int) -> tuple
     if not isinstance(inline, bool):
         return "not run", False, [], "findings inline flag invalid"
     group = data.get("group", expected_group)
-    if isinstance(group, bool) or not isinstance(group, int) or group != expected_group:
+    if not _is_int(group) or group != expected_group:
         return "not run", False, [], "findings group mismatch"
     items = data.get("findings")
     if not isinstance(items, list):
@@ -1213,7 +1176,7 @@ def validate_findings_file(path: Path, snap: Path, expected_group: int) -> tuple
             return "not run", False, [], "finding enum invalid"
         if rel_path is None:
             return "not run", False, [], "finding path invalid"
-        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+        if not _is_int(line) or line < 1:
             return "not run", False, [], "finding line invalid"
         if not isinstance(quote, str) or not quote.strip():
             return "not run", False, [], "finding quote missing"
@@ -1464,7 +1427,17 @@ def build_report_markdown(
     unverified = [f for f in findings if f["status"] == "unverified"]
     active = [f for f in findings if f["status"] not in ("refuted", "unverified")]
     approval_items = [f for f in active if is_actionable(f)]
-    no_proposal_count = len(active) - len(approval_items)
+    test_excluded_count = sum(
+        1 for f in active
+        if f.get("evidence") == "test" and (has_proposal_text(f) or is_whole_file_removal(f))
+    )
+    unupheld_judgment_count = sum(
+        1 for f in active
+        if f.get("evidence") == "judgment"
+        and f.get("status") != "upheld"
+        and (has_proposal_text(f) or is_whole_file_removal(f))
+    )
+    no_proposal_count = len(active) - len(approval_items) - test_excluded_count - unupheld_judgment_count
     removals = [f for f in active if f.get("removal_label")]
 
     sev_counts = {sev: sum(1 for f in active if f["severity"] == sev) for sev in VALID_SEVERITIES}
@@ -1512,10 +1485,15 @@ def build_report_markdown(
             f"${cov['cap_usd']:.2f} cap, worst case ${cov['worst_case_usd']:.2f}.{weak_tag}"
         )
 
+    count_parts = [f"{len(approval_items)} actionable", f"{no_proposal_count} with no proposed change"]
+    if test_excluded_count:
+        count_parts.append(f"{test_excluded_count} report-only test")
+    if unupheld_judgment_count:
+        count_parts.append(f"{unupheld_judgment_count} not upheld")
     summary_lines = [
         (
-            f"- {len(active)} active findings ({sev_summary}): {len(approval_items)} actionable, "
-            f"{no_proposal_count} with no proposed change. Removal candidates: {len(removals)}. "
+            f"- {len(active)} active findings ({sev_summary}): {', '.join(count_parts)}. "
+            f"Removal candidates: {len(removals)}. "
             f"Refuted: {len(refuted)}. Unverified: {len(unverified)}."
         ),
         f"- {tests_line}",
@@ -1555,7 +1533,6 @@ def build_report_markdown(
         summary_lines.append(f"- Approval: --approve set for {len(approval_items)} actionable finding(s).")
     else:
         summary_lines.append(f"- Approval: awaiting y/n for {len(approval_items)} actionable finding(s).")
-    summary_lines = summary_lines[:12]
 
     # Scope
     groups = plan["groups"]
@@ -1607,10 +1584,19 @@ def build_report_markdown(
     if not approval_lines:
         approval_lines = ["(none)"]
     exclusions = (
-        "Refuted, unverified, and findings with no proposed change "
-        "(empty or starting with `None:`) are excluded; whole-file removal "
+        "Refuted, unverified, unupheld judgment findings, report-only test findings, "
+        "and findings with no proposed change (empty or starting with `None:`) are excluded; "
+        "only files under `plugins/byte-stack` are ever edited, and whole-file removal "
         "candidates always propose removing the file."
     )
+    if unupheld_judgment_count:
+        if refute_status == "invalid":
+            why = "the refuter was invalid"
+        elif refute_status == "not run":
+            why = "the refuter did not run"
+        else:
+            why = "the refuter did not uphold them"
+        exclusions += f" {unupheld_judgment_count} judgment finding(s) left out because {why}."
     approval_note = (
         f"Installed copy is read-only; nothing is applied even with `--approve`. {exclusions}"
         if mode != "source"
@@ -1834,15 +1820,9 @@ def cmd_plan(argv: list[str]) -> int:
 def cmd_report(argv: list[str]) -> int:
     plugin_root, _manifest = locate_plugin_root()
     run_raw: Optional[str] = None
-    paid_override: Optional[bool] = None
-    approve_override: Optional[bool] = None
 
     for arg in argv:
-        if arg == "--paid":
-            paid_override = True
-        elif arg == "--approve":
-            approve_override = True
-        elif arg.startswith("-"):
+        if arg.startswith("-"):
             fail("unknown option")
         elif run_raw is None:
             run_raw = arg
@@ -1861,8 +1841,8 @@ def cmd_report(argv: list[str]) -> int:
     plan, _ = load_state_json(plan_path, "plan.json", _check_plan)
     static_data, _ = load_state_json(static_path, "static.json", _check_static)
     assert plan is not None and static_data is not None
-    paid = bool(plan.get("paid", False)) if paid_override is None else paid_override
-    approve = bool(plan.get("approve", False)) if approve_override is None else approve_override
+    paid = bool(plan.get("paid", False))
+    approve = bool(plan.get("approve", False))
 
     tests_before_path = run_dir / "tests-before.log"
     tests_after_path = run_dir / "tests-after.log"
@@ -2005,7 +1985,7 @@ def cmd_report(argv: list[str]) -> int:
                 entry["patch"] = f"patches/{patch_name}"
         if apply_data is not None and entry["id"] in apply_data.get("outcomes", {}):
             outcome = apply_data["outcomes"][entry["id"]]
-            if isinstance(outcome, dict) and outcome.get("label"):
+            if outcome.get("label"):
                 entry["removal_label"] = outcome["label"]
                 if outcome.get("reason"):
                     entry["keep_reason"] = outcome["reason"]
@@ -2077,18 +2057,22 @@ def run_unittest_modules(repo_root: Path, modules: list[str], log_path: Path) ->
     return failed, passed, runner_error
 
 
-def cmd_apply(argv: list[str]) -> int:
+def _load_source_run(subcmd: str, argv: list[str], verb: str) -> tuple[Path, Path, Path, dict[str, Any]]:
     plugin_root, _manifest = locate_plugin_root()
     if len(argv) != 1 or argv[0].startswith("-"):
-        fail("usage error: apply takes one RUN_DIR")
+        fail(f"usage error: {subcmd} takes one RUN_DIR")
     run_dir = validate_existing_run_dir(argv[0])
     plan, _ = load_state_json(run_dir / "plan.json", "plan.json", _check_plan)
     findings_data, _ = load_state_json(run_dir / "findings.json", "findings.json", _check_findings_report)
     assert plan is not None and findings_data is not None
-
     mode, repo_root, _head, _clean = detect_mode(plugin_root)
     if plan["mode"] != "source" or mode != "source" or repo_root is None:
-        fail("nothing applied: the installed copy is read-only")
+        fail(f"nothing {verb}: the installed copy is read-only")
+    return plugin_root, repo_root, run_dir, findings_data
+
+
+def cmd_apply(argv: list[str]) -> int:
+    plugin_root, repo_root, run_dir, findings_data = _load_source_run("apply", argv, "applied")
 
     apply_path = run_dir / "apply.json"
     if apply_path.exists() or apply_path.is_symlink():
@@ -2185,17 +2169,7 @@ def cmd_apply(argv: list[str]) -> int:
 
 
 def cmd_settle(argv: list[str]) -> int:
-    plugin_root, _manifest = locate_plugin_root()
-    if len(argv) != 1 or argv[0].startswith("-"):
-        fail("usage error: settle takes one RUN_DIR")
-    run_dir = validate_existing_run_dir(argv[0])
-    plan, _ = load_state_json(run_dir / "plan.json", "plan.json", _check_plan)
-    findings_data, _ = load_state_json(run_dir / "findings.json", "findings.json", _check_findings_report)
-    assert plan is not None and findings_data is not None
-
-    mode, repo_root, _head, _clean = detect_mode(plugin_root)
-    if plan["mode"] != "source" or mode != "source" or repo_root is None:
-        fail("nothing settled: the installed copy is read-only")
+    _plugin_root, repo_root, run_dir, findings_data = _load_source_run("settle", argv, "settled")
 
     apply_path = run_dir / "apply.json"
     if not apply_path.exists() and not apply_path.is_symlink():
@@ -2299,7 +2273,7 @@ def cmd_settle(argv: list[str]) -> int:
         revert_failed = not revert_ok
         phase = "settled" if revert_ok else "revert_failed"
         reason = format_revert_reason(core, revert_ok, residual_paths)
-        for fid in applied_ids + failed_ids:
+        for fid in applied_ids:
             outcomes[fid] = {"label": "keep", "reason": reason}
     else:
         for fid in applied_ids:
@@ -2309,8 +2283,6 @@ def cmd_settle(argv: list[str]) -> int:
                 outcomes[fid] = {"label": "candidate", "reason": "no test module ran and passed both before and after"}
             else:
                 outcomes[fid] = {"label": "candidate", "reason": ""}
-        for fid in failed_ids:
-            outcomes[fid] = {"label": "keep", "reason": "removal failed"}
 
     updated = dict(apply_data)
     updated.update({

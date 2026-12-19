@@ -14,7 +14,7 @@ Review group {{GROUP}} of the byte-stack snapshot. Change no file except the fin
 - If you cannot write files, return only the JSON object in your final reply.
 - Copy every `quote` word for word from the snapshot file at `path`. Never paraphrase a quote.
 - Keep `path` plugin-relative with forward slashes, for example `skills/docs-review/SKILL.md`.
-- Set `removal_candidate` to `true` only when a whole section or file looks unused by every task.
+- Set `removal_candidate` to `true` only when a whole section or file looks unused by every task. `removal_scope` is required (`file` or `section`) whenever `removal_candidate` is `true`.
 - Report no speculation. Include only findings backed by an exact quote.
 
 ## Finding kinds
@@ -59,5 +59,5 @@ Write valid JSON matching this shape to `{{FINDINGS_OUT}}`:
 - `severity`: `High`, `Medium`, `Low`, or `Info`.
 - `confidence`: `high`, `medium`, or `low`.
 - `line`: positive integer line number where the quote starts.
-- `removal_scope`: `file` for a whole-file removal candidate, `section` for a section removal candidate, else `""`.
+- `removal_scope`: required for removal candidates: `file` for a whole-file removal candidate, `section` for a section removal candidate, else `""`. Without `file`, a judgment finding is not treated as a whole-file removal.
 - Return an empty `findings` list when nothing fails the checklist.

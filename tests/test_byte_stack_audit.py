@@ -39,6 +39,15 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return meta, "\n".join(lines[end_idx + 1 :])
 
 
+def load_audit_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("audit_mod_test", AUDIT_SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def run_audit(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args],
@@ -205,6 +214,7 @@ class AuditContractTests(unittest.TestCase):
         self.assertIn("settle", body)
         self.assertIn("findings with no proposed change", body)
         self.assertIn("section removal candidates", body)
+        self.assertIn("Never edit any file outside `plugins/byte-stack/`", body)
 
         policy = (SKILL / "agents/openai.yaml").read_text(encoding="utf-8")
         self.assertRegex(policy, r"(?m)^policy:\s*\n\s+allow_implicit_invocation:\s*false\s*$")
@@ -912,11 +922,25 @@ class AuditReportAndApplyTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        draft = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        j_ids = [f["id"] for f in draft["findings"] if f["evidence"] == "judgment"]
+        (run_dir / "refute.json").write_text(
+            json.dumps({
+                "status": "COMPLETE",
+                "inline": False,
+                "verdicts": [
+                    {"id": fid, "verdict": "upheld", "where": "skills/alpha/SKILL.md:1", "evidence": "ok"}
+                    for fid in j_ids
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         judgments = {f["problem"]: f for f in data["findings"] if f["evidence"] == "judgment"}
         self.assertTrue(judgments["unused whole file"]["patch"].startswith("patches/"))
         self.assertEqual(judgments["unused whole file"]["removal_label"], "candidate")
-        self.assertTrue(judgments["also flagged as unreferenced file"]["patch"].startswith("patches/"))
+        self.assertEqual(judgments["also flagged as unreferenced file"]["patch"], "")
         self.assertEqual(judgments["unused section"]["patch"], "")
         self.assertEqual(judgments["unused section"]["removal_label"], "candidate")
 
@@ -1022,6 +1046,10 @@ class AuditReportAndApplyTests(unittest.TestCase):
                 self.assertNotIn("Refuter: COMPLETE", report_md)
                 judgments = [f for f in data["findings"] if f["evidence"] == "judgment"]
                 self.assertTrue(all(f["status"] == "not run" for f in judgments))
+                approval = section_text(report_md, "Approval list")
+                self.assertNotIn("J-01", approval)
+                self.assertNotIn("J-02", approval)
+                self.assertIn("2 judgment finding(s) left out because the refuter was invalid.", approval)
 
     def test_dangling_refs_skip_external_repo_scripts_and_check_sentence_optional(self):
         _repo, plugin = build_synthetic_plugin(self.tmp / "extref", source_mode=False)
@@ -1096,12 +1124,35 @@ class AuditReportAndApplyTests(unittest.TestCase):
         scope = section_text(report_md, "Scope")
         self.assertIn("skills/docs-review/SKILL.md", scope)
         approval = section_text(report_md, "Approval list")
-        self.assertIn("Refuted, unverified, and findings with no proposed change", approval)
-        self.assertIn("J-01", approval)
+        self.assertIn("Refuted, unverified, unupheld judgment findings, report-only test findings", approval)
+        self.assertNotIn("J-01", approval)
         self.assertNotIn("J-02", approval)
+        self.assertIn("1 judgment finding(s) left out because the refuter did not run.", approval)
         summary = section_text(report_md, "Summary")
-        self.assertIn("1 actionable", summary)
+        self.assertIn("0 actionable", summary)
         self.assertIn("2 with no proposed change", summary)
+        self.assertIn("1 not upheld", summary)
+
+        (run_dir / "refute.json").write_text(
+            json.dumps({
+                "status": "COMPLETE",
+                "inline": False,
+                "verdicts": [
+                    {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
+                    {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        upheld_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        upheld_approval = section_text(upheld_md, "Approval list")
+        self.assertIn("J-01", upheld_approval)
+        self.assertNotIn("J-02", upheld_approval)
+        self.assertNotIn("left out because", upheld_approval)
+        upheld_summary = section_text(upheld_md, "Summary")
+        self.assertIn("1 actionable", upheld_summary)
+        self.assertIn("2 with no proposed change", upheld_summary)
 
     def test_apply_preconditions_idempotency_and_settle_noop(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "precond", source_mode=True)
@@ -1427,6 +1478,20 @@ class AuditReportAndApplyTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+                draft = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+                j_ids = [f["id"] for f in draft["findings"] if f["evidence"] == "judgment"]
+                (run_dir / "refute.json").write_text(
+                    json.dumps({
+                        "status": "COMPLETE",
+                        "inline": False,
+                        "verdicts": [
+                            {"id": fid, "verdict": "upheld", "where": "skills/alpha/SKILL.md:1", "evidence": "ok"}
+                            for fid in j_ids
+                        ],
+                    }),
+                    encoding="utf-8",
+                )
+                self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
                 rep = (run_dir / "report.md").read_text(encoding="utf-8")
                 approval = section_text(rep, "Approval list")
                 self.assertIn("foo-bar.md", approval)
@@ -1565,11 +1630,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("tests could not run", (r3 / "report.md").read_text(encoding="utf-8"))
 
         # Test runner OSError is reported as "test runner could not start".
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("audit_mod_test", AUDIT_SCRIPT)
-        assert spec and spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = load_audit_module()
         orig_run = mod.subprocess.run
         def raise_oserror(*_a, **_kw):
             raise OSError("cannot exec")
@@ -1853,6 +1914,151 @@ class AuditReportAndApplyTests(unittest.TestCase):
         rreport = (rrun / "report.md").read_text(encoding="utf-8")
         self.assertIn("reverted", rreport)
         self.assertIn("keep", rreport)
+
+    def test_test_findings_are_report_only_and_never_applied(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "tfind", source_mode=True)
+        run_dir = self.tmp / "tfind-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text(
+            "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        findings_data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        test_items = [f for f in findings_data["findings"] if f["evidence"] == "test"]
+        self.assertEqual(len(test_items), 1)
+        self.assertEqual(test_items[0]["id"], "T-01")
+        approval = section_text(report_md, "Approval list")
+        self.assertNotIn("T-01", approval)
+        self.assertIn("report-only test findings", approval)
+        self.assertIn("only files under `plugins/byte-stack` are ever edited", approval)
+        self.assertIn("1 report-only test", section_text(report_md, "Summary"))
+
+        # Tampering status to upheld on a test finding still never enters apply; missing evidence fails validation.
+        tampered = json.loads(json.dumps(findings_data))
+        for item in tampered["findings"]:
+            if item["evidence"] == "test":
+                item["status"] = "upheld"
+                item["kind"] = "unreferenced file"
+        (run_dir / "findings.json").write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+        apply_data = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertNotIn("T-01", apply_data["applied_ids"])
+        self.assertTrue((repo / "tests/test_sample.py").is_file())
+
+        missing_ev = json.loads(json.dumps(findings_data))
+        del missing_ev["findings"][0]["evidence"]
+        (run_dir / "apply.json").unlink()
+        (run_dir / "findings.json").write_text(json.dumps(missing_ev), encoding="utf-8")
+        bad = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(bad.returncode, 2)
+        self.assertNotIn("Traceback", bad.stderr)
+
+    def test_unupheld_and_unscoped_judgment_removals_not_actionable_while_static_stays(self):
+        _repo, plugin = build_synthetic_plugin(self.tmp / "unupheld", source_mode=True)
+        run_dir = self.tmp / "unupheld-run"
+        script = plugin / "skills/audit/scripts/audit.py"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
+        (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
+        (run_dir / "findings-1.json").write_text(
+            json.dumps({
+                "group": 1,
+                "status": "COMPLETE",
+                "inline": False,
+                "findings": [
+                    {
+                        "kind": "unused content",
+                        "severity": "Low",
+                        "confidence": "high",
+                        "path": "skills/alpha/references/foo-bar.md",
+                        "line": 1,
+                        "quote": "# Foo bar",
+                        "claim": "explicit file candidate",
+                        "proposed": "",
+                        "removal_candidate": True,
+                        "removal_scope": "file",
+                    },
+                    {
+                        "kind": "unused content",
+                        "severity": "Low",
+                        "confidence": "high",
+                        "path": "skills/alpha/references/noext.md",
+                        "line": 1,
+                        "quote": "# Noext",
+                        "claim": "missing scope at line 1",
+                        "proposed": "",
+                        "removal_candidate": True,
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        # Refuter did not run: neither judgment finding is actionable, static orphan still is.
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        draft = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        by_claim = {f["problem"]: f for f in draft["findings"] if f["evidence"] == "judgment"}
+        self.assertEqual(by_claim["explicit file candidate"]["patch"], "")
+        self.assertEqual(by_claim["missing scope at line 1"]["patch"], "")
+        draft_rep = (run_dir / "report.md").read_text(encoding="utf-8")
+        draft_approval = section_text(draft_rep, "Approval list")
+        self.assertIn("skills/alpha/references/orphan.md", draft_approval)
+        self.assertNotIn("foo-bar.md", draft_approval)
+        self.assertNotIn("noext.md", draft_approval)
+        self.assertIn("1 judgment finding(s) left out because the refuter did not run.", draft_approval)
+
+        # Even when upheld, line 1 without removal_scope='file' is not a whole-file removal.
+        j_ids = [f["id"] for f in draft["findings"] if f["evidence"] == "judgment"]
+        (run_dir / "refute.json").write_text(
+            json.dumps({
+                "status": "COMPLETE",
+                "inline": False,
+                "verdicts": [
+                    {"id": fid, "verdict": "upheld", "where": "skills/alpha/SKILL.md:1", "evidence": "ok"}
+                    for fid in j_ids
+                ],
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        upheld = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
+        upheld_by_claim = {f["problem"]: f for f in upheld["findings"] if f["evidence"] == "judgment"}
+        self.assertTrue(upheld_by_claim["explicit file candidate"]["patch"].startswith("patches/"))
+        self.assertEqual(upheld_by_claim["missing scope at line 1"]["patch"], "")
+        upheld_approval = section_text((run_dir / "report.md").read_text(encoding="utf-8"), "Approval list")
+        self.assertIn("foo-bar.md", upheld_approval)
+        self.assertNotIn("noext.md", upheld_approval)
+
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+        self.assertFalse((plugin / "skills/alpha/references/foo-bar.md").exists())
+        self.assertTrue((plugin / "skills/alpha/references/noext.md").is_file())
+
+    def test_report_rejects_paid_and_approve_flags_and_plan_omits_playbooks_key(self):
+        run_dir = self.tmp / "rep-flags"
+        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        self.assertNotIn("playbooks", plan["eval_coverage"])
+        for flag in ("--paid", "--approve"):
+            with self.subTest(flag=flag):
+                res = run_audit(AUDIT_SCRIPT, "report", flag, str(run_dir))
+                self.assertEqual(res.returncode, 2)
+                self.assertNotIn(flag, res.stderr)
+
+    def test_playbook_tuning_fires_matches_eval_cases(self):
+        mod = load_audit_module()
+        keys = [pb for pb, _cids in mod.PLAYBOOK_TUNING_FIRES]
+        self.assertEqual(len(keys), len(set(keys)))
+        derived: dict[str, list[str]] = {}
+        for case_path in sorted((ROOT / "evals/cases").glob("*.json")):
+            data = json.loads(case_path.read_text(encoding="utf-8"))
+            if data.get("kind") != "fires" or data.get("held_out") is not False:
+                continue
+            for pb in data.get("playbooks", []):
+                stem = pb[:-3] if pb.endswith(".md") else pb
+                derived.setdefault(stem, []).append(data["id"])
+        expected = {pb: tuple(sorted(cids)) for pb, cids in derived.items()}
+        self.assertEqual(dict(mod.PLAYBOOK_TUNING_FIRES), expected)
 
 
 if __name__ == "__main__":
