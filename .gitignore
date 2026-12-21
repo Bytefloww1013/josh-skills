@@ -3,3 +3,4 @@ __pycache__/
 
 # evals/ run output: raw stream-json, diffs and results stay local
 /evals/runs/
+.codegraph/
