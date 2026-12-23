@@ -7,6 +7,7 @@ Reads the PR with `gh api graphql` and reports, for its current head commit:
   - checks that are still running or that failed (an automated review may not be posted yet);
   - whether a reviewer requested changes;
   - whether the PR has a merge conflict, or GitHub has not worked that out yet;
+  - whether a branch rule needs the newest base in the branch first;
   - every unresolved review thread, outdated or not, with its id, place, author and first line;
   - the body of every review submitted on the head, and the PR comments since the head commit, to read in full.
 
@@ -21,7 +22,6 @@ Needs: python3, gh (signed in).
 """
 import argparse
 import json
-import math
 import os
 import re
 import subprocess
@@ -31,7 +31,7 @@ QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number url state isDraft headRefOid reviewDecision mergeable
+      number url state isDraft headRefOid reviewDecision mergeable mergeStateStatus
       commits(last: 1) { nodes { commit { committedDate statusCheckRollup {
         contexts(first: 100) {
           pageInfo { hasNextPage }
@@ -49,6 +49,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         pageInfo { hasPreviousPage }
         nodes { author { login } state body url submittedAt commit { oid } }
       }
+      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state } }
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
         nodes {
@@ -83,12 +84,12 @@ class Usage(Exception):
 
 
 def time_limit(variable, default):
-    """Return the seconds that an environment variable sets, or the default when it holds no positive number."""
+    """Return the seconds that an environment variable sets, or the default when it holds no number up to one day."""
     try:
         seconds = float(os.environ.get(variable, ""))
     except ValueError:
         return default
-    return seconds if 0 < seconds < math.inf else default
+    return seconds if 0 < seconds <= 86400 else default
 
 
 def target(pr, repo):
@@ -204,7 +205,7 @@ def assess(pr):
     commit = pr["commits"]["nodes"][0]["commit"] if pr["commits"]["nodes"] else {}
     rollup = commit.get("statusCheckRollup") or {"contexts": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
     for part, flag in ((rollup["contexts"], "hasNextPage"), (pr["reviews"], "hasPreviousPage"),
-                       (pr["reviewThreads"], "hasNextPage")):
+                       (pr["reviewThreads"], "hasNextPage"), (pr["latestOpinionatedReviews"], "hasNextPage")):
         if part["pageInfo"][flag]:
             raise Usage("this PR has more checks, reviews or threads than one query returns; review it on GitHub")
     since = commit.get("committedDate", "")
@@ -213,17 +214,19 @@ def assess(pr):
         raise Usage("this PR has more comments since the head commit than one query returns; review it on GitHub")
 
     blockers = []
-    mergeable = None
+    mergeable = merge_state = None
     if pr["state"] != "OPEN":
         blockers.append(f"the PR is {pr['state'].lower()}")
     else:
-        mergeable = pr.get("mergeable")
+        mergeable, merge_state = pr.get("mergeable"), pr.get("mergeStateStatus")
     if pr["isDraft"]:
         blockers.append("the PR is a draft")
     if mergeable == "CONFLICTING":
         blockers.append("the PR has a merge conflict")
     elif mergeable == "UNKNOWN":
         blockers.append("GitHub has not worked out yet whether the PR merges cleanly")
+    if merge_state == "BEHIND":
+        blockers.append("the branch is behind its base, and a branch rule needs it up to date")
     running, failed, checks = [], [], []
     nodes = rollup["contexts"]["nodes"]
     current = current_check_runs(nodes)
@@ -246,7 +249,11 @@ def assess(pr):
         blockers.append(f"checks still running: {', '.join(running)}")
     if failed:
         blockers.append(f"checks failed: {', '.join(failed)}")
-    if pr["reviewDecision"] == "CHANGES_REQUESTED":
+    decision = pr["reviewDecision"]
+    # Without a branch rule that needs a review, GitHub can leave its decision empty. Each reviewer's last word still counts.
+    if any(r["state"] == "CHANGES_REQUESTED" for r in pr["latestOpinionatedReviews"]["nodes"]):
+        decision = "CHANGES_REQUESTED"
+    if decision == "CHANGES_REQUESTED":
         blockers.append("a reviewer requested changes")
 
     threads = []
@@ -277,8 +284,8 @@ def assess(pr):
     ]
     return {"pr": pr["url"], "head": head, "clear": not blockers, "blockers": blockers, "threads": threads,
             "reviews_on_head": reviews, "comments_since_head": comments, "state": pr["state"], "draft": pr["isDraft"],
-            "mergeable": mergeable, "review_decision": pr["reviewDecision"], "checks": checks, "running": running,
-            "failed": failed}
+            "mergeable": mergeable, "merge_state": merge_state, "review_decision": decision, "checks": checks,
+            "running": running, "failed": failed}
 
 
 def next_steps(report, command):
@@ -290,11 +297,17 @@ def next_steps(report, command):
         steps.append("Stop and ask the user whether the PR is ready.")
         again = f"When the PR is no longer a draft, run {command} again."
     conflict = report["mergeable"] == "CONFLICTING"
+    behind = report.get("merge_state") == "BEHIND" and not conflict
     if conflict:
         steps.append("Update the branch from its base, resolve the conflict, push, and wait for the checks.")
+    if behind:
+        steps.append("Update the branch from its base, push, and wait for the checks.")
     if report["failed"] or report["threads"] or report["review_decision"] == "CHANGES_REQUESTED":
         steps.append("Fix or answer each finding, resolve its thread, push, and wait for the checks.")
-    elif report["running"] and not conflict:
+        if report["review_decision"] == "CHANGES_REQUESTED":
+            steps.append("Ask the reviewer who requested changes to review again. The request blocks until they approve or "
+                         "someone dismisses it.")
+    elif report["running"] and not conflict and not behind:
         steps.append("Wait for the checks to finish.")
     if report["mergeable"] == "UNKNOWN":
         steps.append("Wait a few seconds for GitHub to work out whether the PR merges cleanly.")

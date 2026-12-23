@@ -33,7 +33,8 @@ esac
 def pull_request(**changes):
     pr = {
         "number": 7, "url": "https://github.com/owner/repo/pull/7", "state": "OPEN", "isDraft": False,
-        "headRefOid": HEAD, "reviewDecision": None, "mergeable": "MERGEABLE",
+        "headRefOid": HEAD, "reviewDecision": None, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+        "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "commits": {"nodes": [{"commit": {"committedDate": "2026-12-04T10:00:00Z", "statusCheckRollup": {"contexts": {
             "pageInfo": {"hasNextPage": False},
             "nodes": [
@@ -140,7 +141,7 @@ class ClearTests(StatusTest):
 
     def test_an_answer_without_the_merge_state_is_clear(self):
         pr = pull_request()
-        del pr["mergeable"]
+        del pr["mergeable"], pr["mergeStateStatus"]
         self.run_status(pr, code=0)
 
     def test_many_old_comments_are_clear(self):
@@ -202,12 +203,29 @@ class BlockerTests(StatusTest):
     def test_requested_changes_block(self):
         self.assert_blocked(pull_request(reviewDecision="CHANGES_REQUESTED"), "a reviewer requested changes")
 
+    def test_a_change_request_blocks_when_no_branch_rule_makes_github_decide(self):
+        for state, blocked in (("CHANGES_REQUESTED", True), ("APPROVED", False), ("DISMISSED", False)):
+            with self.subTest(state=state):
+                pr = pull_request()
+                pr["latestOpinionatedReviews"]["nodes"] = [{"state": "APPROVED"}, {"state": state}]
+                report = self.report(pr)
+                self.assertEqual(report["blockers"], ["a reviewer requested changes"] if blocked else [])
+                shown = self.run_status(pr, code=int(blocked)).stdout
+                for step in ("Fix or answer each finding", "Ask the reviewer who requested changes to review again"):
+                    self.assertEqual(step in shown, blocked)
+
     def test_draft_and_closed_prs_block(self):
         self.assert_blocked(pull_request(isDraft=True), "the PR is a draft")
         self.assert_blocked(pull_request(state="MERGED"), "the PR is merged")
 
     def test_merge_conflict_blocks(self):
         self.assert_blocked(pull_request(mergeable="CONFLICTING"), "the PR has a merge conflict")
+
+    def test_a_branch_that_must_be_updated_first_blocks(self):
+        pr = pull_request(mergeStateStatus="BEHIND")
+        self.assert_blocked(pr, "the branch is behind its base")
+        self.assertIn("Update the branch from its base, push, and wait", self.run_status(pr, code=1).stdout)
+        self.assertEqual(self.report(pull_request(state="MERGED", mergeStateStatus="BEHIND"))["blockers"], ["the PR is merged"])
 
     def test_merge_state_that_github_has_not_worked_out_blocks(self):
         self.assert_blocked(pull_request(mergeable="UNKNOWN"), "has not worked out yet whether the PR merges cleanly")
@@ -391,9 +409,10 @@ class CheckRunRollupTests(StatusTest):
 
 class ErrorTests(StatusTest):
     def test_more_threads_than_one_query_returns_is_an_error(self):
-        pr = pull_request()
-        pr["reviewThreads"]["pageInfo"]["hasNextPage"] = True
-        self.assertIn("more checks, reviews or threads", self.run_status(pr, code=2).stderr)
+        for connection in ("reviewThreads", "latestOpinionatedReviews"):
+            pr = pull_request()
+            pr[connection]["pageInfo"]["hasNextPage"] = True
+            self.assertIn("more checks, reviews or threads", self.run_status(pr, code=2).stderr)
 
     def test_cut_comments_are_an_error_when_the_oldest_one_is_not_older_than_the_head(self):
         for created in ("2026-12-04T10:00:00Z", "2026-12-04T10:00:01Z"):
@@ -442,7 +461,7 @@ class ErrorTests(StatusTest):
         self.assertIn("gh did not answer in time", self.run_status(pull_request(), code=2).stderr)
 
     def test_an_unusable_time_limit_falls_back_to_the_default(self):
-        for value in ("", "x", "0", "-1", "nan", "inf"):
+        for value in ("", "x", "0", "-1", "nan", "inf", "1e300"):
             with self.subTest(value=value):
                 self.env["BYTE_STACK_GH_TIMEOUT"] = value
                 self.run_status(pull_request(), code=0)

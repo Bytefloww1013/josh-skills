@@ -45,8 +45,8 @@ except BaseException:
 
 EXIT = {"passed": 0, "blocked": 1, "unknown": 2}
 SHA = re.compile(r"[0-9a-f]{40,64}")
-REPORT_FIELDS = {"pr", "head", "blockers", "threads", "state", "draft", "mergeable", "review_decision", "checks", "running",
-                 "failed"}
+REPORT_FIELDS = {"pr", "head", "clear", "blockers", "threads", "state", "draft", "mergeable", "review_decision", "checks",
+                 "running", "failed"}
 REPO_CHECK_FAILED = ("the repo's own copy of pr_review_status.py does not load, or gave no result that this gate can use. "
                      "Run that copy by itself to look for the cause. Update it from the bundled one, or remove it")
 RECOVERY = (
@@ -165,7 +165,9 @@ def run_gate(args, check):
         skipped = "watched files or edits to the loaded copy" if args.scan else (
             "watched files, edits to the loaded copy or pinned paths")
         notes.append(f"No --manifest was given, so the drift check did not cover {skipped}.")
-    blockers = review["blockers"] + stale + moved
+    # A repo's own copy can add a rule that only clears the flag.
+    unclear = ["the review check does not report this PR as clear"] if not (review["clear"] or review["blockers"]) else []
+    blockers = review["blockers"] + unclear + stale + moved
     status = "unknown" if errors else "blocked" if blockers else "passed"
     steps = []
     if errors:
@@ -183,6 +185,9 @@ def run_gate(args, check):
     if review["review_decision"] == "REVIEW_REQUIRED":
         confirm.append("GitHub still asks for an approving review. It refuses the merge until then, unless you may bypass "
                        "that rule.")
+    elif review.get("merge_state") == "BLOCKED":
+        confirm.append("GitHub reports that a branch rule blocks this merge, but not which one. Look at the merge box on "
+                       "the PR page.")
     return {
         "result": status, "pr": review["pr"], "head": review["head"], "blockers": blockers, "errors": errors,
         "next_steps": steps, "recovery_steps": list(RECOVERY) if stale else [], "notes": notes,

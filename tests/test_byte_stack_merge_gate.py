@@ -324,9 +324,11 @@ class NextStepTests(GateTest):
         failed, open_thread = pull_request(), pull_request()
         contexts(failed)["nodes"] = [check_run("ci", "FAILURE")]
         open_thread["reviewThreads"]["nodes"].append(thread("T_open"))
-        for pr in (failed, open_thread, pull_request(reviewDecision="CHANGES_REQUESTED")):
+        ask = ("Ask the reviewer who requested changes to review again. The request blocks until they approve or someone "
+               "dismisses it.")
+        for pr, more in ((failed, []), (open_thread, []), (pull_request(reviewDecision="CHANGES_REQUESTED"), [ask])):
             self.answer(pr)
-            self.assertEqual(self.next(), [self.FIX, self.AGAIN])
+            self.assertEqual(self.next(), [self.FIX, *more, self.AGAIN])
 
     def test_a_moved_head_runs_again(self):
         self.answer(pull_request(), second=pull_request(headRefOid=MOVED))
@@ -365,6 +367,15 @@ class NextStepTests(GateTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--manifest", out.split(RECOVERY)[1])
         self.gate(URL, "--manifest", str(manifest), code=0, script=script)
+
+    def test_a_merge_that_github_blocks_for_a_reason_it_does_not_give_is_a_point_to_confirm(self):
+        text = "GitHub reports that a branch rule blocks this merge"
+        self.answer(pull_request(mergeStateStatus="BLOCKED"))
+        self.assertIn(text, self.gate(code=0).stdout)
+        self.answer(pull_request(mergeStateStatus="BLOCKED", reviewDecision="REVIEW_REQUIRED"))
+        self.assertNotIn(text, self.gate(code=0).stdout)
+        self.answer(pull_request())
+        self.assertNotIn(text, self.gate(code=0).stdout)
 
     def test_a_missing_approval_is_a_point_to_confirm(self):
         self.answer(pull_request(reviewDecision="REVIEW_REQUIRED"))
@@ -408,6 +419,12 @@ def assess(pr):
             self.assertIn("This is the repo's own copy of the review check, not the bundled one.", result.stdout)
             self.assertNotIn(str(self.tmp), result.stdout.split("== Drift check ==")[0] + result.stderr)
         self.assertEqual(json.loads(self.gate(URL, "--json", code=1, cwd=self.repo).stdout)["review_check"], "repo")
+
+    def test_a_repo_copy_that_is_not_clear_without_a_blocker_does_not_pass(self):
+        self.replace("\nnewer = assess\n\n\ndef assess(pr):\n    return {**newer(pr), 'clear': False}\n")
+        result = self.gate(code=1, cwd=self.repo)
+        self.assertIn("- blocked: the review check does not report this PR as clear", result.stdout)
+        self.assertNotIn("gh pr merge", result.stdout)
 
     def test_without_a_repo_copy_the_bundled_check_runs_and_nothing_is_said(self):
         self.assertNotIn("own copy", self.gate(code=0, cwd=self.repo).stdout)
