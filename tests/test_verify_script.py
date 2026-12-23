@@ -1,0 +1,251 @@
+"""Run from any directory with python3 tests/test_verify_script.py.
+
+Runs copies of scripts/verify.sh and scripts/check_arch_skills_version.py in temporary Git repositories whose checks
+are stubs. The script therefore never runs this module from inside this module.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ("scripts/verify.sh", "scripts/check_arch_skills_version.py")
+MANIFESTS = [f"plugins/arch-skills/.{host}-plugin/plugin.json" for host in ("claude", "codex", "antigravity")]
+SKILL = "plugins/arch-skills/skills/demo/SKILL.md"
+VERSION_CHECK = "scripts/check_arch_skills_version.py"
+PASSING_TEST = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_passes(self):\n        pass\n"
+STUBS = {
+    "tests/test_one.py": PASSING_TEST,
+    "tests/test_byte_stack_perf.py": PASSING_TEST,
+    "tests/test_evals.py": PASSING_TEST,
+    "tests/test_antigravity_plugin_install.py": "",
+    "plugins/byte-stack/hooks/check-demo-guard.py": "",
+    "plugins/arch-skills/hooks/hook.py": "",
+    "plugins/arch-skills/hooks/test_pre_pr_reminder.py": "",
+    "plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py": "",
+    "plugins/arch-skills/check-copies.sh": "",
+    SKILL: "demo\n",
+    "evals/run.py": "",
+}
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+}
+
+
+class RepoCase(unittest.TestCase):
+    """A repository on a branch off origin/main, where arch-skills is at 0.9.0 and every check passes."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, GIT_ENV)
+        env.start()
+        self.addCleanup(env.stop)
+        temp = tempfile.TemporaryDirectory(prefix="verify script ")
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name) / "repo"
+        for path in SCRIPTS:
+            self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+        for path, text in STUBS.items():
+            self.write(path, text)
+        self.set_version("0.9.0")
+        self.git("init", "--quiet", "-b", "main")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "--quiet", "-b", "topic")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def set_version(self, *versions):
+        for path, version in zip(MANIFESTS, versions * 3 if len(versions) == 1 else versions):
+            self.write(path, json.dumps({"name": "arch-skills", "version": version}))
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "change")
+
+    def move_base_to(self, version):
+        """Another pull request that takes this version reaches origin/main."""
+        self.git("checkout", "--quiet", "main")
+        self.set_version(version)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "--quiet", "topic")
+
+    def verify(self, *args, env=None):
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts/verify.sh"), *args], cwd=self.repo.parent, env=env,
+            capture_output=True, text=True,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def assert_result(self, output, result, check):
+        self.assertRegex(output, rf"(?m)^{result} +{check}  ")
+
+
+class RunTests(RepoCase):
+    def test_every_check_runs_and_passes(self):
+        bin_dir = self.repo.parent / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "agy").write_text("#!/bin/sh\n", encoding="utf-8")
+        (bin_dir / "agy").chmod(0o755)
+        code, output = self.verify(env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual(code, 0, output)
+        for check in self.verify("--list")[1].splitlines():
+            self.assert_result(output, "ok", check)
+        self.assertIn("0 skipped", output)
+
+    def test_antigravity_is_skipped_without_agy(self):
+        path = [d for d in os.environ["PATH"].split(os.pathsep) if not os.access(os.path.join(d, "agy"), os.X_OK)]
+        bin_dir = self.repo.parent / "bin"  # the tools that shared a folder with agy
+        bin_dir.mkdir()
+        for tool in ("bash", "git", "python3"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        code, output = self.verify(env={**os.environ, "PATH": os.pathsep.join([str(bin_dir), *path])})
+        self.assertEqual(code, 0, output)
+        self.assert_result(output, "skip", "tests/test_antigravity_plugin_install.py")
+        self.assertIn("not on PATH", output)
+
+    def test_a_failed_check_is_named_with_its_output(self):
+        self.write("tests/test_broken name.py", PASSING_TEST.replace("pass\n", "self.fail('the reason')\n"))
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 1)
+        self.assert_result(output, "FAIL", "tests/test_broken name.py")
+        self.assert_result(output, "ok", "tests/test_one.py")
+        self.assertIn("the reason", output)
+        self.assertIn("1 of 7 checks failed", output)
+
+    def test_a_missing_check_fails(self):
+        (self.repo / "plugins/byte-stack/hooks/check-demo-guard.py").unlink()
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 1)
+        self.assert_result(output, "FAIL", r"plugins/byte-stack/hooks/check-\*-guard.py")
+
+    def test_a_killed_check_fails(self):
+        # The stub kills the shell that would report the result.
+        self.write("plugins/arch-skills/check-copies.sh", "kill -9 $PPID\n")
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 1, output)
+        self.assertIn("== FAIL plugins/arch-skills/check-copies.sh", output)
+
+    def test_ci_names_each_check_it_leaves_out(self):
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 0, output)
+        for name in ("byte_stack_perf", "antigravity_plugin_install", "evals"):
+            self.assertRegex(output, rf"(?m)^skip  tests/test_{name}\.py  \w+")
+
+    def test_ci_runs_the_evals_test_when_evals_change(self):
+        self.write("evals/new.py", "")
+        self.assert_result(self.verify("--ci")[1], "ok", "tests/test_evals.py")
+        self.commit()
+        self.assert_result(self.verify("--ci")[1], "ok", "tests/test_evals.py")
+
+    def test_the_ci_list_holds_the_checks_that_ci_runs(self):
+        full, ci = (set(self.verify(*args)[1].splitlines()) for args in (["--list"], ["--ci", "--list"]))
+        left_out = {f"tests/test_{name}.py" for name in ("byte_stack_perf", "antigravity_plugin_install", "evals")}
+        self.assertEqual(full - ci, left_out)
+        self.assertLess(ci, full)
+
+    def test_a_base_that_cannot_be_resolved_fails(self):
+        for args in (["--base", "origin/gone"], ["--base", ""], ["--base", "--ci"], ["--base", "^HEAD"], ["--base"]):
+            with self.subTest(args=args):
+                code, output = self.verify(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("verify: ", output)
+                self.assertNotIn("origin/gone", output)
+        self.git("checkout", "--quiet", "--orphan", "unrelated")
+        self.write("README.md", "other history\n")  # an equal commit would get the SHA of main
+        self.commit()
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 2)
+        self.assertIn("no common commit", output)
+
+    def test_an_unknown_option_is_refused_with_fixed_text(self):
+        code, output = self.verify("--fast")
+        self.assertEqual(code, 2)
+        self.assertNotIn("--fast", output)
+
+
+class ArchSkillsVersionTests(RepoCase):
+    def version_check(self):
+        """The version check's result line and output, from a run that has no other failure."""
+        code, output = self.verify("--ci")
+        self.assert_result(output, "FAIL" if code else "ok", VERSION_CHECK)
+        self.assertNotIn(" 2 of ", output)
+        return code, output
+
+    def test_a_skill_change_needs_a_new_version(self):
+        self.write(SKILL, "changed\n")
+        self.commit()
+        code, output = self.version_check()
+        self.assertEqual(code, 1)
+        self.assertIn("the arch-skills version is 0.9.0", output)
+        self.assertIn("Set the same higher version", output)
+        self.set_version("0.10.0")  # higher than 0.9.0 as numbers, lower as text
+        self.commit()
+        self.assertEqual(self.version_check()[0], 0)
+
+    def test_a_moved_or_deleted_hook_needs_a_new_version(self):
+        self.git("mv", "plugins/arch-skills/hooks/hook.py", "plugins/arch-skills/hook.py")
+        self.commit()
+        self.assertEqual(self.version_check()[0], 1)
+
+    def test_a_change_to_test_files_alone_needs_no_version(self):
+        self.write("plugins/arch-skills/hooks/test_pre_pr_reminder.py", "# changed\n")
+        self.write("plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py", "# changed\n")
+        self.write("plugins/arch-skills/README.md", "changed\n")
+        self.commit()
+        self.assertEqual(self.version_check()[0], 0)
+
+    def test_a_version_that_the_base_branch_took_meanwhile_fails(self):
+        self.write(SKILL, "changed\n")
+        self.set_version("0.10.0")
+        self.commit()
+        self.assertEqual(self.version_check()[0], 0)
+        self.move_base_to("0.10.0")
+        code, output = self.version_check()
+        self.assertEqual(code, 1)
+        self.assertIn("the base branch already has 0.10.0", output)
+
+    def test_the_three_manifests_need_the_same_version(self):
+        self.write(SKILL, "changed\n")
+        self.set_version("0.10.0", "0.10.0", "0.9.0")
+        self.assertIn("different versions", self.version_check()[1])
+
+    def test_a_version_that_is_not_three_numbers_fails(self):
+        self.write(SKILL, "changed\n")
+        for version in ("1.0", "1.0.0-beta", "", None, 1):
+            with self.subTest(version=version):
+                self.set_version(version)
+                self.assertIn("no version of the form", self.version_check()[1])
+
+
+class ListTests(unittest.TestCase):
+    def test_every_test_file_is_in_the_list(self):
+        listed = subprocess.run(
+            ["bash", str(ROOT / "scripts/verify.sh"), "--list"], check=True, capture_output=True, text=True
+        ).stdout.splitlines()
+        found = {
+            str(path.relative_to(ROOT))
+            for folder in ("tests", "plugins")
+            for pattern in ("test_*.py", "check-*-guard.py", "check-*.sh")
+            for path in (ROOT / folder).rglob(pattern)
+        }
+        self.assertEqual(sorted(listed), sorted(found | {VERSION_CHECK}))
+
+
+if __name__ == "__main__":
+    unittest.main()
