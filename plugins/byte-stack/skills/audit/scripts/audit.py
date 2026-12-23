@@ -1058,13 +1058,10 @@ def pack_groups(units: list[tuple[str, list[dict[str, Any]]]]) -> list[list[dict
 
 
 def fill_template(template: str, values: dict[str, str]) -> str:
-    rendered = template
-    for key, val in values.items():
-        rendered = rendered.replace("{{" + key + "}}", val)
-    leftover = TOKEN_RE.findall(rendered)
-    if leftover:
-        fail("template placeholder left unfilled")
-    return rendered
+    missing = sorted(set(TOKEN_RE.findall(template)) - values.keys())
+    if missing:
+        fail(f"template placeholder left unfilled: {', '.join(missing)}")
+    return TOKEN_RE.sub(lambda match: values[match.group(1)], template)
 
 
 def write_briefs(plugin_root: Path, run_dir: Path, groups: list[list[dict[str, Any]]]) -> None:
