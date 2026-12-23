@@ -330,6 +330,10 @@ def expand_playbook(cwd, key, owner=SKILL, project=None):
     return source, path, entries
 
 
+class PlaceFault(ValueError):
+    """A name or a folder that hides or blocks assets. `list` warns about it, but `resolve` still names an unknown key."""
+
+
 def _walk_assets(base, kind, bundled, skip):
     """Yield (key, path, error) for each asset below base, without opening a file or following a symlink.
 
@@ -352,24 +356,17 @@ def _walk_assets(base, kind, bundled, skip):
                 yield key, path, ValueError(f"symlink in asset path: {path}")
             elif is_dir:
                 if key in bundled:
-                    yield key, path, ValueError(f"expected regular file: {path}")
+                    yield key, path, PlaceFault(f"expected regular file: {path}")
                 try:
                     yield from walk(path)
                 except OSError as error:
-                    yield key, path, error
-            elif any(name.startswith(f"{key}/") for name in bundled):
-                yield key, path, ValueError(f"expected directory: {path}")
+                    yield key, path, PlaceFault(f"{error.strerror or 'os error'}: {path}")
             elif kind in ("playbooks", "workflows") and path.suffix != ".md":
                 continue
             elif not stat.S_ISREG(mode):
                 yield key, path, ValueError(f"expected regular file: {path}")
             else:
-                try:
-                    validate_key(kind, key)
-                except ValueError as error:
-                    yield key, path, error
-                else:
-                    yield key, path, None
+                yield key, path, None
 
     yield from walk(base)
 
@@ -432,6 +429,13 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=_load):
                 trigger = trigger or entries.get(key, {}).get("trigger", "")
                 if kind == "playbooks" and not trigger:
                     raise ValueError(f"missing 'Use when: ' description{within}: {path}")
+                # Last, because `resolve` reports a fault of the content before one of the name or the place.
+                if any(name.startswith(f"{key}/") for name in entries):
+                    raise PlaceFault(f"expected directory: {path}")
+                try:
+                    validate_key(kind, key)
+                except ValueError as error:
+                    raise PlaceFault(str(error)) from error
             except (OSError, ValueError) as err:
                 broken.append(_broken(source, kind, key, path, err, f"{prefix}/{key}", truncated))
                 hidden.append(f"{key}/")
@@ -1163,10 +1167,11 @@ def _fixed_usage_error(name):
 
 
 def _exit_unknown_key(parser, cwd, kind, key, owner):
-    """Exit 1 with the available keys for kind when key is not found. With a broken asset, raise its error."""
+    """Exit 1 with the available keys for kind when key is not found. With a file that can't be read, raise its error."""
     entries, broken = catalog(cwd, kind, owner)
-    if broken:
-        raise broken[0]["error"]
+    for record in broken:
+        if not isinstance(record["error"], PlaceFault):
+            raise record["error"]
     keys = ", ".join(sorted(entries)) or "(none)"
     parser.exit(1, f"unknown {kind} key: {key}. Available: {keys}\n")
 

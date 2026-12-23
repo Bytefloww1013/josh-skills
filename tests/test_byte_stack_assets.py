@@ -174,6 +174,30 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(self.assets("resolve", "playbooks", "no-trigger"), f"repo\t{d / 'no-trigger.md'}\n")
         self.assertIn(f"missing 'Use when: ' description: {d / 'no-trigger.md'}", self.assets("resolve", "playbooks", "missing", code=2))
 
+    def test_resolve_names_an_unknown_key_beside_a_fault_of_a_name_or_a_folder(self):
+        def closed_folder(path):
+            path.mkdir()
+            path.chmod(0)
+            self.addCleanup(lambda: path.exists() and path.chmod(0o700))
+
+        for kind, name, make in (
+            ("playbooks", "bad:name.md", lambda path: path.write_text("Use when: a name that resolve refuses.\n")),
+            ("playbooks", "investigation.md", Path.mkdir),
+            ("references", "briefs", lambda path: path.write_text("")),
+            ("playbooks", "closed", closed_folder),
+        ):
+            with self.subTest(name=name, kind=kind):
+                if make is closed_folder and os.geteuid() == 0:
+                    self.skipTest("root can read every folder")
+                path = self.local / kind / name
+                path.parent.mkdir(parents=True)
+                make(path)
+                self.assertEqual(len(self.listing("list", kind)[1]), 1)
+                self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                if path.is_dir():
+                    path.chmod(0o700)
+                shutil.rmtree(self.local)
+
     def test_list_never_shows_a_bundled_file_that_a_broken_repo_path_hides(self):
         def empty_file(path):
             path.write_text("")
