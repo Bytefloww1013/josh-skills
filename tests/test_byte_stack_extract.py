@@ -751,7 +751,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertTrue((ROOT / "docs/adr/byte-stack-extract.md").is_file())
 
         # Python 3.9 syntax check via ast.parse(..., feature_version=(3, 9)).
-        for py_file in (SKILLS / "extract-assets/scripts/extract_assets.py", Path(__file__).resolve()):
+        for py_file in (SKILLS / "extract-assets/scripts/extract_assets.py", SKILLS / "bmode/scripts/asset_safety.py", Path(__file__).resolve()):
             ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file), feature_version=(3, 9))
 
         # A8: if SKILL.md advertises argument-hint, its body defines both arguments.
@@ -1536,11 +1536,9 @@ class ExtractAssetsTests(unittest.TestCase):
         link_helper = (
             "import errno, os, runpy, sys\n"
             "from pathlib import Path\n"
-            "from types import SimpleNamespace\n"
             "from unittest.mock import patch\n"
             "cli, repo, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
             "m = runpy.run_path(str(cli))\n"
-            "g = m['cmd_write'].__globals__\n"
             "target = repo / '.byte-stack/references/link-fb.md'\n"
             "def no_link(src, dst, *a, **kw):\n"
             "    if mode == 'file':\n"
@@ -1548,8 +1546,7 @@ class ExtractAssetsTests(unittest.TestCase):
             "    elif mode == 'symlink':\n"
             "        target.symlink_to(repo / 'Makefile')\n"
             "    raise OSError(errno.EOPNOTSUPP, 'no hard links', str(dst))\n"
-            "fake_os = SimpleNamespace(**{**vars(os), 'link': no_link})\n"
-            "with patch.dict(g, {'os': fake_os}):\n"
+            "with patch('os.link', no_link):\n"
             "    sys.exit(m['cmd_write'](m['build_parser']().parse_args(sys.argv[4:])))\n"
         )
         fb_cand = make_reference_candidate(key="link-fb.md")
@@ -1561,7 +1558,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(r6_ok.stdout)["results"][0]["status"], "create")
         self.assertEqual(fb_target.read_text(encoding="utf-8"), fb_cand["content"])
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         r6_file = self.run_command(
@@ -1571,7 +1568,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(r6_file.stdout)["results"][0]["status"], "conflict")
         self.assertEqual(fb_target.read_text(encoding="utf-8"), "# Intervening human file\n")
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         r6_sym = self.run_command(
@@ -1581,7 +1578,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertIn("symlink", r6_sym.stderr.lower())
         self.assertTrue(fb_target.is_symlink())
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         # R7: late identical capture write reports unchanged and written=False.
@@ -1595,7 +1592,7 @@ class ExtractAssetsTests(unittest.TestCase):
             "orig = g['_run_capture_subprocess']\n"
             "def interleave(exe, cargs, stdin_text=None):\n"
             "    if cargs[0] == 'write' and '--dry-run' not in cargs:\n"
-            "        _, _, cap, _ = g['load_bmode'](None)\n"
+            "        cap = g['load_bmode'](None)[2]\n"
             "        payload = json.loads(stdin_text)\n"
             "        t = repo / '.byte-stack' / payload['kind'] / payload['key']\n"
             "        t.parent.mkdir(parents=True, exist_ok=True)\n"
@@ -2015,6 +2012,32 @@ class ExtractAssetsTests(unittest.TestCase):
                 out = self.extract("write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(cand)))
                 self.assertIn("secret", out.stdout + out.stderr)
                 self.assertNotIn(secret_tok, out.stdout + out.stderr)
+
+    def test_unusable_bmode_folder_reports_missing_bmode(self):
+        # The redaction rules live in bmode, so this message must be safe without them.
+        no_module = self.temp / "home/alice/bmode"
+        shutil.copytree(self.bmode_dir, no_module)
+        (no_module / "scripts/asset_safety.py").unlink()
+        broken = self.temp / "home/alice/broken"
+        shutil.copytree(self.bmode_dir, broken)
+        (broken / "scripts/asset_safety.py").write_text("import no_such_module\n", encoding="utf-8")
+        loop = self.temp / "home/alice/loop"
+        loop.symlink_to(loop)
+        raw = json.dumps(envelope(make_reference_candidate()))
+        for bmode in (no_module, broken, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
+            for args in (["inventory"], ["write", "--stdin", "--dry-run", "--json"]):
+                with self.subTest(bmode=bmode.name[:20], command=args[0]):
+                    out = self.extract("--bmode", bmode, *args, code=2, stdin_text=raw)
+                    self.assertEqual(out.stdout, "")
+                    self.assertEqual(
+                        out.stderr,
+                        "missing bmode skill directory (expected SKILL.md, scripts/assets.py, "
+                        "and scripts/capture_playbook.py); install byte-stack or pass --bmode DIR\n",
+                    )
+
+        # The default sibling folder takes the same path.
+        (self.bmode_dir / "scripts/asset_safety.py").unlink()
+        self.assertIn("missing bmode", self.extract("inventory", code=2).stderr)
 
     def test_force_write_serializes_concurrent_writers_without_sidecar(self):
         try:

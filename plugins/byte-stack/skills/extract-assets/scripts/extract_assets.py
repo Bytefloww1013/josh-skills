@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 """Scan a Git repository and deterministically preview/write .byte-stack/ assets."""
 import argparse
-import contextlib
 import difflib
-import errno
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 import hashlib
 import json
 import os
@@ -38,39 +32,9 @@ PUBLIC_PLAN_KEYS = (
 )
 
 SCRIPT_KEY_PATTERN = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*(?:/[a-z0-9]+(?:[-_][a-z0-9]+)*)*(?:\.[a-z0-9]+)?$")
-_PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 _BULLET_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
 _WS_RE = re.compile(r"[ \t\r\n]*")
-
-_LOCAL_PATH_PATTERNS = (
-    re.compile(r"/home/[A-Za-z0-9._-]+/"),
-    re.compile(r"/Users/[A-Za-z0-9._-]+/"),
-    re.compile(r"[A-Za-z]:\\Users\\"),
-)
-_WEB_URL_RE = re.compile(
-    r"(?<![A-Za-z0-9+./\\-])"
-    r"[Hh][Tt][Tt][Pp][Ss]?://"
-    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
-    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
-    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
-    r"(?:/[A-Za-z0-9._~-]+)*/?"
-    r"(?=$|[\s)'\"`\]}>,;|&?#])"
-)
-_NON_REL_HOME_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
-    r"[^\s'\"`<>|;,)\]}]+"
-)
-_HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
-_WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\(?:[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?)?")
-LINK_FALLBACK_ERRNOS = frozenset(
-    code for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV")
-    for code in (getattr(errno, name, None),) if code is not None
-)
-LOCK_UNSUPPORTED_ERRNOS = frozenset(
-    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
-    for code in (getattr(errno, name, None),) if code is not None
-)
 
 MAX_CONTENT_BYTES = 65536
 MAX_PROVENANCE_READ_BYTES = 1048576
@@ -149,29 +113,30 @@ class DiagnosticError(Exception):
     """Error resulting in exit code 2 (missing bmode, Git, path, or symlink guard)."""
 
 
-class TargetChangedError(Exception):
-    """Per-ID exit-3 conflict when a target file changed on disk after preflight."""
-
-
 def load_bmode(bmode_arg):
-    """Locate and import bmode's assets and capture_playbook modules."""
-    bmode_dir = (bmode_arg if bmode_arg is not None else DEFAULT_BMODE).resolve()
-    capture_py = bmode_dir / "scripts" / "capture_playbook.py"
-    if not (bmode_dir / "SKILL.md").is_file() or not (bmode_dir / "scripts" / "assets.py").is_file() or not capture_py.is_file():
-        raise DiagnosticError(
-            "missing bmode skill directory (expected SKILL.md, scripts/assets.py, "
-            "and scripts/capture_playbook.py); install byte-stack or pass --bmode DIR"
-        )
-    scripts_dir = str(bmode_dir / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import assets as bmode_assets
-    import capture_playbook as bmode_capture
-    return bmode_dir, bmode_assets, bmode_capture, capture_py
+    """Locate bmode and import its assets, capture_playbook and asset_safety modules."""
+    missing = DiagnosticError(
+        "missing bmode skill directory (expected SKILL.md, scripts/assets.py, "
+        "and scripts/capture_playbook.py); install byte-stack or pass --bmode DIR"
+    )
+    try:
+        bmode_dir = (bmode_arg if bmode_arg is not None else DEFAULT_BMODE).resolve()
+        scripts = bmode_dir / "scripts"
+        needed = (bmode_dir / "SKILL.md", scripts / "assets.py", scripts / "capture_playbook.py", scripts / "asset_safety.py")
+        if not all(path.is_file() for path in needed):
+            raise missing
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import asset_safety
+        import assets as bmode_assets
+        import capture_playbook as bmode_capture
+    except (ImportError, OSError, RuntimeError):  # these messages can hold a local path, and no redaction rule is loaded yet
+        raise missing from None
+    return bmode_dir, bmode_assets, bmode_capture, asset_safety, scripts / "capture_playbook.py"
 
 
-def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=()):
-    """Build (root_pats, secret_pats, bmode_capture) for whole-path prefix, secret, and home-path sanitization."""
+def _build_sanitizer(safety, repo, bmode_dir, extra_paths=()):
+    """Build (root_pats, safety) for whole-path prefix, secret, and home-path sanitization."""
     root_pats, seen = [], set()
     for path_obj, token in ((repo, "<repo>"), (bmode_dir, "<bmode>"), *((p, "<cwd>") for p in extra_paths)):
         if path_obj is None:
@@ -183,66 +148,29 @@ def _build_sanitizer(repo=None, bmode_dir=None, bmode_capture=None, extra_paths=
                 pat = re.compile(r"(?<![\w.-])" + re.escape(clean) + r"(?![\w-]|\.\w)")  # a longer name is another path
                 root_pats.append((len(clean), pat, token))
     root_pats.sort(key=lambda item: item[0], reverse=True)
-    return root_pats, (bmode_capture.SECRET_PATTERNS if bmode_capture is not None else ()), bmode_capture
-
-
-def _segment_has_local_path(segment, allow_relative=False):
-    if not allow_relative and any(pat.search(segment) for pat in _LOCAL_PATH_PATTERNS):
-        return True
-    return bool(_WIN_HOME_RE.search(segment)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(segment))
-
-
-def _has_local_path(text, bmode_capture=None, *, allow_relative=False):
-    """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
-    if bmode_capture is not None:
-        cap_fn = getattr(bmode_capture, "has_local_path", None)
-        if callable(cap_fn):
-            try:
-                return cap_fn(text, allow_relative=allow_relative)
-            except TypeError:
-                return cap_fn(text)
-    web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
-    return _segment_has_local_path(web_url_re.sub(" ", text), allow_relative=allow_relative)
-
-
-def _redact_local_paths_segment(segment, bmode_capture=None):
-    win_home_re = getattr(bmode_capture, "_WIN_HOME_RE", _WIN_HOME_RE) if bmode_capture is not None else _WIN_HOME_RE
-    non_rel_re = getattr(bmode_capture, "_NON_REL_HOME_RE", _NON_REL_HOME_RE) if bmode_capture is not None else _NON_REL_HOME_RE
-    home_seg_re = getattr(bmode_capture, "_HOME_SEGMENT_RE", _HOME_SEGMENT_RE) if bmode_capture is not None else _HOME_SEGMENT_RE
-    out = win_home_re.sub("<local-path>", segment)
-    return non_rel_re.sub(lambda m: "<local-path>" if home_seg_re.search(m.group()) else m.group(), out)
-
-
-def _redact_local_paths(text, web_url_re=_WEB_URL_RE, bmode_capture=None):
-    parts, last = [], 0
-    for m in web_url_re.finditer(text):
-        parts.append(_redact_local_paths_segment(text[last:m.start()], bmode_capture))
-        parts.append(m.group())
-        last = m.end()
-    parts.append(_redact_local_paths_segment(text[last:], bmode_capture))
-    return "".join(parts)
+    return root_pats, safety
 
 
 def _contains_sensitive(text, sanitizer):
-    root_pats, secret_pats, bmode_capture = sanitizer
-    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in secret_pats) or _has_local_path(text, bmode_capture, allow_relative=True)
+    root_pats, safety = sanitizer
+    return any(pat.search(text) for _, pat, _ in root_pats) or any(p.search(text) for p in safety.SECRET_PATTERNS) or safety.has_local_path(text, allow_relative=True)
 
 
 def _sanitize_str(text, sanitizer):
-    root_pats, secret_pats, bmode_capture = sanitizer
+    root_pats, safety = sanitizer
     out = text
     for _, pat, token in root_pats:
         out = pat.sub(token, out)
-    for pat in secret_pats:
+    for pat in safety.SECRET_PATTERNS:
         out = pat.sub("<redacted-secret>", out)
-    web_url_re = getattr(bmode_capture, "WEB_URL_PATTERN", _WEB_URL_RE) if bmode_capture is not None else _WEB_URL_RE
-    return _redact_local_paths(out, web_url_re, bmode_capture)
+    return safety.redact_local_paths(out)
 
 
 def _redact_diff(diff_text, sanitizer):
     """Visibly redact diff lines containing secrets, home paths, or the repo root."""
     if not diff_text:
         return ""
+    safety = sanitizer[1]
     out, in_pem = [], False
     for line in diff_text.splitlines(keepends=True):
         eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
@@ -251,7 +179,7 @@ def _redact_diff(diff_text, sanitizer):
             out.append(_sanitize_str(body, sanitizer) + eol)
             continue
         prefix, content = body[0], body[1:]
-        if _PEM_BEGIN_RE.search(content):
+        if safety.PEM_BEGIN_PATTERN.search(content):
             in_pem = sensitive = True
         elif in_pem:
             sensitive = True
@@ -277,14 +205,14 @@ def _sanitize_value(value, sanitizer):
     return value
 
 
-def _emit(payload, sanitizer, *, as_json=False, pretty=True, stream=None, end="\n"):
-    """Single output boundary: sanitize every byte printed to stdout or stderr."""
+def _emit(payload, sanitizer, *, as_json=False, pretty=True, stream=None):
+    """Single output boundary: sanitize all text that can hold user input. Only fixed text may use print()."""
     clean = _sanitize_value(payload, sanitizer)
     if as_json:
         text = json.dumps(clean, indent=2, sort_keys=True) if pretty else json.dumps(clean, sort_keys=True, separators=(",", ":"))
     else:
         text = str(clean)
-    print(text, file=sys.stdout if stream is None else stream, end=end)
+    print(text, file=sys.stdout if stream is None else stream)
 
 
 def _emit_invalid(errors, as_json, sanitizer):
@@ -324,19 +252,12 @@ def _check_utf8(label, text, errors):
         return False
 
 
-def _check_safety_patterns(bmode_capture, label, text, errors, tracked_path=False):
+def _check_safety_patterns(safety, label, text, errors, tracked_path=False):
     """Apply the single local-path and secret rule shared across inventory, output redaction, and write."""
-    if _has_local_path(text, bmode_capture, allow_relative=tracked_path):
+    if safety.has_local_path(text, allow_relative=tracked_path):
         errors.append(f"{label} must not contain a machine-local home path")
-    if bmode_capture is not None and any(p.search(text) for p in bmode_capture.SECRET_PATTERNS):
+    if any(p.search(text) for p in safety.SECRET_PATTERNS):
         errors.append(f"{label} appears to contain a secret or credential")
-
-
-def _check_regular(path):
-    if path.is_symlink():
-        raise ValueError(f"symlink in asset path: {path}")
-    if path.exists() and not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError(f"expected regular file: {path}")
 
 
 def list_tracked_files(repo):
@@ -356,20 +277,24 @@ def list_tracked_files(repo):
 
 def _init_worktree(args):
     """Load bmode, resolve the Git worktree, list tracked files, and build the sanitizer."""
-    bmode_dir = bmode_capture = repo = None
     try:
-        bmode_dir, bmode_assets, bmode_capture, capture_py = load_bmode(args.bmode)
+        bmode_dir, bmode_assets, bmode_capture, safety, capture_py = load_bmode(args.bmode)
+    except DiagnosticError as err:
+        print(err, file=sys.stderr)  # fixed text
+        return None
+    repo = None
+    try:
         repo = bmode_assets.checkout(args.cwd)
         if repo is None:
             raise DiagnosticError("Run extract-assets inside a Git worktree.")
         tracked = list_tracked_files(repo)
     except (DiagnosticError, OSError, ValueError) as err:
-        _emit(str(err), _build_sanitizer(repo, bmode_dir, bmode_capture, extra_paths=(args.cwd, args.bmode)), stream=sys.stderr)
+        _emit(str(err), _build_sanitizer(safety, repo, bmode_dir, extra_paths=(args.cwd, args.bmode)), stream=sys.stderr)
         return None
-    return repo, bmode_dir, bmode_assets, bmode_capture, capture_py, tracked, _build_sanitizer(repo, bmode_dir, bmode_capture)
+    return repo, bmode_dir, bmode_assets, bmode_capture, safety, capture_py, tracked, _build_sanitizer(safety, repo, bmode_dir)
 
 
-def exclusion_reason(rel_path, mode, bmode_capture=None):
+def exclusion_reason(rel_path, mode, safety=None):
     """Return exclusion reason string for a path (checking every segment), or None."""
     if mode in ("120000", "160000"):
         return "symlink" if mode == "120000" else "submodule"
@@ -377,11 +302,11 @@ def exclusion_reason(rel_path, mode, bmode_capture=None):
     if any(part in VENDOR_BUILD_DIRS for part in parts[:-1]):
         return "vendored_or_build"
     if any(pat.search(part) for part in parts for pat in SECRET_NAME_PATTERNS) or (
-        bmode_capture is not None and any(pat.search(rel_path) for pat in bmode_capture.SECRET_PATTERNS)
+        safety is not None and any(pat.search(rel_path) for pat in safety.SECRET_PATTERNS)
     ):
         return "secret_file"
     if any(pat.search(part) for part in parts for pat in MACHINE_LOCAL_PATTERNS) or (
-        bmode_capture is not None and _has_local_path(rel_path, bmode_capture, allow_relative=True)
+        safety is not None and safety.has_local_path(rel_path, allow_relative=True)
     ):
         return "machine_local"
     return None
@@ -731,7 +656,7 @@ def read_bundled_catalog(bmode_assets, bmode_dir):
     return by_kind
 
 
-def _walk_repo_kind_dir(r_base, kind, bmode_capture=None, on_excl=None, on_error=None):
+def _walk_repo_kind_dir(r_base, kind, safety=None, on_excl=None, on_error=None):
     """Yield (rel_posix, path, lstat) under .byte-stack/<kind>/ safely without following symlinks."""
     def fail(err):
         if on_error:
@@ -757,7 +682,7 @@ def _walk_repo_kind_dir(r_base, kind, bmode_capture=None, on_excl=None, on_error
                 fail(err)
                 continue
             is_dir = stat.S_ISDIR(st.st_mode)
-            excl = exclusion_reason(f"{rel_posix}/_" if is_dir else rel_posix, "100644", bmode_capture)
+            excl = exclusion_reason(f"{rel_posix}/_" if is_dir else rel_posix, "100644", safety)
             if excl is not None:
                 if on_excl:
                     on_excl(f".byte-stack/{kind}/{rel_posix}", excl)
@@ -867,7 +792,7 @@ def _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budg
     return entry
 
 
-def _collect_repo_kind_items(repo, kind, bundled, bmode_assets, bmode_capture, budget, note_excl, add_diag):
+def _collect_repo_kind_items(repo, kind, bundled, bmode_assets, safety, budget, note_excl, add_diag):
     """Walk .byte-stack/<kind>/ and return {key: entry} for valid repo items."""
     try:
         r_base = _resolve_repo_kind_dir(repo, kind, bmode_assets)
@@ -878,7 +803,7 @@ def _collect_repo_kind_items(repo, kind, bundled, bmode_assets, bmode_capture, b
         return {}
     repo_items = {}
     for key, path, st in _walk_repo_kind_dir(
-        r_base, kind, bmode_capture=bmode_capture, on_excl=note_excl, on_error=lambda err, k=kind: add_diag(k, err)
+        r_base, kind, safety=safety, on_excl=note_excl, on_error=lambda err, k=kind: add_diag(k, err)
     ):
         entry = _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budget, add_diag)
         if entry is not None:
@@ -896,7 +821,7 @@ def _merge_kind_catalog(bundled, repo_items):
     ]
 
 
-def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, budget, excluded_paths):
+def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, safety, budget, excluded_paths):
     """Inspect bundled and repo .byte-stack catalogs with exclusions, shared budget, and strict checks."""
     bundled_all, catalog_out, diagnostics = read_bundled_catalog(bmode_assets, bmode_dir), {}, []
 
@@ -911,7 +836,7 @@ def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, b
     for kind in bmode_assets.KINDS:
         bundled = bundled_all[kind]
         repo_items = _collect_repo_kind_items(
-            repo, kind, bundled, bmode_assets, bmode_capture, budget, note_excl, add_diag
+            repo, kind, bundled, bmode_assets, safety, budget, note_excl, add_diag
         )
         catalog_out[kind] = _merge_kind_catalog(bundled, repo_items)
 
@@ -921,12 +846,12 @@ def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, b
 
 def cmd_inventory(args):
     if args.max_files < 1 or args.max_bytes < 1:
-        _emit("--max-files and --max-bytes must be positive integers", _build_sanitizer(), stream=sys.stderr)
+        print("--max-files and --max-bytes must be positive integers", file=sys.stderr)
         return 1
     ctx = _init_worktree(args)
     if ctx is None:
         return 2
-    repo, bmode_dir, bmode_assets, bmode_capture, _, tracked, sanitizer = ctx
+    repo, bmode_dir, bmode_assets, _, safety, _, tracked, sanitizer = ctx
 
     categories = {k: [] for k in ("adrs", "ci", "directives", "git_hooks", "quality", "scripts", "steering", "task_runners")}
     exclusions, excluded_paths, unclassified_count = {}, set(), 0
@@ -939,7 +864,7 @@ def cmd_inventory(args):
     budget = {"files_read": 0, "bytes_remaining": args.max_bytes, "max_files": args.max_files, "truncated": truncated, "bump": bump_exclusion}
 
     for rel_path, mode in tracked:
-        reason = exclusion_reason(rel_path, mode, bmode_capture)
+        reason = exclusion_reason(rel_path, mode, safety)
         if reason is not None:
             excluded_paths.add(rel_path)
             bump_exclusion(reason)
@@ -991,7 +916,7 @@ def cmd_inventory(args):
 
     for bucket in categories:
         categories[bucket].sort(key=lambda item: item["path"])
-    byte_stack_catalog, diagnostics = collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, bmode_capture, budget, excluded_paths)
+    byte_stack_catalog, diagnostics = collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, safety, budget, excluded_paths)
     output = {
         "byte_stack": byte_stack_catalog, "categories": categories, "diagnostics": diagnostics,
         "exclusions": dict(sorted(exclusions.items())),
@@ -1031,10 +956,9 @@ def _candidate_lines_for_steering(candidate):
     return [line.strip() for line in _normalize_lf(candidate["content"]).splitlines() if line.strip() and line.strip() != "---"]
 
 
-def _check_payload_strings(prefix, payload, bmode_capture, errors):
-    """Validate UTF-8 across payload string fields and enforce local-path checks when bmode is older."""
+def _check_payload_strings(prefix, payload, errors):
+    """Validate UTF-8 across payload string fields."""
     utf8_ok = True
-    has_cap_local = callable(getattr(bmode_capture, "has_local_path", None))
     checks = [(f, payload[f]) for f in ("title", "use_when") if isinstance(payload.get(f), str)]
     for f in ("prerequisites", "steps", "verification", "guardrails"):
         if isinstance(payload.get(f), list):
@@ -1042,12 +966,10 @@ def _check_payload_strings(prefix, payload, bmode_capture, errors):
     for label, val in checks:
         if not _check_utf8(f"{prefix}.payload.{label}", val, errors):
             utf8_ok = False
-        elif not has_cap_local and _has_local_path(val) and not any(p.search(val) for p in getattr(bmode_capture, "LOCAL_PATH_PATTERNS", ())):
-            errors.append(f"{prefix}.payload: {label} must not contain a machine-local home path")
     return utf8_ok
 
 
-def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_capture):
+def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_capture, safety):
     """Validate candidate envelope, per-kind rules, UTF-8, safety patterns, and provenance."""
     if not isinstance(data, dict):
         return ["candidates input must be a JSON object"]
@@ -1076,7 +998,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
     def read_provenance_file(rel_path):
         if rel_path not in file_cache:
             target = bmode_assets.checked(repo, rel_path.split("/"))
-            _check_regular(target)
+            safety.check_regular(target)
             if not target.exists():
                 raise ValueError(f"missing file in worktree: {rel_path}")
             text = _read_unbuffered(target, MAX_PROVENANCE_READ_BYTES).decode("utf-8", errors="replace")
@@ -1117,7 +1039,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                 errors.append(f"{prefix}.key must be a string")
             elif _check_utf8(f"{prefix}.key", key, errors):
                 valid_str_key = True
-                _check_safety_patterns(bmode_capture, f"{prefix}.key", key, errors)
+                _check_safety_patterns(safety, f"{prefix}.key", key, errors)
                 if valid_kind:
                     try:
                         bmode_assets.validate_key(kind, key)
@@ -1144,7 +1066,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
             if not isinstance(rat, str) or not (3 <= len(rat.strip()) <= 400):
                 errors.append(f"{prefix}.rationale must be a string (3..400 chars)")
             elif _check_utf8(f"{prefix}.rationale", rat, errors):
-                _check_safety_patterns(bmode_capture, f"{prefix}.rationale", rat, errors)
+                _check_safety_patterns(safety, f"{prefix}.rationale", rat, errors)
 
         if "executable" in cand:
             if not isinstance(cand["executable"], bool):
@@ -1169,14 +1091,14 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                         continue
                     if not _check_utf8(f"{pl}.path", ppath, errors):
                         continue
-                    _check_safety_patterns(bmode_capture, f"{pl}.path", ppath, errors, tracked_path=True)
+                    _check_safety_patterns(safety, f"{pl}.path", ppath, errors, tracked_path=True)
                     if ppath.startswith("/") or "\\" in ppath or ".." in ppath.split("/"):
                         errors.append(f"{pl}.path must be a repo-relative POSIX path")
                         continue
                     if ppath not in tracked_map:
                         errors.append(f"{pl}.path is not a tracked repository file: {ppath}")
                         continue
-                    excl = exclusion_reason(ppath, tracked_map[ppath], bmode_capture)
+                    excl = exclusion_reason(ppath, tracked_map[ppath], safety)
                     if excl is not None:
                         errors.append(f"{pl}.path is excluded ({excl}): {ppath}")
                         continue
@@ -1202,7 +1124,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                         if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 400:
                             errors.append(f"{pl}.command must be a non-empty string (<= 400 chars)")
                         elif _check_utf8(f"{pl}.command", cmd, errors):
-                            _check_safety_patterns(bmode_capture, f"{pl}.command", cmd, errors)
+                            _check_safety_patterns(safety, f"{pl}.command", cmd, errors)
                             if valid_line is not None or "line" not in prov:
                                 if structured:
                                     norm_cmd = " ".join(cmd.split())
@@ -1218,7 +1140,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                         if not isinstance(pkey, str) or not pkey.strip() or len(pkey) > 200:
                             errors.append(f"{pl}.key must be a non-empty string (<= 200 chars)")
                         elif _check_utf8(f"{pl}.key", pkey, errors):
-                            _check_safety_patterns(bmode_capture, f"{pl}.key", pkey, errors)
+                            _check_safety_patterns(safety, f"{pl}.key", pkey, errors)
                             if not structured:
                                 errors.append(f"{pl}.key is not supported for {ppath}; cite path and line instead")
                             elif valid_line is not None or "line" not in prov:
@@ -1237,7 +1159,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                 payload = cand["payload"]
                 if set(payload) - ALLOWED_PAYLOAD_SUBKEYS:
                     check_unknown(payload, ALLOWED_PAYLOAD_SUBKEYS, f"{prefix}.payload has unknown field(s):")
-                elif _check_payload_strings(prefix, payload, bmode_capture, errors):
+                elif _check_payload_strings(prefix, payload, errors):
                     full_payload = {"schema_version": SCHEMA_VERSION, "kind": kind, "key": key if valid_str_key else "placeholder.md", **payload}
                     errors.extend(f"{prefix}.payload: {perr}" for perr in bmode_capture.validate_payload(full_payload) if valid_str_key or not perr.startswith("key"))
         elif valid_kind and kind in ("references", "scripts"):
@@ -1251,7 +1173,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
                 norm_content = _normalize_lf(cand["content"])
                 if len(norm_content.encode("utf-8")) > MAX_CONTENT_BYTES:
                     errors.append(f"{prefix}.content exceeds {MAX_CONTENT_BYTES} bytes")
-                _check_safety_patterns(bmode_capture, f"{prefix}.content", norm_content, errors)
+                _check_safety_patterns(safety, f"{prefix}.content", norm_content, errors)
                 if kind == "references":
                     try:
                         _validate_rendered_reference(key if valid_str_key else "candidate.md", norm_content, bmode_assets)
@@ -1262,7 +1184,7 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
     return errors
 
 
-def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_capture=None):
+def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, safety):
     """Collect bundled entries, repo .byte-stack entries, and steering lines/tokens."""
     bundled_by_kind = read_bundled_catalog(bmode_assets, bmode_dir)
     catalog_entries = [entry for entries in bundled_by_kind.values() for entry in entries.values()]
@@ -1309,14 +1231,14 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_captu
     for rel_path, mode in sorted(tracked_map.items()):
         if classify_path(rel_path, mode) != "steering":
             continue
-        if exclusion_reason(rel_path, "100644", bmode_capture) is not None or mode == "160000":
+        if exclusion_reason(rel_path, "100644", safety) is not None or mode == "160000":
             continue
         if mode == "120000":
             skipped_steering.append(rel_path)
             continue
         try:
             target = bmode_assets.checked(repo, rel_path.split("/"))
-            _check_regular(target)
+            safety.check_regular(target)
             if not target.exists():
                 skipped_steering.append(rel_path)
                 continue
@@ -1425,91 +1347,6 @@ def evaluate_dedupe(candidate, exists, is_identical, rendered_bytes, rendered_te
     return {"dedupe_flags": flags, "reason": "; ".join(reasons), "similar_to": similar[:3], "verdict": verdict}
 
 
-@contextlib.contextmanager
-def _dir_lock(directory):
-    """Hold an advisory flock on a target's parent directory without creating a sidecar file."""
-    if fcntl is None:
-        yield
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(str(directory), flags)
-    except OSError as err:
-        raise OSError(err.errno, "cannot lock the target directory") from None
-    try:
-        locked = False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            locked = True
-        except OSError as err:
-            if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
-                raise OSError(err.errno, "cannot lock the target directory") from None
-        try:
-            yield
-        finally:
-            if locked:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-
-
-def apply_atomic_write(repo, parts, kind, content, executable, expected_bytes, bmode_assets):
-    """Write a references/ or scripts/ file atomically under an advisory parent-directory lock."""
-    target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
-    _check_regular(target)
-    if expected_bytes is None and target.exists():
-        raise TargetChangedError(f"target appeared after preflight: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
-    with _dir_lock(target.parent):
-        target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
-        _check_regular(target)
-        if expected_bytes is None and target.exists():
-            raise TargetChangedError(f"target appeared after preflight: {target}")
-        existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
-        fd, tmp_name = tempfile.mkstemp(prefix=".extract-", suffix=f".tmp{target.suffix}", dir=target.parent)
-        tmp_path, unlink_tmp = Path(tmp_name), True
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(content)
-            umask = os.umask(0)
-            os.umask(umask)
-            mode = ((existing_mode | 0o111) & ~umask if (kind == "scripts" and executable is True) else existing_mode) if existing_mode is not None else ((0o777 if (kind == "scripts" and executable is True) else 0o666) & ~umask)
-            os.chmod(tmp_path, mode)
-            bmode_assets.inspect_file(tmp_path, kind)
-            if expected_bytes is None:
-                try:
-                    try:
-                        os.link(tmp_path, target)
-                    except OSError as err:
-                        if isinstance(err, FileExistsError) or err.errno not in LINK_FALLBACK_ERRNOS:
-                            raise
-                        out_fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
-                        created = True
-                        try:
-                            with os.fdopen(out_fd, "wb") as out_handle:
-                                out_handle.write(content.encode("utf-8"))
-                            os.chmod(target, mode)
-                            created = False
-                        finally:
-                            if created:
-                                target.unlink(missing_ok=True)
-                except FileExistsError:
-                    if target.is_symlink():
-                        raise ValueError(f"symlink in asset path: {target}")
-                    raise TargetChangedError(f"target appeared after preflight: {target}")
-            else:
-                _check_regular(target)
-                if (target.read_bytes() if target.exists() else None) != expected_bytes:
-                    raise TargetChangedError(f"target modified after preflight: {target}")
-                os.replace(tmp_path, target)
-                unlink_tmp = False
-        finally:
-            if unlink_tmp:
-                tmp_path.unlink(missing_ok=True)
-    return target
-
-
 def _run_capture_subprocess(capture_py, subcmd_args, stdin_text=None):
     return subprocess.run([sys.executable, "-I", str(capture_py), *subcmd_args], input=stdin_text, capture_output=True, text=True)
 
@@ -1538,7 +1375,7 @@ def _unified_diff(existing_norm, rendered, target_rel, exists):
     )
 
 
-def _plan_candidate(cand, repo, bmode_assets, capture_py, dedupe_ctx, update_ids, force_ids, override_ids, dup_ids):
+def _plan_candidate(cand, repo, bmode_assets, safety, capture_py, dedupe_ctx, update_ids, force_ids, override_ids, dup_ids):
     """Dry-run one candidate, returning (exit_code, plan_dict, error_message)."""
     cid, kind, key = cand["id"], cand["kind"], cand["key"]
     parts = bmode_assets.validate_key(kind, key)
@@ -1576,7 +1413,7 @@ def _plan_candidate(cand, repo, bmode_assets, capture_py, dedupe_ctx, update_ids
 
     try:
         target = bmode_assets.checked(repo, [".byte-stack", kind, *parts])
-        _check_regular(target)
+        safety.check_regular(target)
         existing_bytes = target.read_bytes() if target.exists() else None
     except (OSError, ValueError) as err:
         return 2, None, str(err)
@@ -1630,7 +1467,7 @@ def cmd_write(args):
     ctx = _init_worktree(args)
     if ctx is None:
         return 2
-    repo, bmode_dir, bmode_assets, bmode_capture, capture_py, tracked, sanitizer = ctx
+    repo, bmode_dir, bmode_assets, bmode_capture, safety, capture_py, tracked, sanitizer = ctx
     tracked_map = dict(tracked)
 
     try:
@@ -1638,7 +1475,7 @@ def cmd_write(args):
     except (OSError, ValueError) as err:
         return _emit_invalid([f"invalid candidates JSON: {err}"], args.json, sanitizer)
 
-    errors = validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_capture)
+    errors = validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_capture, safety)
     approve_ids, update_ids, force_ids, override_ids, dup_ids = (
         set(args.approve), set(args.update), set(args.force), set(args.override_bundled), set(args.allow_duplicate)
     )
@@ -1663,14 +1500,14 @@ def cmd_write(args):
         return _emit_invalid(errors, args.json, sanitizer)
 
     try:
-        dedupe_ctx = build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, bmode_capture)
+        dedupe_ctx = build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, safety)
     except (DiagnosticError, OSError, ValueError) as err:
         _emit(str(err), sanitizer, stream=sys.stderr)
         return 2
 
     planned = []
     for cand in selected:
-        code, plan, err_msg = _plan_candidate(cand, repo, bmode_assets, capture_py, dedupe_ctx, update_ids, force_ids, override_ids, dup_ids)
+        code, plan, err_msg = _plan_candidate(cand, repo, bmode_assets, safety, capture_py, dedupe_ctx, update_ids, force_ids, override_ids, dup_ids)
         if code in (1, 2):
             msg = err_msg or "preflight failed"
             return _emit_invalid([msg], True, sanitizer) if (args.json and code == 1) else (_emit(msg, sanitizer, stream=sys.stderr) or code)
@@ -1718,16 +1555,15 @@ def cmd_write(args):
             validated = True
         else:
             try:
-                apply_atomic_write(repo, plan["parts"], kind, plan["rendered"], plan["executable"], plan["expected_bytes"], bmode_assets)
-            except TargetChangedError:
+                safety.write_asset(
+                    repo, [".byte-stack", kind, *plan["parts"]], plan["rendered"].encode("utf-8"), plan["expected_bytes"],
+                    lambda staged: bmode_assets.inspect_file(staged, kind), executable=kind == "scripts" and plan["executable"] is True,
+                )
+            except safety.TargetChangedError as err:
                 had_conflict = True
                 late_plan = dict(plan, status="conflict", reason=f"target changed on disk after preflight: {plan['relative_path']}")
-                target = repo / ".byte-stack" / kind / key
-                try:
-                    if target.exists() and not target.is_symlink() and stat.S_ISREG(target.lstat().st_mode):
-                        late_plan["diff"] = _unified_diff(target.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n"), plan["rendered"], plan["relative_path"], True)
-                except OSError:
-                    pass
+                if err.current is not None:
+                    late_plan["diff"] = _unified_diff(err.current.decode("utf-8", errors="replace").replace("\r\n", "\n"), plan["rendered"], plan["relative_path"], True)
                 results.append(_public_plan_item(late_plan, written=False))
                 continue
             except (DiagnosticError, OSError, ValueError) as err:
@@ -1775,14 +1611,14 @@ def cmd_write(args):
 
 
 def cmd_schema():
-    _emit(SCHEMA_PATH.read_text(encoding="utf-8"), _build_sanitizer(), end="")
+    print(SCHEMA_PATH.read_text(encoding="utf-8"), end="")
     return 0
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """Report a usage error as fixed text; argparse's own message can repeat an argument value."""
-        _emit(f"{self.format_usage()}{self.prog}: error: invalid or missing arguments (run with --help)", _build_sanitizer(), stream=sys.stderr)
+        print(f"{self.format_usage()}{self.prog}: error: invalid or missing arguments (run with --help)", file=sys.stderr)
         raise SystemExit(2)
 
 
