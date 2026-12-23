@@ -79,34 +79,10 @@ jobs:
         if: steps.prepare.outputs.release == 'true'
         run: command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
 
-      # Allowlist of test modules. Left out:
-      # - test_byte_stack_perf: waits on the load average and asserts real CPU and memory figures from a compiled
-      #   launcher, so a shared runner makes it flaky.
-      # - test_antigravity_plugin_install: a script, not a TestCase; it needs the agy CLI and exits 2 without it.
-      # - test_evals: tests the on-demand evals/ harness, which sits outside plugins/ and stays out of CI.
-      # Model CLI tests (claude, codex) inside the listed modules skip themselves when the CLI is absent.
+      # The base is origin/main, which the fetch step set to RELEASE_SHA.
       - name: Run the checks on the bump branch
         if: steps.prepare.outputs.release == 'true'
-        env:
-          PYTHONPATH: tests
-        run: >-
-          python3 -m unittest
-          test_accessibility_audit
-          test_arch_skills_distribution
-          test_byte_stack_assets
-          test_byte_stack_audit
-          test_byte_stack_capture
-          test_byte_stack_changelog
-          test_byte_stack_claims
-          test_byte_stack_distribution
-          test_byte_stack_extract
-          test_byte_stack_issue_queue
-          test_byte_stack_pr_review_status
-          test_byte_stack_release
-          test_byte_stack_report_principles
-          test_byte_stack_routing
-          test_byte_stack_run_dir_usage
-          test_byte_stack_version
+        run: bash scripts/verify.sh --ci
 
       - name: Check, merge and tag the bump PR
         if: steps.prepare.outputs.release == 'true'

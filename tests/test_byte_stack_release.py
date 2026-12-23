@@ -1062,17 +1062,10 @@ class WorkflowTests(unittest.TestCase):
     def test_prepare_runs_after_a_tag_repair(self):
         self.assertNotRegex(self.steps[self.step_index("prepare")], r"(?m)^\s+if:")
 
-
-class WorkflowAllowlistTests(unittest.TestCase):
-    def test_every_test_module_is_run_or_excluded_with_a_reason(self):
-        workflow = (ROOT / ".github/workflows/byte-stack-release.yml").read_text(encoding="utf-8")
-        listed = {line.strip() for line in workflow.splitlines() if line.strip().startswith("test_")}
-        excluded = {"test_byte_stack_perf", "test_antigravity_plugin_install", "test_evals"}
-        for name in excluded:
-            self.assertIn(f"# - {name}:", workflow, f"{name} needs a reason in the workflow")
-        modules = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
-        self.assertEqual(listed | excluded, modules)
-        self.assertFalse(listed & excluded)
+    def test_the_checks_come_from_the_verify_script_alone(self):
+        # tests/test_verify_script.py checks that the script runs every test module.
+        self.assertIn("run: bash scripts/verify.sh --ci\n", self.text)
+        self.assertNotRegex(self.text, r"\btest_\w+")
 
 
 class CliTests(unittest.TestCase):
