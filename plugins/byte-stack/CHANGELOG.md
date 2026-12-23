@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.8.2
+
+- Accept placeholders in the values of a brief. <!-- #213 -->
+
 ## 1.8.1
 
 - Add a verify script and run it on every PR. <!-- #211 -->
