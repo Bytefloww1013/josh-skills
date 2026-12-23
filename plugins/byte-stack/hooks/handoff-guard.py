@@ -21,14 +21,11 @@ One script for every event (dispatches on hook_event_name):
   UserPromptSubmit, PostToolUse  the main transcript shows a compaction since the guard armed (SessionStart didn't run, before
                                  Claude Code 2.1.323): re-arm it (delete the state), and paste the handoff
   PostToolUse                    a Bash result over HANDOFF_OUTPUT_AT bytes (default 4096; 0 turns the cap off) is cut to its first
-                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput).
-  PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A report under a
-                                 runs/ or reports/ folder with a valid ## Summary block (summary_block, as check-report.py): a
-                                 whole-file Read is narrowed to the block, and a Bash cat or sed that prints more than
-                                 REPORT_SED_LINES lines of it (or has no numeric bound) is denied. The guard suggests
-                                 check-report.py --summary when installed, or the Summary block's sed -n and Read ranges
-                                 when standalone. A leading `cd DIR &&` changes the working directory. Output sent to a file
-                                 is skipped. A pipeline takes the smallest limit only if every stage after the read is bounded.
+                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput). It is the only limit on a shell
+                                 read of a report: no command is checked for one.
+  PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A whole-file
+                                 Read of a report under a runs/ or reports/ folder with a valid ## Summary block (summary_block,
+                                 as check-report.py) is narrowed to the block.
 There is no update step and no Stop handler: a finished `-p` task never needed the compaction, and an interactive session's next
 prompt carries the notice.
 Context size is the last main-thread response's, counting only its last model iteration (an advisor call adds more; see
@@ -39,7 +36,7 @@ name the notices give) or this session's own Write or Edit made it. handoff/ is 
 newest file there is often another session's (Nov 13 2026: a parallel session's handoff-20261113-003000.md was recorded, and
 pasted back, in place of this session's 001459).
 State: ~/.claude/handoff-state/<session_id>.json. Escape hatch: delete it, or set HANDOFF_AT=0 to switch the whole guard off
-(output caps and report gate included).
+(output caps and report narrowing included).
 The byte-stack plugin (Bytefloww1013/josh-skills) ships this file as hooks/handoff-guard.py; its hooks/hooks.json runs it through hooks/guard.py,
 so every project that enables the plugin has the guard. A project may also commit a byte-identical copy at
 .claude/hooks/handoff-guard.py, registered in its .claude/settings.json (for example, where cloud sessions don't install
@@ -74,11 +71,9 @@ GIT_OK = {"status", "log", "diff", "add", "commit", "rev-parse", "show", "branch
 KEEP = 3  # handoffs kept on disk where handoff/ is gitignored or outside git (the user's rule, Oct 19 2026)
 OUTPUT_AT = 4096        # Bash result cap in bytes: first 3/4 and last 1/4 (in a Dec 4 2026 session Bash was 82% of 540 KB tool output)
 READ_LINES = 200        # Read cap in lines
-REPORT_SED_LINES = 60   # the most lines of a report with a ## Summary block a Bash read may print (sed range, head, tail)
 SUMMARY_MAX = 12        # lines in a ## Summary block, from its first non-blank line to its last (as check-report.py)
 NO_SUMMARY = "no ## Summary block"
 NOT_TEXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".ipynb"}
-CHECK_REPORT = PLUGIN_ROOT / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
 
 
 def project_root(cwd):
@@ -474,556 +469,36 @@ def report_summary(path, cwd):
     return (p, lines, block) if isinstance(block, tuple) else None
 
 
-def summary_advice(path, block):
-    import shlex
-    quoted = shlex.quote(str(path))
-    if CHECK_REPORT.is_file():
-        return (f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {quoted}. "
-                f"For more, use rg or `sed -n 'A,Bp'` of {REPORT_SED_LINES} lines or fewer.")
-    first, last = block
-    return f"sed -n '{first},{last}p' {quoted}\nOr use Read with offset={first}, limit={last - first + 1}."
-
-
-def sed_lines(script):
-    """Lines a `sed -n` script prints when every part is a numeric `N` or `N,Mp`; None when a part has no numeric bound."""
-    total = 0
-    for part in filter(None, (s.strip() for s in re.split(r"[;\n]", script))):
-        m = re.fullmatch(r"(\d+)(?:,(\d+))?p", part)
-        if not m:
-            return None
-        total += max(0, int(m.group(2) or m.group(1)) - int(m.group(1)) + 1)
-    return total
-
-
-def stream_path(word):
-    """True when word names /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N, or /proc/<anything>/fd/N, alone or inside a script
-    such as sed's `w /dev/stderr`. Inside a word the path must follow a space, =, a quote, >, < or &: after a sed delimiter, as in
-    `s#/dev/stderr#x#`, it is text. & covers the redirect >&/dev/stderr."""
-    if "/dev/" not in word and "/proc/" not in word:
-        return False
-    p = word.split("=", 1)[-1]
-    p = os.path.normpath(p[2:] if len(p) > 2 and p[0] == "-" and p[2] == "/" else p)
-    return bool(re.fullmatch(r"/{1,2}(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/.+/fd/\d+)", p)
-                or re.search(r"(?:^|[\s=\"'<>&])/(?:dev/(?:stdout|stderr|tty|fd/\d+)|proc/[^\s\"'`;|&)]+/fd/\d+)(?=$|[^A-Za-z0-9_./-])", word))
-
-
-def join_continuations(cmd):
-    """Join unquoted backslash-newline pairs. Leave text after an unescaped # for line_tokens to check for comments."""
-    if "\\" not in cmd or "\n" not in cmd:
-        return cmd
-    # Keep double-quoted continuations so line_tokens can also check each inner line for a read.
-    eol = r"\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
-    parts = [rf"'[^'{eol}]*'?",                       # single-quoted text, ended by its quote or the line break
-             rf'"(?:\\[^{eol}]|[^"\\{eol}])*\\?"?',  # double-quoted text with escapes, ended the same way
-             rf"#[^{eol}]*",                          # a comment, to the line break
-             r"\\\n",                                 # a continuation: the only match removed
-             r"\\."]                                   # any other escaped character, kept
-    return re.sub("|".join(parts), lambda m: "" if m[0] == "\\\n" else m[0], cmd)
-
-
-def procsub(word):
-    """True for shlex's token for an unquoted process substitution: >( or <(, with any more ( merged in. A quoted ">(x)" is a word."""
-    return re.fullmatch(r"[<>]\(+", word) is not None
-
-
-def strip_redirects(words, redirects=None):
-    """Return the command and stdout's last destination (file, fd, procsub, or None for no redirect).
-    shlex splits `2>` into `2` and `>`, so a lone digit before the operator is its fd."""
-    kept, stdout, i = [], None, 0
-    while i < len(words):
-        op = words[i]
-        if procsub(op):
-            return kept, "procsub"
-        if op in (">", ">>", ">|", "&>", "&>>", ">&") or (op == "<&" and kept and kept[-1] == "1"):
-            fd = kept.pop() if kept and re.fullmatch(r"\d", kept[-1]) else "1"
-            target = words[i + 1] if i + 1 < len(words) else ""
-            if procsub(target):
-                return kept, "procsub"
-            if redirects is not None:
-                redirects.append((fd, op, target))
-            if fd == "1" or op.startswith("&"):
-                stdout = (None if not target
-                          else "fd" if op == "<&" or (op == ">&" and (target.removesuffix("-").isdigit() or target == "-")) or stream_path(target)
-                          else "file")
-            i += 2
-            continue
-        kept.append(op)
-        i += 1
-    return kept, stdout
-
-
-def only_stderr_to_file(words):
-    """True when every redirection in words sends stderr (fd 2) to a file, so stdout stays in the pipe."""
-    kept, seen, i = [], False, 0
-    while i < len(words):
-        op = words[i]
-        if op in (">", ">>", ">|", "&>", "&>>", ">&", "<&"):
-            target = words[i + 1] if i + 1 < len(words) else ""
-            # As in strip_redirects, the fd is the word kept before the operator, never an earlier redirect's target.
-            if not (kept and kept[-1] == "2" and op in (">", ">>") and target and not target.startswith("&") and not procsub(target)):
-                return False
-            kept.pop()
-            seen, i = True, i + 2
-            continue
-        kept.append(op)
-        i += 1
-    return seen
-
-
-def piped_lines(words):
-    """Return 0 for counts, the line limit for head or tail, or None for an unbounded or unknown stage."""
-    if not words:
-        return None
-    name, args = words[0], words[1:]
-    if name == "wc":
-        return 0 if all(re.fullmatch(r"-[clLmw]+|--(?:bytes|chars|lines|max-line-length|words)", w) for w in args) else None
-    if name in ("rg", "grep") and args:
-        *flags, pattern = args
-        if flags and flags[-1] in ("--", "-e", "--regexp"):
-            flags.pop()
-        elif pattern.startswith("-"):
-            return None
-        count = False
-        for flag in flags:
-            if flag != "--count" and not re.fullmatch(r"-[civFwEPxsq]+", flag):
-                return None
-            count |= "c" in flag
-        return 0 if count else None
-    if name not in ("head", "tail"):
-        return None
-    if not args:
-        return 10
-    if len(args) == 2 and args[0] in ("-n", "--lines"):
-        value = args[1]
-    elif len(args) == 1:
-        arg = args[0]
-        if arg.startswith("--lines="):
-            value = arg[8:]
-        elif arg.startswith("-n"):
-            value = arg[2:]
-        elif arg.startswith("-") and arg[1:].isdecimal():
-            value = arg[1:]
-        else:
-            return None
-    else:
-        return None
-    if name == "head" and value.startswith("+"):
-        value = value[1:]
-    return int(value) if value.isdecimal() else None
-
-
-_MARKS = str.maketrans(dict.fromkeys("\\'\"$()#", "\0"))  # the characters quote_scan acts on; str.find, as a regex compiles slowly
-
-
-def quote_scan(line, quote=""):
-    """Read one line as bash quotes it, from an open quote (', " or $') or none. Returns the line as shlex should read it
-    (its comment cut: bash starts one only at an unquoted # that begins a word; each $'...' read as one plain word), the
-    part of that outside any quote that runs past the line (only there can a command name stand), and the quote still open
-    at its end."""
-    out, bare, start, i, n = [], [], 0, 0, len(line)
-    escaped = sub_end = -1  # just after an escaped character, and after the ) that closes a $( <( >( substitution
-    opened, bare_from, quote_at = [], (-1 if quote else 0), 0  # for each ( still open: whether it opened a substitution
-    marks = line.translate(_MARKS)
-    while i < n:
-        if quote:
-            s = line.find("'", i)
-            if quote != "'":  # a backslash escapes in double quotes and in $'...'
-                e = line.find("\\", i)
-                s = line.find(quote[-1], i) if quote == '"' else s
-                s = e if e >= 0 and (s < 0 or e < s) else s
-            if s < 0:
-                break
-            if line[s] == "\\":
-                i = s + 2
-                continue
-            i = s + 1
-            if quote == "$'":
-                out.append("x")
-                start = i
-            if bare_from < 0:
-                bare_from = i
-            quote = ""
-            continue
-        s = marks.find("\0", i)
-        if s < 0:
-            break
-        c, i = line[s], s + 1
-        if c == "#":
-            if s == 0 or s not in (escaped, sub_end) and line[s - 1] in " \t;&|()<>":  # it begins a word: a comment
-                out.append(line[start:s])
-                bare.append(line[bare_from:s] if bare_from >= 0 else "")
-                return "".join(out), "".join(bare), ""
-        elif c == "$" and line.startswith("'", i):
-            out.append(line[start:s])
-            i, quote, quote_at = i + 1, "$'", s
-        elif c == "(":
-            opened.append(s > 0 and s != escaped and line[s - 1] in "$<>")
-        elif c == ")":
-            sub_end = i if opened and opened.pop() else -1
-        elif c == "\\":
-            i = escaped = s + 2
-        elif c in "'\"":
-            quote, quote_at = c, s
-    if quote != "$'":
-        out.append(line[start:])
-    if bare_from >= 0:
-        bare.append(line[bare_from:quote_at] if quote else line[bare_from:])
-    return "".join(out), "".join(bare), quote
-
-
-def heredoc_bodies(lines):
-    """lines with each heredoc body and its closing delimiter emptied: bash reads them as text, not shell, wherever the
-    operator stands, also inside "$(...)". An operator in single quotes, a comment, plain double quotes, a here-string or an
-    arithmetic shift starts none."""
-    out, i, state = list(lines), 0, ""  # state: the quote a line starts in
-    while i < len(out):
-        line, words, at = out[i], [], out[i].find("<<")
-        while at >= 0:
-            j, n = at + 2, len(line)
-            if line.startswith("<", j):  # a here-string <<<
-                at = line.find("<<", j + 1)
-                continue
-            text, _, quote = quote_scan(line[:at], state)
-            if (quote in ("'", "$'") or not state and len(text) < at and "$'" not in line[:at]
-                    or quote == '"' and "$(" not in line[:at] and "`" not in line[:at]):  # in double quotes only within a substitution
-                at = line.find("<<", j)
-                continue
-            dash = line.startswith("-", j)
-            j += dash
-            while j < n and line[j] in " \t":
-                j += 1
-            word = []  # the delimiter, its quotes and backslashes removed
-            while j < n and line[j] not in " \t;&|<>()":
-                if line[j] in "'\"":
-                    end = line.find(line[j], j + 1)
-                    end = n if end < 0 else end
-                    word.append(line[j + 1:end])
-                    j = end + 1
-                elif line[j] == "\\":
-                    word.append(line[j + 1:j + 2])
-                    j += 2
-                else:
-                    word.append(line[j])
-                    j += 1
-            if word and not line[j:].lstrip(" \t").startswith(")"):  # a ) after the word: an arithmetic shift, as in $((1 << x))
-                words.append((dash, "".join(word)))
-            at = line.find("<<", j)
-        state = quote_scan(line, state)[2]
-        i += 1
-        for dash, word in words:  # a body runs to its delimiter line; with none, the << was misread and nothing is emptied
-            end = next((e for e in range(i, len(out)) if (out[e].lstrip("\t") if dash else out[e]) == word), -1)
-            if end < 0:  # bash ends a quoted body at the delimiter line even after a trailing \, which the gate has joined on
-                end = next((e for e in range(i, len(out)) if out[e].endswith(" " + word)), -1)
-            if end >= 0:
-                out[i:end + 1] = [""] * (end + 1 - i)
-                i = end + 1
-    return out
-
-
-def line_tokens(cmd, trim=True, script=False):
-    """shlex tokens for each line of cmd. First each line as shlex reads it, skipping a line it refuses. Then the readings
-    shlex misses: a # inside a word, which shlex takes for a comment, and a quote that runs onto later lines, read with
-    them up to its close (bash splits lines only at a newline). Those add reads and hide none.
-    For scripts, use only the quote-aware reading, for every command."""
-    import shlex
-
-    def lex(text, commenters="#"):
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lexer.commenters, lexer.whitespace_split = commenters, True
-        return list(lexer)
-
-    def odd(text):  # ends in a lone backslash, which shlex refuses
-        return (len(text) - len(text.rstrip("\\"))) % 2
-
-    if not script:
-        for line in cmd.splitlines():
-            if trim and odd(line):  # drop it to read the rest
-                line = line[:-1]
-            try:
-                yield lex(line)
-            except ValueError:
-                continue
-        if "cat" not in cmd and "sed" not in cmd:  # no read to find
-            return
-    lines, i = cmd.split("\n"), 0
-    if "<<" in cmd:
-        lines = heredoc_bodies(lines)
-    while i < len(lines):
-        line, k, start = lines[i], i, i
-        if script or "#" in line or "'" in line or '"' in line:
-            text, bare, quote = quote_scan(line)
-            while k + 1 < len(lines) and (quote or trim and odd(text)):
-                k += 1
-                if quote:  # bash drops a backslash-newline in double quotes, and a $'...' word is already read as x
-                    glue = quote == "$'" or quote == '"' and odd(text)
-                    if quote == '"' and glue:
-                        text = text[:-1]
-                    more, more_bare, quote = quote_scan(lines[k], quote)
-                    text += ("" if glue else "\n") + more
-                else:  # a backslash-newline after the quote closed: bash joins the next line on, inside the word before it
-                    word = text[-2:-1] not in ("", " ", "\t")
-                    more, more_bare, quote = quote_scan("x" * word + lines[k])
-                    more, more_bare = more[word:], more_bare[word:]
-                    text = text[:-1] + more
-                bare += " " + more_bare
-            if quote:  # never closed: bash refuses it, and the next line is read on its own
-                k = start
-            elif script or ((k > i or text != line or "#" in line or len(line.splitlines()) > 1)
-                            and ("cat" in bare or "sed" in bare)):
-                if odd(text):  # a command name stands only outside a quote that runs on; shlex refuses a lone backslash
-                    text = text[:-1] if trim else ""
-                try:
-                    yield lex(text, "")
-                except ValueError:
-                    pass
-        i = k + 1  # the lines a quote ran onto were read with it
-
-
-def shell_script(words):
-    """Return only the script a shell or eval runs, skipping wrapper options and their operands. The gate reads shell
-    redirects only: perl, python, node and ruby writes to stderr have an open set of forms, so they stay allowed."""
-    operands = {
-        "xargs": "-I -n -d -P -L -s -E -a --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var",
-        "env": "-u -C -S --unset --chdir --split-string",
-        "command": "", "exec": "-a", "nohup": "",
-        "time": "-f -o --format --output", "nice": "-n --adjustment",
-        "timeout": "-k -s --kill-after --signal", "stdbuf": "-o -e -i --output --error --input",
-        "sudo": "-u -g -h -p -C -D -R -T -r -t -U --user --group --host --prompt --close-from --chdir --chroot --command-timeout --role --type --other-user",
-    }
-    args = iter(words)
-    word = next(args, "")
-    while word:
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
-            word = next(args, "")
-            continue
-        name = os.path.basename(word)
-        if name == "eval":
-            parts = list(args)
-            return " ".join(parts[1:] if parts[:1] == ["--"] else parts)
-        if name in ("sh", "bash", "dash", "zsh", "ksh"):
-            command_string = False
-            for option in args:
-                if option in ("-", "--"):
-                    return next(args, "") if command_string else ""
-                if not option.startswith(("-", "+")):
-                    return option if command_string else ""
-                if option.startswith("--"):
-                    if option in ("--rcfile", "--init-file"):
-                        next(args, None)
-                else:
-                    command_string |= option.startswith("-") and "c" in option
-                    if option.endswith(("o", "O")):
-                        next(args, None)
-            break
-        if name not in operands:
-            break
-        takes_value = operands[name].split()
-        word = next(args, "")
-        while word.startswith("-"):
-            option = word
-            if option == "--":
-                word = next(args, "")
-                break
-            if name == "command" and option != "-p":  # -v and -V only describe the command
-                return ""
-            # The first flag that takes a value owns the rest of its bundle.
-            flag, sep, value = option.partition("=")
-            if not option.startswith("--"):
-                for pos, letter in enumerate(option[1:], 2):
-                    if "-" + letter in takes_value:
-                        flag, value = "-" + letter, option[pos:]
-                        sep = value
-                        break
-            if flag in takes_value:
-                if not sep:
-                    value = next(args, "")
-                if name == "env" and flag in ("-S", "--split-string"):
-                    import shlex
-                    from itertools import chain
-
-                    try:
-                        args = chain(shlex.split(value), args)
-                    except ValueError:
-                        return ""
-            word = next(args, "")
-        if name == "timeout":  # duration
-            word = next(args, "")
-    return ""
-
-
-def script_redirects(words, stdout, stderr):
-    """Track terminal access in redirect order. A duplication copies the destination at that point."""
-    redirects = []
-    plain, destination = strip_redirects(words, redirects)
-    streams = {"1": stdout, "2": stderr}
-    for fd, op, target in redirects:
-        if op in (">&", "<&") and (target.removesuffix("-").isdigit() or target == "-"):
-            streams[fd] = streams.get(target.removesuffix("-"), False)
-        else:
-            streams[fd] = stream_path(target)
-            if op.startswith("&"):
-                streams["1"] = streams["2"] = streams[fd]
-    return plain, destination == "procsub" or streams["1"], streams["2"]
-
-
-def script_leaks(words, stderr, depth=3):
-    """Check stdout redirects in each simple command, including nested shell scripts."""
-    script = shell_script(words)
-    if not script:
-        return False
-    for tokens in line_tokens(join_continuations(script), script=True):
-        command = []
-        for token in tokens + [";"]:
-            if token and set(token) <= set(";|&()"):
-                plain, stdout, child_stderr = script_redirects(command, False, stderr)
-                if stdout or any(stream_path(w) for w in plain):
-                    return True
-                if depth > 1 and script_leaks(plain, child_stderr and token != "|&", depth - 1):
-                    return True
-                command = []
-            elif command or token not in ("{", "if", "then", "else", "elif", "do", "while", "until", "!"):
-                command.append(token)
-    return False
-
-
-def report_reads(cmd, joined=False, trim=True):
-    """(kind, file, lines or None) for each `cat FILE` and `sed ... FILE` in a shell command whose output reaches the context. lines
-    is what reaches it: a `sed -n` range, or the smallest cap from piped_lines across the pipeline; None when unbounded. A read
-    whose stdout goes to a file is left out unless a stage redirects stdout to a stream, passes a stream path, or uses a substitution."""
-    if not joined:
-        cmd = join_continuations(cmd)
-    for tokens in line_tokens(cmd, trim):
-        segs, seg = [], []
-        for tok in tokens + [";"]:
-            if tok and set(tok) <= set(";|&()"):
-                # shlex splits unquoted command substitutions at the opening parenthesis.
-                substitution = tok == "(" or any("$(" in w or "`" in w or procsub(w) for w in seg)
-                while seg and (seg[0] == "rtk" or
-                               seg[0] == "command" and (len(seg) == 1 or not seg[1].startswith("-")) or
-                               "=" in seg[0] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[0])):
-                    seg = seg[1:]
-                if tok.startswith(("|(", "|&(")):  # shlex groups the pipe with the opening parenthesis
-                    segs.append((seg, tok.split("(")[0], substitution))
-                    seg = []
-                segs.append((seg, tok, substitution))
-                seg = []
-            else:
-                seg.append(tok)
-        for n, (raw_words, _, read_sub) in enumerate(segs):
-            words, stdout = strip_redirects(raw_words)
-            if not words or words[0] not in ("cat", "sed"):
-                continue
-            has_sub = read_sub
-            leaked = any(stream_path(w) for w in words)
-            if stdout == "file" and not leaked and not has_sub:
-                continue
-            limits, last, destination = [], n, None
-            # A read redirected off the pipe bypasses downstream stages, including any final file redirect.
-            while stdout is None and last + 1 < len(segs) and segs[last][1] in ("|", "|&"):
-                if last > n and destination in ("fd", "procsub"):
-                    leaked = True
-                last += 1
-                stage, separator, substitution = segs[last]
-                plain, destination = strip_redirects(stage)
-                has_sub |= substitution
-                leaked |= any(stream_path(w) for w in plain)
-                redirected = separator == "|&" or (plain != stage and not only_stderr_to_file(stage))
-                limits.append(None if redirected or substitution else piped_lines(plain))
-            if destination == "file" and not leaked and not has_sub:
-                # Only a pipeline we would otherwise skip needs a second look inside shell scripts.
-                for stage, sep, _ in segs[n + 1:last + 1]:
-                    plain, _, stderr = script_redirects(stage, sep not in ("|", "|&"), True)
-                    # Bash applies |& after the explicit redirects.
-                    if script_leaks(plain, stderr and sep != "|&"):
-                        leaked = True
-                        break
-                if not leaked:
-                    continue
-            unbounded = stdout == "procsub" or has_sub or ((stdout == "file" or destination == "file") and leaked)
-            cap = None if unbounded else (min(limits) if limits and None not in limits else None)
-            if words[0] == "cat":
-                for w in words[1:]:
-                    if not w.startswith("-"):
-                        yield "cat", w, cap
-            else:
-                quiet, inplace, scripts, files, rest = False, False, [], [], iter(words[1:])
-                for w in rest:
-                    if w in ("-n", "--quiet", "--silent"):
-                        quiet = True
-                    elif w.startswith("-i") or w.startswith("--in-place"):
-                        inplace = True
-                    elif w in ("-e", "--expression"):
-                        scripts.append(next(rest, ""))
-                    elif w.startswith("-") and not w.startswith("--"):
-                        quiet |= "n" in w[1:]
-                        inplace |= "i" in w[1:]
-                        if w.endswith("e"):
-                            scripts.append(next(rest, ""))
-                    elif not scripts:
-                        scripts.append(w)
-                    else:
-                        files.append(w)
-                if not inplace:
-                    lines = None if unbounded else (sed_lines(";".join(scripts)) if quiet else None)
-                    if not unbounded and limits:
-                        lines = cap if lines is None or cap is None else min(lines, cap)
-                    for f in files:
-                        yield "sed", f, lines
-
-
 def gate_reads(data):
-    """PreToolUse: keep reports to their summary and big files to READ_LINES. Returns True when the call is denied."""
+    """PreToolUse: keep reports to their summary and big files to READ_LINES."""
     tool, inp, cwd = data.get("tool_name", ""), data.get("tool_input") or {}, data.get("cwd") or os.getcwd()
-    if tool == "Bash":
-        cmd = str(inp.get("command", ""))
-        if not any(k in cmd for k in ("cat", "sed", "'", '"', "\\")):
-            return False
-        joined = join_continuations(cmd)
-        # The joined command, and when the join changed it, each line on its own as main read it. A join can turn a read into an
-        # argument of a wrapper the gate does not model, such as `time`, `timeout` or a backtick command, so a read found
-        # either way is gated.
-        for text, trim in [(joined, True)] + ([(cmd, False)] if joined != cmd else []):
-            here = cwd
-            lead = text.lstrip().startswith("cd") and re.match(r"\s*cd\s+('[^']*'|\"[^\"]*\"|[^\s;&|()]+)\s*&&", text)  # `cd DIR && ...`: paths after it are DIR's
-            if lead:
-                import shlex
-                here, text = str(Path(cwd, os.path.expanduser(shlex.split(lead.group(1))[0]))), text[lead.end():]
-            for kind, f, lines in report_reads(text, joined=True, trim=trim):
-                found = report_summary(f, here)
-                if found and (lines is None or lines > REPORT_SED_LINES):
-                    what = (("a whole-file cat" if kind == "cat" else "a sed read with no line limit") if lines is None
-                            else f"a {lines}-line {'sed range' if kind == 'sed' else 'read'}")
-                    return deny(f"{found[0]} is a report with a ## Summary block, and {what} of it would fill the context. Read the summary: "
-                                f"{summary_advice(found[0], found[2])}")
-        return False
     if tool != "Read" or not inp.get("file_path"):
-        return False
+        return
     path = Path(str(inp["file_path"])).expanduser()
     if inp.get("pages") or path.suffix.lower() in NOT_TEXT:
-        return False
+        return
     found = report_summary(path, cwd)
     if found and inp.get("offset") is None and inp.get("limit") is None:
         first, last = found[2]
         say("PreToolUse", f"The handoff guard narrowed this Read of a report to its ## Summary block (lines {first}-{last} of {len(found[1])}). "
             "Read other sections with offset and limit.", updatedInput={**inp, "offset": first, "limit": last - first + 1})
-        return False
+        return
     cap = env_switch("HANDOFF_OUTPUT_AT", OUTPUT_AT)
     limit = inp.get("limit")
     if not cap or (isinstance(limit, int) and limit <= READ_LINES):
-        return False
+        return
     try:
         p = path if path.is_absolute() else Path(cwd, path)
         if p.stat().st_size > 50_000_000:
-            return False
+            return
         with open(p, "rb") as f:
             total = sum(1 for _ in f)
     except OSError:
-        return False
+        return
     start = inp.get("offset") if isinstance(inp.get("offset"), int) else 1
     if total - max(start, 1) + 1 > READ_LINES:
         say("PreToolUse", f"The handoff guard capped this Read at {READ_LINES} lines (the file has {total}). Read further with offset, "
             "or search with Grep or rg. HANDOFF_OUTPUT_AT=0 turns the cap off.", updatedInput={**inp, "limit": READ_LINES})
-    return False
 
 
 def bash_allowed(cmd):
@@ -1111,7 +586,8 @@ def main():
     state = json.loads(sfile.read_text()) if sfile.exists() else {"status": "off"}
 
     if event == "PreToolUse":
-        if gate_reads(data) or state["status"] != "pending":
+        gate_reads(data)
+        if state["status"] != "pending":
             return
         if root is None:
             root, is_git = project_root(proj_dir)

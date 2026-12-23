@@ -5,7 +5,7 @@ pruning and the paste-back working.
 
 Also: handoffs from other sessions sharing handoff/ are never recorded, end the pending state or get pruned while live.
 Also: delegate calls (Task, Agent, MCP delegate tools) change neither the handoff point nor what the guard allows, the Bash
-and Read output caps, and the report-read gate.
+and Read output caps (the Bash one also covers a shell read of a report), and the narrowing of a report Read.
 
 Usage: python3 check-handoff-guard.py [HOOK]
   HOOK  the handoff-guard.py to run (default: the one beside this file), e.g. a project's .claude/hooks/handoff-guard.py copy
@@ -15,14 +15,13 @@ settings shaped like the real ones (modelSettings: 150000 for one 1M-default mod
 model, a 200k legacy model and an unknown model are left out, to get their model's own window),
 so no live session's state or settings are read or changed. Prints one PASS/FAIL line per check; exits 0 only if all pass.
 """
-import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
 if sys.argv[1:2] in (["-h"], ["--help"]):
     sys.exit(print(__doc__.strip()))
 HOOK = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).with_name("handoff-guard.py")).resolve()
-CHECK_REPORT = HOOK.parent.parent / "skills" / "bmode" / "references" / "briefs" / "check-report.py"
 RESERVE = 33_000  # Claude Code autocompacts at window - min(maxOutputTokens, 20000) - 13000
 WINDOWS = {"claude-opus-5-5": 335_000, "claude-fable-5-2": 335_000, "claude-sonnet-5-5": 150_000}  # named by the sample user settings
 DEFAULTS = {"claude-haiku-5-5": 1_000_000, "claude-haiku-4-5-20251001": 200_000, "claude-model-1": 200_000}  # left out: their model's own window
@@ -541,7 +540,7 @@ for label, inp, env in (("a 2-line file", {"file_path": str(small)}, None), ("li
     out, err = run("PreToolUse", "check-read", env=env, tool_name="Read", tool_input=inp)
     check(f"read cap: {label} is left alone", out is None and not err, err or out)
 
-# The report gate: a report under runs/ with a ## Summary block is read through its summary.
+# The report gate: a whole-file Read of a report under runs/ with a ## Summary block is narrowed to the block.
 runs = project / "runs" / "task"
 runs.mkdir(parents=True)
 report = runs / "report.md"
@@ -556,13 +555,14 @@ if len(sys.argv) == 1:
     source = hooks / HOOK.name
     cache = home / "cache"
     cache_env = {"XDG_CACHE_HOME": str(cache), "PYTHONDONTWRITEBYTECODE": ""}
-    for event, command in (("PreToolUse", "cat runs/task/report.md"), ("PreToolUse", "pwd"), ("PostToolUse", "pwd")):
-        fields = dict(tool_name="Bash", tool_input={"command": command})
+    for event, tool, inp in (("PreToolUse", "Read", {"file_path": "runs/task/report.md"}), ("PreToolUse", "Bash", {"command": "pwd"}),
+                             ("PostToolUse", "Bash", {"command": "pwd"})):
+        fields = dict(tool_name=tool, tool_input=inp)
         direct = run_raw(event, "check-launcher", hook=source, **fields)
         launched = run_raw(event, "check-launcher", cache_env, hook=launcher, **fields)
-        check(f"guard.py matches the standalone guard on {event} {command}", launched == direct, (launched, direct))
+        check(f"guard.py matches the standalone guard on {event} {tool}", launched == direct, (launched, direct))
         blocked = run_raw(event, "check-launcher", {"XDG_CACHE_HOME": str(report)}, hook=launcher, **fields)
-        check(f"guard.py works without a writable cache on {event} {command}", blocked == direct, (blocked, direct))
+        check(f"guard.py works without a writable cache on {event} {tool}", blocked == direct, (blocked, direct))
     check("guard.py caches the guard outside the hooks folder",
           any(cache.rglob("handoff-guard.*.pyc")) and not (hooks / "__pycache__").exists())
     check("guard.py caches only the guard, not the modules it imports",
@@ -582,381 +582,6 @@ if len(sys.argv) == 1:
     updated = run_raw("PostToolUse", "check-launcher", cache_env, hook=launcher, tool_name="Bash", tool_input={"command": "pwd"})
     check("guard.py runs the updated source after a cache hit", updated == (0, "updated\n", ""), updated)
 
-if CHECK_REPORT.is_file():
-    summary = f"python3 {shlex.quote(str(CHECK_REPORT))} --summary {shlex.quote(str(report))}"
-    advice = (summary,)
-else:
-    summary = f"sed -n '5,8p' {shlex.quote(str(report))}"
-    advice = (summary, "Read", "offset=5", "limit=4")
-for label, cmd in (("a whole-file cat", f"cat {report}"), ("a relative cat (resolved from cwd)", "cat runs/task/report.md"),
-                   ("an 80-line sed range", "sed -n '1,80p' runs/task/report.md"), ("a sed read with no line limit", "sed -n '/Summary/,$p' runs/task/report.md"),
-                   ("a sed without -n", "sed 's/a/b/' runs/task/report.md"), ("a cat after `cd DIR &&`", "cd runs && cat task/report.md"),
-                   ("a cat after a quoted `cd`", "cd 'runs/task' && cat report.md"), ("a cat with only stderr redirected", "cat runs/task/report.md 2>/dev/null"),
-                   ("a cat with stderr sent to stdout", "cat runs/task/report.md 2>&1"), ("an 80-line sed sent to stderr", "sed -n '1,80p' runs/task/report.md >&2"),
-                   ("a cat sent to stderr", "cat runs/task/report.md >&2"),
-                   ("a cat sent to stderr before head and tail", "cat runs/task/report.md >&2 | head -80 | tail -20"),
-                   ("a cat with explicit stdout sent to stderr", "cat runs/task/report.md 1>&2 | head -80 | tail -20"),
-                   ("a cat with fd 2 moved to stdout", "cat runs/task/report.md 1>&2- | head -20"),
-                   ("a cat with fd 2 copied onto fd 1", "cat runs/task/report.md 1<&2 | head -20"),
-                   ("a redirect before cat", ">&2 cat runs/task/report.md | tail -20"),
-                   ("a redirect before the report path", "cat 1>&2 runs/task/report.md | wc -l"),
-                   ("a cat sent to stderr after a file redirect", "cat runs/task/report.md > /dev/null >&2"),
-                   ("a cat sent to stderr before a file sink", "cat runs/task/report.md >&2 | head -20 > /dev/null"),
-                   ("an 80-line sed sent to stderr before tail", "sed -n '1,80p' runs/task/report.md >&2 | head -80 | tail -20"),
-                   ("a cat piped into head -n 100", "cat runs/task/report.md | head -n 100"), ("a cat piped into tail -n +5", "cat runs/task/report.md | tail -n +5"),
-                   ("head -80 followed by cat", "cat runs/task/report.md | head -80 | cat"),
-                   ("a short tail between sort and cat", "cat runs/task/report.md | head -80 | sort | tail -30 | cat"),
-                   ("tee before a short head", "cat runs/task/report.md | tee /dev/stderr | head -20"),
-                   ("xargs after a short head", "cat runs/task/report.md | head -20 | xargs cat"),
-                   ("sed after a short head", "cat runs/task/report.md | head -20 | sed p"),
-                   ("grep after a short head", "cat runs/task/report.md | head -20 | grep detail"),
-                   ("a command substitution in a count", 'cat runs/task/report.md | rg -c "$(cat other)"'),
-                   ("a count with no pattern", "cat runs/task/report.md | grep -Ec"),
-                   ("a count with an extra file", "cat runs/task/report.md | rg -c detail runs/task/report.md"),
-                   ("a file listing after a count flag", "cat runs/task/report.md | rg -c --files"),
-                   ("help after a count flag", "cat runs/task/report.md | grep -c --help"),
-                   ("a search with flags but no count", "cat runs/task/report.md | grep -Ei detail"),
-                   ("a substitution before head", 'cat runs/task/report.md | X="$(cat other)" head -20'),
-                   ("a short sed range piped into sed", "sed -n '1,20p' runs/task/report.md | sed p"),
-                   ("a subshell without a space", "cat runs/task/report.md | head -20 |(cat)"),
-                   ("a subshell", "cat runs/task/report.md | (cat)"),
-                   ("a subshell after a short head", "cat runs/task/report.md | head -20 | (cat)"),
-                   ("a consumer on the next line", "cat runs/task/report.md |\n  wc -l"),
-                   ("head sent to stderr", "cat runs/task/report.md | head -80 >&2"),
-                   ("head sent to stderr before tail", "cat runs/task/report.md | head -80 >&2 | tail -20"),
-                   ("head with stderr sent to stdout", "cat runs/task/report.md | head -20 2>&1 | tail -20"),
-                   ("head with stdout and stderr sent to a file then piped", "cat runs/task/report.md | head -80 2>/dev/null >&2 | tail -20"),
-                   ("head with stdout redirected after a stderr file named 2", "cat runs/task/report.md | head -999 2>2 >/proc/$$/fd/1 | tail -20"),
-                   ("head with stdout appended after a stderr file named 2", "cat runs/task/report.md | head -999 2>>2 >/dev/stderr | tail -20"),
-                   ("a grep count with -e but no pattern", "cat runs/task/report.md | grep -c -e"),
-                   ("a grep -e search without a count", "cat runs/task/report.md | grep -e detail"),
-                   ("a grep count with -e and an extra file", "cat runs/task/report.md | grep -c -e detail other.md"),
-                   ("an rg count with --regexp and an extra file", "cat runs/task/report.md | rg -c --regexp detail other.md"),
-                   ("head with both streams piped", "cat runs/task/report.md | head -20 |& tail -20"),
-                   ("a count sent to stderr", "cat runs/task/report.md | wc -l >&2"),
-                   ("an unsupported head flag", "cat runs/task/report.md | head -q -20"),
-                   ("an unsupported trailing flag", "cat runs/task/report.md | tail -20 -z"),
-                   ("a byte count", "cat runs/task/report.md | head -c 20"),
-                   ("a second limit", "cat runs/task/report.md | head -n 20 -n 80"),
-                   ("a conditional tail", "cat runs/task/report.md | head -80 && tail -20"),
-                   ("a short tail in a separate command", "cat runs/task/report.md | head -80; tail -20"),
-                   ("a cat piped into rg without -c", "cat runs/task/report.md | rg detail"), ("a cat piped into sort", "cat runs/task/report.md | sort"),
-                   ("tee to /dev/stderr before a file-written head", "cat runs/task/report.md | tee /dev/stderr | head -20 > /tmp/out.txt"),
-                   ("tee to /dev/tty before a file-written head", "cat runs/task/report.md | tee /dev/tty | head -20 > /tmp/out.txt"),
-                   ("tee to /dev/fd/2 before a file-written head", "cat runs/task/report.md | tee /dev/fd/2 | head -20 > /tmp/out.txt"),
-                   ("tee to /proc/self/fd/2 before a file-written head", "cat runs/task/report.md | tee /proc/self/fd/2 | head -20 > /tmp/out.txt"),
-                   ("head sent to stderr before a file-written tail", "cat runs/task/report.md | head -80 >&2 | tail -20 > /dev/null"),
-                   ("head with 1>&2 before a file-written tail", "cat runs/task/report.md | head -80 1>&2 | tail -20 > /dev/null"),
-                   ("head with 1>/dev/stderr before a file-written tail", "cat runs/task/report.md | head -80 1>/dev/stderr | tail -20 > /tmp/out.txt"),
-                   ("cat joined with |& through tee /dev/stderr to a file", "cat runs/task/report.md |& tee /dev/stderr | head -20 > /tmp/out.txt"),
-                   ("cat with plain /dev/stdout arg and file redirect", "cat runs/task/report.md /dev/stdout > /dev/null"),
-                   ("cat redirected to /dev/stderr", "cat runs/task/report.md > /dev/stderr"),
-                   ("cat redirected to /dev/stdout", "cat runs/task/report.md > /dev/stdout"),
-                   ("cat redirected to /dev/tty", "cat runs/task/report.md > /dev/tty"),
-                   ("cat redirected to /dev/fd/1", "cat runs/task/report.md > /dev/fd/1"),
-                   ("cat redirected to /proc/$$/fd/2", "cat runs/task/report.md > /proc/$$/fd/2"),
-                   ("sort redirected to /dev/stderr", "cat runs/task/report.md | sort > /dev/stderr"),
-                   ("head with stdout sent to /dev/stderr", "cat runs/task/report.md | head -20 > /dev/stderr"),
-                   ("head -80 with stderr sent to /dev/stderr", "cat runs/task/report.md | head -80 2>/dev/stderr"),
-                   ("cat redirected to a process substitution", "cat runs/task/report.md > >(cat)"),
-                   ("cat redirected to a process substitution containing a file redirect", "cat runs/task/report.md > >(cat > /dev/null)"),
-                   ("cat appended to a process substitution", "cat runs/task/report.md >> >(cat)"),
-                   ("cat with &> to a process substitution", "cat runs/task/report.md &> >(cat)"),
-                   ("head redirected to a process substitution", "cat runs/task/report.md | head -20 > >(sed 'p;p;p;p;p')"),
-                   ("short sed redirected to a process substitution", "sed -n '1,20p' runs/task/report.md > >(sed 'p;p;p;p;p')"),
-                   ("tee with a process substitution containing a file redirect", "cat runs/task/report.md | tee >(cat > /dev/null)"),
-                   ("tee with a process substitution containing a piped file redirect", "cat runs/task/report.md | tee >(cat | tail -5 > /tmp/out.txt)"),
-                   ("short sed piped to tee with a process substitution", "sed -n '1,20p' runs/task/report.md | tee >(cat > /dev/null)"),
-                   ("cat with an input process substitution containing a file redirect", "cat runs/task/report.md <(true > /dev/null)"),
-                   ("cat with a backtick substitution containing a file redirect", "cat runs/task/report.md `true > /dev/null`"),
-                   ("cat redirected to a quoted command substitution", 'cat runs/task/report.md > "$(printf \'/dev/%s\' stderr)"'),
-                   ("cat redirected to an unquoted command substitution", "cat runs/task/report.md > $(printf /dev/stderr)"),
-                   ("head with a command substitution before a file redirect", 'cat runs/task/report.md | head -20 "$(cat runs/task/report.md >&2)" > /dev/null'),
-                   ("head redirected to a quoted command substitution", 'cat runs/task/report.md | head -20 > "$(printf \'/dev/%s\' stderr)"'),
-                   ("a cat continued onto an unbounded pipe", "cat runs/task/report.md \\\n  | cat"),
-                   ("a CRLF-continued cat onto an unbounded pipe", "cat runs/task/report.md \\\r\n  | cat"),
-                   ("a short head continued onto an unbounded sed", "cat runs/task/report.md | head -20 \\\n  | sed 'p;p;p;p;p'"),
-                   ("head -80 continued onto tail -80", "cat runs/task/report.md | head -80 \\\n  | tail -80"),
-                   ("a trailing pipe without a backslash before cat", "cat runs/task/report.md | head -20 |\n  cat"),
-                   ("a cat after an escaped backslash line ending", "echo ok\\\\\ncat runs/task/report.md"),
-                   ("a cat after a comment ending in a backslash", "# note \\\ncat runs/task/report.md"),
-                   ("a cat after an inline comment ending in a backslash", "echo ok # note \\\ncat runs/task/report.md"),
-                   ("a cat after a CRLF inline comment ending in a backslash", "echo ok # note \\\r\ncat runs/task/report.md"),
-                   ("a cat after a continued line into a comment ending in a backslash", "echo \\\n# comment \\\ncat runs/task/report.md"),
-                   ("a cat after an inline comment on an allowed sed", "sed -n '1,20p' runs/task/report.md # note \\\ncat runs/task/report.md"),
-                   ("a cat after a quoted arg and inline comment ending in a backslash", "echo 'x' # \\\ncat runs/task/report.md"),
-                   ("a cat after a single-quoted backslash newline", "echo 'a\\\n'\ncat runs/task/report.md"),
-                   ("a cat after a double-quoted backslash newline", 'echo "a\\\n"\ncat runs/task/report.md'),
-                   ("a single-quoted hash continued onto cat", "cat runs/task/report.md | grep '#' \\\n| cat"),
-                   ("a double-quoted hash continued onto cat", 'cat runs/task/report.md | grep "#" \\\n| cat'),
-                   ("a cat piped after a continued $#", "echo $# \\\n| cat runs/task/report.md"),
-                   ("a cat after a continued ${#x}", "echo ${#x} \\\n; cat runs/task/report.md"),
-                   ("a cat after a continued mid-word hash", "echo a#b \\\n&& cat runs/task/report.md"),
-                   ("a sed after a continued single quote across lines", "python3 -c 'a\nb' \\\n; sed -n '1,200p' runs/task/report.md"),
-                   ("a cat after a continued double quote across lines", 'echo "a\nb" \\\n&& cat runs/task/report.md'),
-                   ("a cat ending in a lone backslash", "cat runs/task/report.md \\"),
-                   ("a cat continued after time", "time \\\ncat runs/task/report.md"),
-                   ("a sed continued after timeout", "timeout 5 \\\n  sed -n '1,200p' runs/task/report.md"),
-                   ("a cat continued after a backtick command", "`true` \\\ncat runs/task/report.md"),
-                   ("a cat after a backslash CRLF, which bash does not join", "echo x \\\r\ncat runs/task/report.md"),
-                   ("a cat after a vertical tab in a continued quote", "echo 'a\x0bb' \\\n; cat runs/task/report.md"),
-                   ("a cat after a line separator in a continued quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md'),
-                   ("a cat with a quoted >( word before the report", 'cat ">(foo)" runs/task/report.md'),
-                   ("a continued cat after a heredoc with an apostrophe", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md \\\n| cat"),
-                   ("a cat into a process substitution with a nested parenthesis", "cat runs/task/report.md > >((cat))"),
-                   ("a sed into a nested process substitution that repeats lines", "sed -n '1,20p' runs/task/report.md > >((sed 'p;p;p;p;p'))"),
-                   ("a cat continued at a CRLF onto a null redirect", "cat runs/task/report.md \\\r\n  > /dev/null"),
-                   ("a cat continued at a CRLF onto a short head", "cat runs/task/report.md \\\r\n| head -20"),
-                   ("a continued cat after a vertical tab in a quote", "echo 'a\x0bb' \\\n&& cat runs/task/report.md \\\n  | cat"),
-                   ("a continued cat to stderr after a line separator in a quote", 'echo "a\u2028b" \\\n&& cat runs/task/report.md \\\n| tee /dev/stderr > /dev/null'),
-                   ("a cat through a sed that writes to /dev/stderr, then to a file", "cat runs/task/report.md | sed -n 'w /dev/stderr' > /tmp/out.txt"),
-                   ("a cat through sh -c to /dev/stderr, then to a file", "cat runs/task/report.md | sh -c 'cat >/dev/stderr' > /tmp/out.txt"),
-                   ("a cat through sh -c to >&/dev/stderr, then to a file", "cat runs/task/report.md | sh -c 'cat >&/dev/stderr' > /tmp/out.txt"),
-                   *((f"a report piped through {stage}", f"cat runs/task/report.md | {stage} > o.txt") for stage in (
-                       "sh -c 'cat >&2'",
-                       "bash -c 'cat 1>&2'",
-                       "sh -c -- 'cat >&2'",
-                       "sh -c -e 'cat >&2'",
-                       "bash -c -e 'cat >&2'",
-                       "bash -c -o pipefail 'cat >&2'",
-                       "sh -c - 'cat >&2'",
-                       "sh +e -c 'cat >&2'",
-                       "bash -co pipefail 'cat >&2'",
-                       "timeout -vs KILL 5 sh -c 'cat >&2'",
-                       "stdbuf -oL sh -c 'cat >&2'",
-                       "bash -c -- 'cat 1>&2'",
-                       "env -iu FOO bash -c 'cat 1>&2'",
-                       "sh -c 'cat >&2' 2>&1",
-                       "bash -c 'cat > >(cat >&2)'",
-                       "sh -c 'cat >&2 >&1'",
-                       "sh -c 'cat 1>&2'",
-                       "sh -c 'cat >&2-'",
-                       "sh -c 'cat 1<&2'",
-                       "sh -c 'echo a#b; tr a a >&2'",
-                       "sh -c 'echo $#; tee >&2'",
-                       'sh -c \'echo "a\nb"; tee >&2\'',
-                       'sh -c \'{ sh -c "cat >&2"; }\'',
-                       'sh -c \'if true; then sh -c "cat >&2"; fi\'',
-                       'env -S "sh -c \'cat >&2\'"',
-                       'env -S"sh -c \'cat >&2\'"',
-                       'env --split-string="sh -c \'cat >&2\'"',
-                       'eval -- "sh -c \'cat >&2\'"',
-                       'env --split-string "bash -c \'cat 1>&2\'"',
-                       "xargs -0I {} sh -c 'echo {} >&2'",
-                       "xargs -rI {} sh -c 'echo {} >&2'",
-                       "xargs -I{} sh -c 'echo {} >&2'",
-                       'xargs -0n 1 sh -c \'echo "$1" >&2\' _',
-                       'xargs -n1 sh -c \'echo "$1" >&2\' _',
-                       "/bin/sh -ec 'cat >&2'",
-                       "eval 'cat >&2'",
-                       "eval cat '>&2'",
-                       'xargs -0 sh -c \'echo "$0" >&2\'',
-                       "xargs -I {} sh -c 'echo {} >&2'",
-                       "env FOO=1 bash -c 'cat 1>&2'",
-                       'sh -c "sh -c \'cat >&2\'"',
-                       "command -p sh -c 'cat >&2'",
-                       "timeout 5 sh -c 'cat >&2'",
-                       "nice -n 2 stdbuf -o L dash -c 'cat >&2-'",
-                       "sudo -u user nohup ksh -c 'cat 1<&2'",
-                       "time exec zsh -xc 'cat; echo done >&2'",
-                   )),
-                   ("a cat that keeps stdout", "cat runs/task/report.md >&1"),
-                   ("a shell writing to the terminal", "cat runs/task/report.md | sh -c 'cat > /dev/tty' &> o.txt"),
-                   ("a cat through an awk print to /dev/stderr, then to a file", "cat runs/task/report.md | awk '{print > \"/dev/stderr\"}' > /tmp/out.txt"),
-                   ("a continued cd before cat", "cd runs \\\n&& cat task/report.md"),
-                   ("a carriage return inside a quoted sed argument", "sed -n '1,200p' runs/task/report.md 'a\rb'"),
-                   ("a cat after a multiline ANSI-C string", "echo $'a\nb' | cat runs/task/report.md"),
-                   ("a multiline sed script with an unbounded print", "sed -n '1,20p\np' runs/task/report.md"),
-                   # bash starts a comment only at a # that begins a word (#179).
-                   ("a hash after command substitution", 'echo $(echo hi)#b | cat runs/task/report.md'),
-                   ("a hash after an escaped parenthesis", 'echo \\(#b | cat runs/task/report.md'),
-                   ("a hash after a quoted substitution", 'echo $(echo "a")#b | cat runs/task/report.md'),
-                   ("a hash after arithmetic", 'echo $((1+1))#b | cat runs/task/report.md'),
-                   ("a hash after input substitution", 'echo <(true)#b | cat runs/task/report.md'),
-                   ("a hash after output substitution", 'echo >(true)#b | cat runs/task/report.md'),
-                   ("an escaped ANSI-C apostrophe", "echo $'\\'' | cat runs/task/report.md"),
-                   ("a commented cap", 'cat runs/task/report.md # | head -5'),
-                   ("a commented redirect", 'cat runs/task/report.md # > /dev/null'),
-                   ("a mid-word hash before cat", 'cat runs/task/report.md a#b | cat'),
-                   ("a positional count before cat", 'cat runs/task/report.md $# | cat'),
-                   ("a parameter length before cat", 'cat runs/task/report.md ${#x} | cat'),
-                   ("a second read after a capped multiline sed", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5; cat runs/task/report.md"),
-                   ("a long multiline sed script", "sed -n '1,200p\n' runs/task/report.md"),
-                   ("a multiline sed after a heredoc", "cat <<E > /dev/null\ndon't\nE\nsed -n '1,200p' runs/task/report.md 'a\nb'"),
-                   ("a multiline cat after a heredoc", 'cat <<E > /dev/null\ndon\'t\nE\ncat runs/task/report.md "a\nb"'),
-                   ("a quote on the line after a heredoc body", "cat <<E\ndon't\nE\necho 'a\nb'; cat runs/task/report.md"),
-                   ("a hash before a cat after a quoted << with no delimiter", 'echo "$(date) <<E"\necho $# | cat runs/task/report.md'),
-                   ("a multiline cat after a heredoc opened on a quote's last line",
-                    "echo 'a\nb' && cat <<EOF > /dev/null\ndon't\nEOF\ncat runs/task/report.md 'c\nd'"),
-                   ("a cat after a comment that ends in a backslash", "echo 'a\nb' # note \\\necho 'x\ny'; cat runs/task/report.md"),
-                   ("a cat after two multiline quotes joined by a backslash", "echo 'a\nb' \\\n\"c\nd\" | cat runs/task/report.md"),
-                   ("two short multiline sed ranges over the cap", "sed -n '1,40p\n41,70p' runs/task/report.md"),
-                   ("a multiline cat after a tabbed heredoc", "cat <<-E\n\tdon't\n\tE\ncat runs/task/report.md 'a\nb'"),
-                   ("a multiline cat after a single-quoted delimiter", "cat <<'E'\ndon't\nE\ncat runs/task/report.md 'a\nb'"),
-                   ("a multiline cat after a double-quoted delimiter", 'cat <<"E"\ndon\'t\nE\ncat runs/task/report.md \'a\nb\''),
-                   ("a hash before a cat after a quoted heredoc operator", "echo '<<E'\necho $# | cat runs/task/report.md\nE"),
-                   ("a hash before a cat after a here-string", 'cat <<<E\necho $# | cat runs/task/report.md\nE'),
-                   ("a hash before a cat after a shift", 'echo $((1 << 2))\necho $# | cat runs/task/report.md\n2'),
-                   ("a multiline sed after a shift by a name", "echo $((1 << E))\nsed -n '1,200p' runs/task/report.md 'a\nb'\nE"),
-                   ("a cat after a heredoc in a double-quoted substitution with a lone quote",
-                    'echo "$(cat <<\'EOF\'\nhi "there\nEOF\n)" | cat runs/task/report.md'),
-                   ("a multiline cat after time and a continuation", 'time \\\n  cat runs/task/report.md "a\nb"'),
-                   ("a cat after time, a continuation and a multiline echo", 'time \\\n  echo "a\nb" | cat runs/task/report.md'),
-                   *((f"a quoted {sep!r} in sed", f"sed -n '1,200p' runs/task/report.md 'a{sep}b'")
-                     for sep in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
-                   *((f"a hash after {sep!r}", f"echo a{sep}#b | cat runs/task/report.md")
-                     for sep in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
-                   ("a vertical tab in a cat argument", "cat runs/task/report.md 'a\vb'"),
-                   ("a cat piped after $# on the same line", "echo $# | cat runs/task/report.md"),
-                   ("a cat piped after ${#x} on the same line", "echo ${#x} | cat runs/task/report.md"),
-                   ("a cat piped after a mid-word hash on the same line", "echo a#b | cat runs/task/report.md"),
-                   ("a cat piped after a hash that follows a quote", 'echo "a"#b | cat runs/task/report.md'),
-                   ("a cat piped after a hash that follows an escaped space", "echo \\ #b | cat runs/task/report.md"),
-                   ("a cat piped after a quoted hash", "echo '#' | cat runs/task/report.md"),
-                   ("a cat piped after an escaped hash", "echo \\# | cat runs/task/report.md"),
-                   ("a cat on the line after a comment that follows ;", "echo a;# note\ncat runs/task/report.md"),
-                   # A quote that runs onto later lines holds one word; the read before it still runs (#179).
-                   ("a sed whose quoted argument runs onto the next line", "sed -n '1,200p' runs/task/report.md 'a\nb'"),
-                   ("a cat whose double-quoted argument runs onto the next line", 'cat runs/task/report.md "a\nb"'),
-                   ("a multi-line quoted argument piped into cat", "sed -n '1,200p' runs/task/report.md 'a\nb' | cat"),
-                   ("a multi-line quoted argument continued onto cat", "sed -n '1,200p' runs/task/report.md 'a\nb' \\\n| cat"),
-                   ("a multi-line quote before a cat on the same line", "echo 'a\nb'; cat runs/task/report.md"),
-                   ("a cat on the line after a multi-line quote", "echo 'a\nb'\ncat runs/task/report.md"),
-                   ("a cat on the line after a quote that never closes", "echo 'a\ncat runs/task/report.md"),
-                   # Read each line even if it could be heredoc text or contain an unfinished quote.
-                   ("a literal cat in a heredoc", 'cat <<E\ncat runs/task/report.md\nE'),
-                   ("a cat between heredoc lines with apostrophes", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md\necho it's")):
-    out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
-    reason = hso(out).get("permissionDecisionReason", "")
-    check(f"report gate: {label} is denied with summary advice", denied(out) and all(part in reason for part in advice) and not err, err or out)
-for label, c in (("a 40-line sed range", "sed -n '1,40p' runs/task/report.md"), ("two short sed ranges", "sed -n '1,30p;40,60p' runs/task/report.md"),
-                 ("the summary command the deny names", summary), ("a report without ## Summary", "cat runs/task/plain.md"),
-                 ("a cat written to a file", "cat runs/task/report.md > /dev/null"), ("a file outside runs/", f"cat {project / '.gitignore'}"),
-                 ("a cat appended to a file", "cat runs/task/report.md >> /tmp/x"), ("a cat with stdout (1>) to a file", "cat runs/task/report.md 1>/tmp/x"),
-                 ("a cat with both streams to a file", "cat runs/task/report.md &>/tmp/x"), ("a 40-line sed after `cd DIR &&`", "cd runs && sed -n '1,40p' task/report.md"),
-                 ("a cat piped into wc -l", "cat runs/task/report.md | wc -l"), ("a cat piped into head -n 20", "cat runs/task/report.md | head -n 20"),
-                 ("a cat piped into head -5", "cat runs/task/report.md | head -5"), ("a cat piped into tail -n 60", "cat runs/task/report.md 2>/dev/null | tail -n 60"),
-                 *((f"a report piped through {stage}", f"cat runs/task/report.md | {stage} > o.txt") for stage in (
-                     "rg 'use >&2'",
-                     'sh -c "echo \'use >&2\'"',
-                     "sh -c 'cat 2>&1'",
-                     "sh -c 'cat'",
-                     "sh -c 'head -5'",
-                     "sh -c 'cat' ignored '>&2'",
-                     "sh -c 'cat >&1'",
-                     "sh -c 'cat 1>&1'",
-                     "sh -c 'cat >&-'",
-                     'sh -c \'echo "line1\nuse >&2\nline3"; cat\'',
-                     "sh -c 'cat <<EOF\nuse >&2\nEOF\ncat'",
-                     "sh -c 'cat # >&2'",
-                     "bash -c 'echo ok >&1; cat'",
-                     "sh -- -c 'cat >&2'",
-                     'eval "echo \'use >&2\'"',
-                     "rg sh -c 'cat >&2'",
-                 )),
-                 *((f"a shell with stderr captured by {sink}", f"cat runs/task/report.md | sh -c '{script}' {sink}")
-                   for script in ("cat >&2", "echo done >&2; cat")
-                   for sink in ("> o.txt 2>&1", "&> o.txt", "&>> o.txt", "2>/dev/null > o.txt",
-                                "2> err > o.txt", "2>> err > o.txt", "|& cat > o.txt")),
-                 # Known limits: the gate reads shell redirects only, so other languages' stderr writes stay allowed. A
-                 # script on sh's own stdin (here-string or heredoc) replaces the piped report, so nothing leaks there.
-                 *((f"a report piped into {stage} (shell redirects only)", f"cat runs/task/report.md | {stage} > o.txt") for stage in (
-                     "perl -pe 'print STDERR $_'",
-                     "python3 -c 'import sys; sys.stderr.write(sys.stdin.read())'",
-                     "sh <<<'cat >&2'",
-                 )),
-                 ("a report piped into sh reading a heredoc script (stdin replaced)", "cat runs/task/report.md | sh <<'EOF' > o.txt\ncat >&2\nEOF"),
-                 ("a commit message about a shell redirect", 'git commit -m "sh -c \'cat >&2\'"'),
-                 ("a cat sent to a file after a stderr redirect", "cat runs/task/report.md >&2 > /dev/null"),
-                 ("a cat with stderr piped into head and tail", "cat runs/task/report.md 2>&1 | head -80 | tail -20"),
-                 ("a short sed sent to stderr", "sed -n '1,20p' runs/task/report.md >&2 | tail -80"),
-                 ("head -80 followed by tail -20", "cat runs/task/report.md | head -80 | tail -20"),
-                 ("head -20 followed by tail -80", "cat runs/task/report.md | head -20 | tail -80"),
-                 ("a count after head -80", "cat runs/task/report.md | head -80 | wc -l"),
-                 ("a cat piped into sort with stdout to a file", "cd runs && cat task/report.md | sort > /tmp/sorted.txt"),
-                 ("a cat piped into grep -c","cat runs/task/report.md | grep -c detail"), ("a cat piped into rg -c", "cat runs/task/report.md | rg -c detail"),
-                 ("a grep count with an extended pattern", "cat runs/task/report.md | grep -Ec 'detail|other'"),
-                 ("a grep count with separate flags", "cat runs/task/report.md | grep -c -i detail"),
-                 ("a grep count with combined flags", "cat runs/task/report.md | grep -ci detail"),
-                 ("a grep count after another flag", "cat runs/task/report.md | grep -i -c detail"),
-                 ("an rg count with separate flags", "cat runs/task/report.md | rg -c -F detail"),
-                 ("an rg count with a pattern that starts with a dash", "cat runs/task/report.md | rg -c -- -detail"),
-                 ("an 80-line sed piped into head -n 30", "sed -n '1,80p' runs/task/report.md | head -n 30"),
-                 ("head -20 with its stderr sent to a file", "cat runs/task/report.md | head -20 2>/dev/null"),
-                 ("a grep count with -e", "cat runs/task/report.md | grep -c -e detail"),
-                 ("a cat piped through tee to a regular file then head to a file", "cat runs/task/report.md | tee /tmp/copy.txt | head -20 > /tmp/out.txt"),
-                 ("a cat piped with stderr to /dev/null then to a file", "cat runs/task/report.md | head -80 2>/dev/null | tail -20 > /tmp/out.txt"),
-                 ("a cat piped with 2>&1 then to a file", "cat runs/task/report.md | head -80 2>&1 | tail -20 > /tmp/out.txt"),
-                 ("a cat joined with |& to a file-written head", "cat runs/task/report.md |& head -20 > /tmp/out.txt"),
-                 ("head joined with |& to a file-written tail", "cat runs/task/report.md | head -20 |& tail -20 > /tmp/out.txt"),
-                 ("head with stderr sent to /dev/stdout", "cat runs/task/report.md | head -20 2>/dev/stdout"),
-                 ("head with stderr sent to /dev/stderr", "cat runs/task/report.md | head -20 2>/dev/stderr"),
-                 ("head with stderr appended to /dev/stderr", "cat runs/task/report.md | head -20 2>>/dev/stderr"),
-                 ("head written to a file with stderr to /dev/stderr", "cat runs/task/report.md | head -20 > /tmp/out.txt 2>/dev/stderr"),
-                 ("cat with stderr to /dev/tty and stdout to /dev/null", "cat runs/task/report.md 2>/dev/tty > /dev/null"),
-                 ("a cat continued onto a short head", "cat runs/task/report.md \\\n  | head -20"),
-                 ("head -80 continued onto tail -20", "cat runs/task/report.md | head -80 \\\n  | tail -20"),
-                 ("a single-quoted hash count continued onto head", "cat runs/task/report.md | grep -c '#' \\\n| head -20"),
-                 ("a double-quoted hash count continued onto head", 'cat runs/task/report.md | grep -c "#" \\\n| head -20'),
-                 ("a cat continued onto a file redirect", "cat runs/task/report.md \\\n  > /dev/null"),
-                 ("a quoted >( word with a short head", 'cat ">(x)" runs/task/report.md | head -5'),
-                 ("a sed that rewrites a /dev/stderr string, to a file", "cat runs/task/report.md | sed 's#/dev/stderr#x#' > /tmp/out.txt"),
-                 ("a sed with | delimiters around /dev/stdout, to a file", "cat runs/task/report.md | sed 's|/dev/stdout|x|' > /tmp/out.txt"),
-                 ("a comment after a subshell", '(echo hi)# cat runs/task/report.md'),
-                 ("a cat before a quote that never closes", "cat runs/task/report.md 'a\nb"),
-                 ("a cat in a comment attached to a subshell", "(echo hi)#b; cat runs/task/report.md"),
-                 ("a quoted grep count before a trailing comment", "cat runs/task/report.md | grep -Ec '(PASS|FAIL)' # check"),
-                 ("a capped cat after a parameter expansion before a comment", "echo \"${PWD}\" && cat runs/task/report.md | head -5 # summary"),
-                 ("a capped cat after a command substitution before a comment", "echo $(pwd) && cat runs/task/report.md | head -5 # summary"),
-                 ("a cat inside a multiline commit message", "git commit -m \"docs\ncat runs/task/report.md\""),
-                 ("a cat between two apostrophes in a commit message",
-                  "git commit -m \"Fix\nWe don't want regressions.\nIt's fixed; cat runs/task/report.md\nok\""),
-                 ("a hash and a cat inside a commit message", "git commit -m \"Fix #179\n\nGate echo $# | cat runs/task/report.md\nand more.\""),
-                 ("a multiline ANSI-C quote glued to a word", "cat runs/task/report.md | grep -c foo$'a\nb'"),
-                 ("a backslash-newline inside a double-quoted sed script", "sed -n \"1,20p\\\n\" runs/task/report.md"),
-                 ("a quoted cat in a heredoc after a multiline message line",
-                  "git commit -m \"Fix #179\n\n$(cat <<'EOF'\nBlocks \"(cat runs/task/report.md)\" in PreToolUse.\nEOF\n)\""),
-                 ("a quoted cat in a heredoc after inner quotes",
-                  "gh pr create --title \"Fix\" --body \"$(echo \"Summary\"; cat <<'EOF'\nBlocks \"echo $# | cat runs/task/report.md | cat\" here.\nEOF\n)\""),
-                 ("a cat in a heredoc after a quoted double parenthesis",
-                  "echo '((' && cat <<EOF > /dev/null\nWe don't want regressions.\nIt's fixed; cat runs/task/report.md\nEOF"),
-                 ("a cat in a quoted heredoc whose last line ends in a backslash",
-                  "cat <<'EOF' > /var/tmp/msg.txt\nWe don't want regressions.\nIt's fixed; cat runs/task/report.md\nSee \\\nEOF"),
-                 ("a mid-word hash after a continued multiline quote", "cat runs/task/report.md 'a\nb'\\\n#c | head -5"),
-                 ("a quoted cat in a heredoc commit message",
-                  "git commit -m \"$(cat <<'EOF'\nFix #179\n\nBlocks \"(cat runs/task/report.md)\" in PreToolUse.\nEOF\n)\""),
-                 ("a cat in a heredoc with an escaped delimiter",
-                  "cat <<\\EOF > /dev/null\nWe don't want regressions.\nIt's fixed; cat runs/task/report.md\nEOF"),
-                 ("a hash and a cat in a heredoc with a dashed delimiter",
-                  "cat <<'END-1' > /dev/null\nGate echo $# | cat runs/task/report.md\nEND-1"),
-                 ("a cat inside a multiline single-quoted string", "echo 'a\ncat runs/task/report.md'"),
-                 ("a capped cat with an escaped ANSI-C quote", "cat runs/task/report.md $'a\\'b' | head -5"),
-                 ("a cat in a comment after an escaped ANSI-C quote", "echo $'\\'' # note; cat runs/task/report.md"),
-                 ("a short multiline sed script", "sed -n '1,20p\n30,40p' runs/task/report.md"),
-                 ("a quoted path before a capped read and comment", 'cat "runs/task/report.md" | head -5 # summary'),
-                 ("a quoted count pattern before a comment", "cat runs/task/report.md | grep -c 'Verdict' # check"),
-                 ("a capped multiline sed before a comment", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5 # summary"),
-                 ("a 50-line PR body with headings and apostrophes", "gh pr create --body \"$(cat <<'EOF'\n" + "\n".join(
-                         f"## Section {i}\n- It's checking #179 and doesn't break anything."
-                         for i in range(25)
-                     ) + "\nEOF\n)\""),
-                 ("a CRLF inside a capped sed argument", "sed -n '1,200p' runs/task/report.md 'a\r\nb' | head -5"),
-                 ("a capped cat after a heredoc", "cat <<E > /dev/null\ndon't\nE\ncat runs/task/report.md | head -5"),
-                 ("a cat in a comment", "# cat runs/task/report.md"), ("a cat in an inline comment", "echo hi # cat runs/task/report.md"),
-                 ("a cat in a comment after ;", "echo hi;# cat runs/task/report.md"),
-                 ("a quoted hash before a short head", "echo '#' | cat runs/task/report.md | head -5"),
-                 ("an escaped hash before a short head", "echo \\# | cat runs/task/report.md | head -5"),
-                 ("a multi-line quoted argument piped into head -5", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5"),
-                 ("a cat continued onto head -5", "cat runs/task/report.md \\\n| head -5"),
-                 ("a multi-line quoted argument redirected to /tmp", "sed -n '1,200p' runs/task/report.md 'a\nb' > /tmp/o.txt"),
-                 ("a comment after a capped multi-line argument", "sed -n '1,200p' runs/task/report.md 'a\nb' | head -5 # don't"),
-                 ("a comment after a redirected multi-line argument", "sed -n '1,200p' runs/task/report.md 'a\nb' > /tmp/o.txt # don't"),
-                 ("a multi-line quoted argument written to a file", "sed -n '1,200p' runs/task/report.md 'a\nb' > o.txt"),
-                 ("a multi-line quoted argument continued onto head -5", "sed -n '1,200p' runs/task/report.md 'a\nb' \\\n| head -5"),
-                 ("a cat inside a multi-line quote", "echo 'a\nb cat runs/task/report.md'")):
-    out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": c})
-    check(f"report gate: {label} is allowed", out is None and not err, err or out)
-
 # project_root spawns git itself: a git that fails, or prints a path that is not UTF-8, leaves the working folder.
 import importlib.util
 spec = importlib.util.spec_from_file_location("handoff_guard", HOOK)
@@ -974,41 +599,32 @@ for label, script in (("a git that prints a path and exits 1", "printf '/fake/to
         os.environ["PATH"] = saved_path
     check(f"project_root: {label} gives the working folder", got == (str(project), False), got)
 
-# Run the fallback even when the plugin supplies check-report.py.
-standalone = project / "handoff-guard.py"
-shutil.copyfile(HOOK, standalone)
-for label, path in (("a relative path", report), ("spaces and a single quote", runs / "Josh's report.md")):
-    if path != report:
-        shutil.copyfile(report, path)
-    cmd = f"cat {shlex.quote(str(path.relative_to(project)))}"
-    out, err = run("PreToolUse", "check-report", hook=standalone, tool_name="Bash", tool_input={"command": cmd})
-    reason = hso(out).get("permissionDecisionReason", "")
-    sed = f"sed -n '5,8p' {shlex.quote(str(path))}"
-    check(f"standalone: {label} gets the summary command and Read range",
-          denied(out) and sed in reason and "Read with offset=5, limit=4" in reason and not err, err or out)
-    out, err = run("PreToolUse", "check-report", hook=standalone, tool_name="Bash", tool_input={"command": sed})
-    check(f"standalone: the guard allows the summary command for {label}", out is None and not err, err or out)
-    result = subprocess.run(shlex.split(sed), capture_output=True, text=True)
-    check(f"standalone: the command prints only the summary for {label}",
-          result.returncode == 0 and result.stdout == "\n".join(body[4:8]) + "\n", result.stderr or result.stdout)
-
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report)})
 check("report gate: a whole-file Read is narrowed to the ## Summary block (lines 5-8)", hso(out).get("updatedInput") == {"file_path": str(report), "offset": 5, "limit": 4} and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(report), "offset": 10, "limit": 40})
 check("report gate: a Read with its own range is left alone", out is None and not err, err or out)
 brief = runs / "brief.md"
 brief.write_text("# Role: reviewer\n\n" + "rule\n" * 70 + "````markdown\n# Review report\n\n**Verdict:** PASS\n\n## Summary\n\n- **Verdict:** <v>\n\n## 1. Fit\n````\n")
-out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {brief}"})
-check("report gate: a brief whose ## Summary is inside the template fence is not a report (cat allowed)", out is None and not err, err or out)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(brief)})
-check("report gate: and a whole-file Read of that brief is not narrowed", out is None and not err, err or out)
+check("report gate: a brief whose ## Summary is inside the template fence is not a report: its Read is not narrowed", out is None and not err, err or out)
 long = runs / "long.md"
 long.write_text("# Review report: task\n\n## Summary\n\n" + "- line\n" * 13 + "\n## 1. Fit\n" + "detail\n" * 250)
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(long)})
-out2, err2 = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": f"cat {long}"})
-check("report gate: a 13-line ## Summary is not a valid block: the Read is capped, not narrowed, and cat is allowed",
-      hso(out).get("updatedInput") == {"file_path": str(long), "limit": 200} and out2 is None and not (err or err2), err or err2 or (out, out2))
-out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": f"cat {report}"})
+check("report gate: a 13-line ## Summary is not a valid block: the Read is capped, not narrowed",
+      hso(out).get("updatedInput") == {"file_path": str(long), "limit": 200} and not err, err or out)
+# A shell read of a report isn't inspected: the Bash cap limits it, whatever the command, and keeps the start of the report.
+full = runs / "full.md"
+full.write_text("\n".join([*body, *(f"more {n}" for n in range(1000))]) + "\n")
+for cmd in ("cat runs/task/full.md", "awk 1 runs/task/full.md"):
+    out, err = run("PreToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd})
+    check(f"report by shell: {cmd} is allowed", out is None and not err, err or out)
+    printed = subprocess.run(cmd, shell=True, cwd=project, capture_output=True, text=True).stdout
+    out, err = run("PostToolUse", "check-report", tool_name="Bash", tool_input={"command": cmd}, tool_response={**resp, "stdout": printed},
+                   transcript_path=transcript("check-report", PRIMARY_MODEL, 50_000))
+    kept = (hso(out).get("updatedToolOutput") or {}).get("stdout", "")
+    check(f"report by shell: {cmd} returns at most 4 KB, from the start of the report through its ## Summary block",
+          printed == full.read_text() and len(kept.encode()) <= 4096 and kept.startswith("\n".join(body[:9])) and not err, err or out)
+out, err = run("PreToolUse", "check-report", env={"HANDOFF_AT": "0"}, tool_name="Read", tool_input={"file_path": str(report)})
 check("HANDOFF_AT=0: the report gate is off", out is None and not err, err or out)
 out, err = run("PostToolUse", "check-cap-handoff-off", env={"HANDOFF_AT": "0"}, tool_name="Bash", tool_input={"command": "seq"}, tool_response=resp, transcript_path=transcript("check-cap-handoff-off", PRIMARY_MODEL, 50_000))
 check("HANDOFF_AT=0: the Bash cap is off", out is None and not err, err or out)
