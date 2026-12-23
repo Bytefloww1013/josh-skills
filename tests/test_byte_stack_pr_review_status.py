@@ -207,9 +207,13 @@ class BlockerTests(StatusTest):
         for state, blocked in (("CHANGES_REQUESTED", True), ("APPROVED", False), ("DISMISSED", False)):
             with self.subTest(state=state):
                 pr = pull_request()
-                pr["latestOpinionatedReviews"]["nodes"] = [{"state": "APPROVED"}, {"state": state}]
+                pr["latestOpinionatedReviews"]["nodes"] = [
+                    {"state": "APPROVED", "url": "https://x/1", "author": {"login": "ann"}},
+                    {"state": state, "url": "https://x/2", "author": {"login": "bob"}},
+                    {"state": state, "url": "https://x/3", "author": None}]
                 report = self.report(pr)
-                self.assertEqual(report["blockers"], ["a reviewer requested changes"] if blocked else [])
+                self.assertEqual(report["blockers"], [
+                    "a reviewer requested changes: bob (https://x/2), ghost (https://x/3)"] if blocked else [])
                 shown = self.run_status(pr, code=int(blocked)).stdout
                 for step in ("Fix or answer each finding", "Ask the reviewer who requested changes to review again"):
                     self.assertEqual(step in shown, blocked)

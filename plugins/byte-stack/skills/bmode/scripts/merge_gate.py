@@ -175,6 +175,8 @@ def run_gate(args, check):
     elif blockers:
         steps = ["Follow the recovery steps under the drift check."] if stale else []
         steps += next_steps(review, "the merge gate")
+        if unclear:
+            steps.insert(-1, "Run the repo's own .byte-stack/scripts/pr_review_status.py by itself to find the rule that fails.")
     seen = review["checks"]
     confirm = [
         "The user approved this merge.",
@@ -185,7 +187,7 @@ def run_gate(args, check):
     if review["review_decision"] == "REVIEW_REQUIRED":
         confirm.append("GitHub still asks for an approving review. It refuses the merge until then, unless you may bypass "
                        "that rule.")
-    elif review.get("merge_state") == "BLOCKED":
+    elif review.get("merge_state") == "BLOCKED" and not blockers:
         confirm.append("GitHub reports that a branch rule blocks this merge, but not which one. Look at the merge box on "
                        "the PR page.")
     return {

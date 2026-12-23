@@ -49,7 +49,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         pageInfo { hasPreviousPage }
         nodes { author { login } state body url submittedAt commit { oid } }
       }
-      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state } }
+      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state url author { login } } }
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
         nodes {
@@ -251,10 +251,12 @@ def assess(pr):
         blockers.append(f"checks failed: {', '.join(failed)}")
     decision = pr["reviewDecision"]
     # Without a branch rule that needs a review, GitHub can leave its decision empty. Each reviewer's last word still counts.
-    if any(r["state"] == "CHANGES_REQUESTED" for r in pr["latestOpinionatedReviews"]["nodes"]):
+    asked = [f"{(r['author'] or {}).get('login', 'ghost')} ({r['url']})"
+             for r in pr["latestOpinionatedReviews"]["nodes"] if r["state"] == "CHANGES_REQUESTED"]
+    if asked:
         decision = "CHANGES_REQUESTED"
     if decision == "CHANGES_REQUESTED":
-        blockers.append("a reviewer requested changes")
+        blockers.append("a reviewer requested changes" + (f": {', '.join(asked)}" if asked else ""))
 
     threads = []
     for t in pr["reviewThreads"]["nodes"]:

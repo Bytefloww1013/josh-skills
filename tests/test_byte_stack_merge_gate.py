@@ -107,9 +107,9 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return manifest
 
-    def next(self, *args):
+    def next(self, *args, cwd=None):
         """Return the lines under `Next:` of a blocked gate."""
-        lines = self.gate(URL, *args, code=1).stdout.split("\nNext:\n")[1].splitlines()
+        lines = self.gate(URL, *args, code=1, cwd=cwd).stdout.split("\nNext:\n")[1].splitlines()
         return [line[2:] for line in lines[:lines.index("A script can't judge these. Confirm each one before you merge:")]]
 
 
@@ -374,6 +374,8 @@ class NextStepTests(GateTest):
         self.assertIn(text, self.gate(code=0).stdout)
         self.answer(pull_request(mergeStateStatus="BLOCKED", reviewDecision="REVIEW_REQUIRED"))
         self.assertNotIn(text, self.gate(code=0).stdout)
+        self.answer(pull_request(mergeStateStatus="BLOCKED", reviewDecision="CHANGES_REQUESTED"))
+        self.assertNotIn(text, self.gate(code=1).stdout)
         self.answer(pull_request())
         self.assertNotIn(text, self.gate(code=0).stdout)
 
@@ -424,6 +426,9 @@ def assess(pr):
         self.replace("\nnewer = assess\n\n\ndef assess(pr):\n    return {**newer(pr), 'clear': False}\n")
         result = self.gate(code=1, cwd=self.repo)
         self.assertIn("- blocked: the review check does not report this PR as clear", result.stdout)
+        self.assertEqual(self.next(cwd=self.repo), [
+            "Run the repo's own .byte-stack/scripts/pr_review_status.py by itself to find the rule that fails.",
+            "Run the merge gate again."])
         self.assertNotIn("gh pr merge", result.stdout)
 
     def test_without_a_repo_copy_the_bundled_check_runs_and_nothing_is_said(self):
