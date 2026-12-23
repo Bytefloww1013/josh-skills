@@ -1,8 +1,9 @@
 """Run from any directory with python3 tests/test_byte_stack_pr_review_status.py.
 
 Covers bmode's scripts/pr_review_status.py: what blocks a merge (running or failed checks, requested changes, unresolved
-threads, a draft or closed PR), what it prints to read (reviews on the head, comments since the head commit), and its exit
-codes. A fake `gh` on PATH answers with the PR given in FAKE_PR and records its arguments.
+threads, a draft or closed PR, a merge conflict), what it says to do next, what it prints to read (reviews on the head,
+comments since the head commit), and its exit codes. A fake `gh` on PATH answers with the PR given in FAKE_PR and records its
+arguments. With FAKE_FAIL it prints that text to stderr and fails, and with FAKE_HANG it never answers.
 """
 import json
 import os
@@ -19,9 +20,11 @@ OLD = "b" * 40
 
 FAKE_GH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_CALLS"
+[ -n "$FAKE_HANG" ] && exec sleep 10
+[ -n "$FAKE_FAIL" ] && { printf '%s\\n' "$FAKE_FAIL" >&2; exit "${FAKE_EXIT:-1}"; }
 case "$1 $2" in
   "repo view") echo "owner/current" ;;
-  "api graphql") [ -n "$FAKE_FAIL" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$FAKE_PR" ;;
+  "api graphql") cat "$FAKE_PR" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
@@ -30,7 +33,8 @@ esac
 def pull_request(**changes):
     pr = {
         "number": 7, "url": "https://github.com/owner/repo/pull/7", "state": "OPEN", "isDraft": False,
-        "headRefOid": HEAD, "reviewDecision": None,
+        "headRefOid": HEAD, "reviewDecision": None, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+        "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "commits": {"nodes": [{"commit": {"committedDate": "2026-12-04T10:00:00Z", "statusCheckRollup": {"contexts": {
             "pageInfo": {"hasNextPage": False},
             "nodes": [
@@ -49,7 +53,7 @@ def pull_request(**changes):
             {"id": "T_done", "isResolved": True, "isOutdated": False, "path": "a.py", "line": 3, "originalLine": 3,
              "comments": {"nodes": [{"author": {"login": "bot"}, "body": "fixed already", "url": "https://x/c0"}]}},
         ]},
-        "comments": {"nodes": [
+        "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": [
             {"author": {"login": "bot"}, "body": "before the head", "url": "https://x/i0", "createdAt": "2026-12-04T09:00:00Z"},
             {"author": {"login": "bot"}, "body": "after the head", "url": "https://x/i1", "createdAt": "2026-12-04T11:00:00Z"},
         ]},
@@ -94,7 +98,8 @@ class StatusTest(unittest.TestCase):
         self.calls = self.tmp / "calls"
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                     "FAKE_PR": str(self.tmp / "pr.json"), "FAKE_CALLS": str(self.calls)}
-        self.env.pop("FAKE_FAIL", None)
+        for name in ("FAKE_FAIL", "FAKE_EXIT", "FAKE_HANG", "BYTE_STACK_GH_TIMEOUT"):
+            self.env.pop(name, None)
 
     def run_status(self, pr, *args, code=None):
         reply = {"data": {"repository": {"pullRequest": pr}}}
@@ -104,6 +109,7 @@ class StatusTest(unittest.TestCase):
                                 text=True)
         if code is not None:
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
         return result
 
     def report(self, pr):
@@ -132,6 +138,24 @@ class ClearTests(StatusTest):
         pr = pull_request()
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         self.run_status(pr, code=0)
+
+    def test_an_answer_without_the_merge_state_is_clear(self):
+        pr = pull_request()
+        del pr["mergeable"], pr["mergeStateStatus"]
+        self.run_status(pr, code=0)
+
+    def test_many_old_comments_are_clear(self):
+        pr = pull_request()
+        pr["comments"]["pageInfo"]["hasPreviousPage"] = True
+        self.assertIn("after the head", self.run_status(pr, code=0).stdout)
+
+    def test_a_character_the_output_encoding_lacks_does_not_fail(self):
+        pr = pull_request()
+        pr["comments"]["nodes"][1]["body"] = "caf\u00e9 \ud83d"
+        (self.tmp / "pr.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pr}}}), encoding="utf-8")
+        result = subprocess.run([sys.executable, str(SCRIPT), "https://github.com/owner/repo/pull/7"],
+                                env={**self.env, "PYTHONIOENCODING": "ascii"}, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class BlockerTests(StatusTest):
@@ -179,9 +203,53 @@ class BlockerTests(StatusTest):
     def test_requested_changes_block(self):
         self.assert_blocked(pull_request(reviewDecision="CHANGES_REQUESTED"), "a reviewer requested changes")
 
+    def test_a_change_request_blocks_when_no_branch_rule_makes_github_decide(self):
+        for state, blocked in (("CHANGES_REQUESTED", True), ("APPROVED", False), ("DISMISSED", False)):
+            with self.subTest(state=state):
+                pr = pull_request()
+                pr["latestOpinionatedReviews"]["nodes"] = [
+                    {"state": "APPROVED", "url": "https://x/1", "author": {"login": "ann"}},
+                    {"state": state, "url": "https://x/2", "author": {"login": "bob"}},
+                    {"state": state, "url": "https://x/3", "author": None}]
+                report = self.report(pr)
+                self.assertEqual(report["blockers"], [
+                    "a reviewer requested changes: bob (https://x/2), ghost (https://x/3)"] if blocked else [])
+                shown = self.run_status(pr, code=int(blocked)).stdout
+                for step in ("Fix or answer each finding", "Ask the reviewer who requested changes to review again"):
+                    self.assertEqual(step in shown, blocked)
+
     def test_draft_and_closed_prs_block(self):
         self.assert_blocked(pull_request(isDraft=True), "the PR is a draft")
         self.assert_blocked(pull_request(state="MERGED"), "the PR is merged")
+
+    def test_merge_conflict_blocks(self):
+        self.assert_blocked(pull_request(mergeable="CONFLICTING"), "the PR has a merge conflict")
+
+    def test_a_branch_that_must_be_updated_first_blocks(self):
+        pr = pull_request(mergeStateStatus="BEHIND")
+        self.assert_blocked(pr, "the branch is behind its base")
+        self.assertIn("Update the branch from its base, push, and wait", self.run_status(pr, code=1).stdout)
+        self.assertEqual(self.report(pull_request(state="MERGED", mergeStateStatus="BEHIND"))["blockers"], ["the PR is merged"])
+
+    def test_merge_state_that_github_has_not_worked_out_blocks(self):
+        self.assert_blocked(pull_request(mergeable="UNKNOWN"), "has not worked out yet whether the PR merges cleanly")
+
+    def test_merge_state_of_a_merged_pr_adds_no_blocker(self):
+        for mergeable in ("UNKNOWN", "CONFLICTING"):
+            report = self.report(pull_request(state="MERGED", mergeable=mergeable))
+            self.assertEqual(report["blockers"], ["the PR is merged"])
+
+    def test_the_next_step_fits_the_blocker(self):
+        running = pull_request()
+        contexts(running)["nodes"] = [check_run("ci", None, status="IN_PROGRESS")]
+        for pr, step, again in ((pull_request(state="CLOSED"), "Stop. The PR is closed", False),
+                                (running, "Wait for the checks to finish.", True),
+                                (pull_request(reviewDecision="CHANGES_REQUESTED"), "Fix or answer each finding", True)):
+            with self.subTest(step=step):
+                out = self.run_status(pr, code=1).stdout.split("Next:")[1]
+                self.assertIn(step, out)
+                self.assertEqual("Run this check again." in out, again)
+                self.assertEqual("push" in out, "Fix" in step)
 
     def test_every_blocker_is_listed(self):
         pr = pull_request(reviewDecision="CHANGES_REQUESTED")
@@ -345,25 +413,74 @@ class CheckRunRollupTests(StatusTest):
 
 class ErrorTests(StatusTest):
     def test_more_threads_than_one_query_returns_is_an_error(self):
-        pr = pull_request()
-        pr["reviewThreads"]["pageInfo"]["hasNextPage"] = True
-        self.assertIn("more checks, reviews or threads", self.run_status(pr, code=2).stderr)
+        for connection in ("reviewThreads", "latestOpinionatedReviews"):
+            pr = pull_request()
+            pr[connection]["pageInfo"]["hasNextPage"] = True
+            self.assertIn("more checks, reviews or threads", self.run_status(pr, code=2).stderr)
+
+    def test_cut_comments_are_an_error_when_the_oldest_one_is_not_older_than_the_head(self):
+        for created in ("2026-12-04T10:00:00Z", "2026-12-04T10:00:01Z"):
+            with self.subTest(created=created):
+                pr = pull_request()
+                pr["comments"]["pageInfo"]["hasPreviousPage"] = True
+                pr["comments"]["nodes"][0]["createdAt"] = created
+                self.assertIn("more comments", self.run_status(pr, code=2).stderr)
 
     def test_bad_argument_is_an_error_and_calls_nothing(self):
-        for arg in ("abc", "0", "https://github.com/owner/repo/issues/7", "7; rm -rf /"):
-            with self.subTest(arg=arg):
-                self.assertIn("expected a PR number", self.run_status(pull_request(), arg, code=2).stderr)
+        for arg in ("SECRET", "", "0", "\u00b2", "9" * 5000, "https://github.com/owner/SECRET/issues/7", "7; rm -rf SECRET"):
+            with self.subTest(arg=arg[:60]):
+                err = self.run_status(pull_request(), arg, code=2).stderr
+                self.assertIn("expected a PR number", err)
+                self.assertNotIn("SECRET", err)
         self.assertFalse(self.calls.exists())
 
-    def test_bad_repo_is_an_error(self):
-        self.assertIn("expected --repo OWNER/NAME", self.run_status(pull_request(), "7", "--repo", "x", code=2).stderr)
+    def test_bad_repo_or_option_is_an_error_and_is_not_repeated(self):
+        err = self.run_status(pull_request(), "7", "--repo", "SECRET", code=2).stderr
+        self.assertIn("expected --repo OWNER/NAME", err)
+        self.assertNotIn("SECRET", err)
+        self.assertNotIn("SECRET", self.run_status(pull_request(), "7", "--SECRET", code=2).stderr)
 
-    def test_gh_failure_is_an_error(self):
-        self.env["FAKE_FAIL"] = "1"
-        self.assertIn("HTTP 502", self.run_status(pull_request(), code=2).stderr)
+    def test_gh_failure_names_the_cause_and_never_repeats_what_gh_said(self):
+        cases = (
+            ("To get started with GitHub CLI, please run:  gh auth login", 4, "not signed in"),
+            ("gh: Bad credentials (HTTP 401)", 1, "not signed in"),
+            ("gh: API rate limit exceeded for user ID 1. (HTTP 403)", 1, "rate limit"),
+            ("You have exceeded a secondary rate limit", 1, "rate limit"),
+            ("GraphQL: Could not resolve to a Repository with the name 'SECRET/x'. (repository)", 1, "did not find"),
+            ("gh: Resource not accessible by personal access token (HTTP 403)", 1, "did not find"),
+            ("error connecting to api.github.com\ncheck your internet connection", 1, "could not reach GitHub"),
+            ("Post \"https://api.github.com/graphql\": dial tcp: lookup SECRET: no such host", 1, "could not reach GitHub"),
+            ("open /home/SECRET/.config/gh/config.yml: permission denied", 3, "gh failed with exit code 3"),
+        )
+        for said, code, expected in cases:
+            with self.subTest(said=said):
+                self.env |= {"FAKE_FAIL": f"{said} SECRET", "FAKE_EXIT": str(code)}
+                result = self.run_status(pull_request(), code=2)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("SECRET", result.stdout + result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+
+    def test_gh_that_does_not_answer_is_an_error(self):
+        self.env |= {"FAKE_HANG": "1", "BYTE_STACK_GH_TIMEOUT": "0.2"}
+        self.assertIn("gh did not answer in time", self.run_status(pull_request(), code=2).stderr)
+
+    def test_an_unusable_time_limit_falls_back_to_the_default(self):
+        for value in ("", "x", "0", "-1", "nan", "inf", "1e300"):
+            with self.subTest(value=value):
+                self.env["BYTE_STACK_GH_TIMEOUT"] = value
+                self.run_status(pull_request(), code=0)
+
+    def test_missing_gh_is_an_error(self):
+        self.env["PATH"] = str(self.tmp / "empty")
+        self.assertIn("gh did not start", self.run_status(pull_request(), code=2).stderr)
+
+    def test_a_malformed_answer_is_an_error(self):
+        for pr in ({}, [], pull_request(commits=None), pull_request(comments={"nodes": []})):
+            with self.subTest(pr=str(pr)[:40]):
+                self.assertEqual(self.run_status(pr, code=2).stdout, "")
 
     def test_missing_pr_is_an_error(self):
-        self.assertIn("no pull request owner/repo#7", self.run_status(None, code=2).stderr)
+        self.assertIn("did not find", self.run_status(None, code=2).stderr)
 
 
 class TargetTests(StatusTest):
@@ -371,13 +488,19 @@ class TargetTests(StatusTest):
         self.run_status(pull_request(), "7", code=0)
         calls = self.calls.read_text(encoding="utf-8")
         self.assertIn("repo view", calls)
-        self.assertIn("owner=owner name=current number=7", calls.replace("-F ", ""))
+        self.assertIn("-f owner=owner -f name=current -F number=7", calls)
+
+    def test_number_without_a_repo_gh_can_name_says_to_pass_repo_and_why(self):
+        self.env |= {"FAKE_FAIL": "please run:  gh auth login", "FAKE_EXIT": "4"}
+        err = self.run_status(pull_request(), "7", code=2).stderr
+        self.assertIn("gh could not name the current repository: pass --repo OWNER/NAME", err)
+        self.assertIn("not signed in", err)
 
     def test_number_with_repo_skips_the_lookup(self):
         self.run_status(pull_request(), "7", "--repo", "acme/tool", code=0)
         calls = self.calls.read_text(encoding="utf-8")
         self.assertNotIn("repo view", calls)
-        self.assertIn("owner=acme name=tool number=7", calls.replace("-F ", ""))
+        self.assertIn("-f owner=acme -f name=tool -F number=7", calls)
 
 
 if __name__ == "__main__":
