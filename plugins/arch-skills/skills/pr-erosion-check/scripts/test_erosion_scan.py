@@ -465,8 +465,24 @@ class DiffFileTests(ScanTestCase):
                 got = self.scan("--diff", "-", stdin=data)["diff_scan"]
                 self.assertEqual((got["size"]["files"], got["size"]["added"]), (1, 1))
                 self.assertNotIn("suppress", got["signals"])
-                line = data[:data.index(orphan)].count(b"\n") + 1
+                start = data.find(b"index 3..4") if b"index 3..4" in data else data.index(orphan)
+                line = data[:start].count(b"\n") + 1
                 self.assertRegex(" ".join(got["unread"]), rf"line {line}\b")
+
+    def test_lost_file_line_next_to_a_file_without_hunks_is_reported(self):
+        renamed = b"diff --git a/o.py b/n.py\nsimilarity index 100%\nrename from o.py\nrename to n.py\n"
+        mode = b"old mode 100644\nnew mode 100755\n"
+        gone = b"deleted file mode 100644\nindex 1..0\n--- a/x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x  # noqa\n"
+        hunk = b"diff --git a/h.py b/h.py\nindex 1..2 100644\n--- a/h.py\n+++ b/h.py\n@@ -1 +1 @@\n-a\n+b\n"
+        for label, before, lost, after in (("deleted after a rename", renamed, gone, b""), ("rename after a rename", renamed, renamed[25:], b""),
+                                           ("mode after a hunk", hunk, mode, b""), ("mode first", b"", mode, hunk)):
+            with self.subTest(label):
+                line = before.count(b"\n") + 1
+                got = self.scan("--diff", "-", stdin=before + lost + after)
+                self.assertEqual(len(got["diff_scan"]["unread"]), 1)
+                self.assertRegex(got["diff_scan"]["unread"][0], rf"line {line}\b")
+                self.assertEqual(self.code_paths(got), ["h.py" if hunk in (before, after) else "n.py"])
+                self.assertEqual(got["diff_scan"]["size"]["removed"], int(hunk in (before, after)))
 
     def test_real_git_output_has_no_unread_part(self):
         text = "a\nb\nc\n"

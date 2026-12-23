@@ -13,13 +13,16 @@ HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
 ESCAPED = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 
+# The header lines of one file, as groups in the order in which Git prints them.
+HEADER = re.compile(rb"(old mode \d)|((?:new|new file|deleted file) mode \d)|((?:dis)?similarity index \d)|"
+                    rb"((?:rename|copy) from )|((?:rename|copy) to )|(index [0-9a-f]+\.\.)")
 # Lines after which `git log -p`, `git format-patch` and diff.submodule=log print text that is not part of a file's diff.
 NEW_TEXT = re.compile(rb"(From|commit) [0-9a-f]{40,64}( |$)|Submodule ")
 MAIL_END = re.compile(rb"--\s*$|-{14}\d+\.\d")  # the signature, or the MIME boundary with Git's version
 
 BAD_HUNK = "the hunk at line {}, which is longer or shorter than its header says"
 NO_HUNK = "the lines after line {}, which have no complete '@@ -1 +1 @@' line"
-NO_FILE = "the hunks from line {}, which have no 'diff --git' line"
+NO_FILE = "the lines from line {}, which have no 'diff --git' line"
 
 
 class ScanError(Exception):
@@ -75,6 +78,7 @@ def parse_diff(data):
     files, unread = [], []
     cur, old_left, new_left, new_ln = None, 0, 0, 0
     hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
+    step = 0  # the HEADER group of the current file's last header line
     named = False  # the last line was `+++ x`, so a hunk header must follow
     skip = False  # these lines are not part of a diff, or are already in unread
     if data.startswith(b"\xef\xbb\xbf"):
@@ -114,7 +118,7 @@ def parse_diff(data):
         elif raw.startswith(b"diff --git "):
             cur = {"path": header_path(raw[11:]), "line": number, "added": [], "removed": [], "deleted": False}
             files.append(cur)
-            hunk_ln, skip = 0, False
+            hunk_ln, step, skip = 0, 0, False
         elif raw.startswith((b"diff --cc ", b"diff --combined ")):
             unread.append(f"the merge diff at line {number}")
             cur, skip = None, True
@@ -127,6 +131,9 @@ def parse_diff(data):
             continue
         elif MAIL_END.match(raw):
             skip = True
+        elif (h := HEADER.match(raw)) and h.lastindex not in (4, 5) and (cur is None or hunk_ln or h.lastindex <= step):
+            unread.append(NO_FILE.format(number))  # this line starts the header of another file
+            cur, skip = None, True
         elif cur is None:
             if m:
                 unread.append(NO_FILE.format(number))
@@ -135,10 +142,12 @@ def parse_diff(data):
             if content or raw.startswith(b"@@"):
                 unread.append(BAD_HUNK.format(hunk_ln) if content else NO_HUNK.format(number - 1))
             skip = True
-        elif raw.startswith(b"deleted file mode"):
-            cur["deleted"] = True
-        elif raw.startswith((b"rename to ", b"copy to ")):
-            cur["path"] = unquote(raw.split(b" to ", 1)[1])
+        elif h:
+            step = h.lastindex
+            if raw.startswith(b"deleted"):
+                cur["deleted"] = True
+            elif step == 5:
+                cur["path"] = unquote(raw.split(b" to ", 1)[1])
         elif raw.startswith(b"+++ "):
             named = True
         elif (content or raw.startswith(b"@@")) and not raw.startswith(b"--- "):
