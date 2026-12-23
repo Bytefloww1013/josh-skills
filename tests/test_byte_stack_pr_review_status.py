@@ -465,7 +465,7 @@ class TargetTests(StatusTest):
         self.run_status(pull_request(), "7", code=0)
         calls = self.calls.read_text(encoding="utf-8")
         self.assertIn("repo view", calls)
-        self.assertIn("owner=owner name=current number=7", calls.replace("-F ", ""))
+        self.assertIn("-f owner=owner -f name=current -F number=7", calls)
 
     def test_number_without_a_repo_gh_can_name_says_to_pass_repo_and_why(self):
         self.env |= {"FAKE_FAIL": "please run:  gh auth login", "FAKE_EXIT": "4"}
@@ -477,7 +477,7 @@ class TargetTests(StatusTest):
         self.run_status(pull_request(), "7", "--repo", "acme/tool", code=0)
         calls = self.calls.read_text(encoding="utf-8")
         self.assertNotIn("repo view", calls)
-        self.assertIn("owner=acme name=tool number=7", calls.replace("-F ", ""))
+        self.assertIn("-f owner=acme -f name=tool -F number=7", calls)
 
 
 if __name__ == "__main__":

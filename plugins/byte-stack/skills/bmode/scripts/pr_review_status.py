@@ -128,7 +128,8 @@ def gh(args):
 
 
 def fetch(owner, name, number):
-    out = gh(["api", "graphql", "-f", f"query={QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+    # -F would send an owner or a name such as 2048 as a number.
+    out = gh(["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
               "-F", f"number={number}"])
     pr = json.loads(out)["data"]["repository"]["pullRequest"]
     if pr is None:
