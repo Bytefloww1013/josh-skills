@@ -17,11 +17,12 @@ of scope creep and don't be scared to push back.
 - Default: 3 rounds total. Round 1 is full. Later rounds check only
   changed instructions and code, and open findings.
 - Extend to 5 only for security, permissions, auth, data loss, or
-  state/concurrency, while a blocker or should stays open with evidence. Or when
-  the user asks.
-- Stop early on approval if only nits remain and the behavior is unchanged
-  since review. Declined nits and edits that leave behavior unchanged need
-  no new round on their own.
+  state/concurrency, while a Critical or High finding stays open with evidence.
+  Or when the user asks.
+- Stop early on `PASS`, or on `PASS_WITH_CHANGES` once each finding is fixed or
+  declined, if the behavior is unchanged since review. Declined Medium, Low or
+  Nit findings and edits that leave behavior unchanged need no new round on
+  their own.
 - One reviewer only. The reviewer must not start subagents or reviewers.
 - Keep a ledger: id, severity, outcome, usage if returned. Never guess it.
 
@@ -56,36 +57,48 @@ Review the supplied change read-only. Examine:
     - implicit state machines: contain deadends/bad states
     - mismatch with intent
 Skip style unless it hides a bug. Hold to the smallest change. Flag code,
-tests, or guards the intent does not need. Other paths, rare cases, small
-perf, extra compat: nits.
-blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
-Use CHANGES if there is any blocker or should finding, and APPROVE otherwise.
+tests, or guards the intent does not need.
+Severity, one per finding. Other paths, rare cases, small perf, extra compat:
+Medium at most.
+Critical: a security hole, data loss, a crash, or access for the wrong account.
+High: a real bug, a broken invariant, or a clear break of a module rule.
+Medium: a maintainability or design problem, or a bug with a small reach.
+Low: a small cleanup or an unlikely edge case.
+Nit: wording or style.
+Verdict, exactly one:
+BLOCKING: any Critical or High finding.
+PASS_WITH_CHANGES: only Medium, Low or Nit findings.
+PASS: no findings.
+NEEDS_INVESTIGATION: a fact the verdict needs is missing. List the questions.
 Reply:
-VERDICT: APPROVE or CHANGES
-S1 [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion> (stable ids)
+VERDICT: PASS | PASS_WITH_CHANGES | BLOCKING | NEEDS_INVESTIGATION
+S1 [Critical|High|Medium|Low|Nit] <file>:<line> <claim>. Fix: <suggestion> (stable ids)
 ```
 
 ## 3. Answer findings
 
 Check each finding and severity yourself. Another path, rare case, or
-small cost is a nit, whatever label it came with.
-Treat a verdict that conflicts with its reported findings as invalid.
+small cost is Medium at most, whatever label it came with.
+Treat a verdict that conflicts with its reported findings as invalid, such as
+`PASS` with a finding, or `PASS_WITH_CHANGES` with a Critical or High finding.
 
 - Agree: smallest fix. Prefer delete or narrow over new lock, cache,
   helper, or option. Fix the case that happened. Add one focused test
   that fails without the fix, if intent needs it.
 - Disagree: say why, with evidence (file:line, test, output).
-- Out of scope or nit: decline in one line. List as follow-up.
+- Out of scope, or a Medium, Low or Nit you do not fix: decline in one line
+  with the reason. List as follow-up.
+- `NEEDS_INVESTIGATION`: find the missing fact yourself, then start a round.
 
 Update the ledger. Re-run checks and `git diff --shortstat <base>`. If
 review grew the diff, cut first. Do not agree just to end the loop.
 
 ## 4. Next round
 
-Start one only if budget remains and a blocker or should is open, behavior
-changed (including workflow instructions in Markdown), or approval does not
-cover the current behavior diff. Use a fresh
-`delegate_task` in T3, or start a fresh native review. Send the round 1 brief,
+Start one only if budget remains and the last verdict is `BLOCKING`,
+`NEEDS_INVESTIGATION` or invalid, a Critical or High finding is open, or
+behavior changed since review (including workflow instructions in Markdown).
+Use a fresh `delegate_task` in T3, or start a fresh native review. Send the round 1 brief,
 the ledger (`fixed:` / `disagree:` / `declined:` + evidence), the same base
 diff, and the change since last round. Ask the reviewer to review only open findings and
 instructions or code changed since the last round.
@@ -93,18 +106,19 @@ Mark each old id `resolved` or `still open: <reason>`.
 
 ## 5. Stop and ship
 
-Agreed: APPROVE on the current behavior diff, no blocker or should open,
-no concern of your own. Stuck: an item stays disputed after two replies,
-or budget ends. Show both sides in 2-3 lines each. The user decides.
-Budget end is not approval.
+Agreed: `PASS`, or `PASS_WITH_CHANGES` with each finding fixed or declined, on
+the current behavior diff, no Critical or High open, no concern of your own.
+Stuck: an item stays disputed after two replies, or budget ends. Show both
+sides in 2-3 lines each. The user decides. Budget end is not a `PASS`.
 
 Do not push during the loop. Push after agreement only if the user asked
 to push, ship, or update the PR. When bmode runs the loop, return the
 outcome to its playbook, whose push and PR rules apply instead. If you push to a PR, add above the model
 blurb:
 
-`Reviewed with review-loop: <N> rounds with <model>. Verdict: approved`.
+`Reviewed with review-loop: <N> rounds with <model>. Verdict: <verdict>`.
 
+`<verdict>` is the agreed `PASS` or `PASS_WITH_CHANGES`.
 Add `on <effort>` only if verified.
 
 Report: rounds, model, what changed, diff size before/after, fixed and

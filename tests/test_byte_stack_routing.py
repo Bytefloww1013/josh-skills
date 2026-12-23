@@ -1546,6 +1546,43 @@ class PluginEvalsReferenceTests(unittest.TestCase):
         self.assertIn("references/plugin-evals.md", eval_playbook)
 
 
+class ReviewWordsTests(unittest.TestCase):
+    """`review-loop` and the reviewer brief name the same severities and verdicts."""
+
+    def words(self, path: Path, pattern: str) -> set[str]:
+        """Return the backticked or `|`-separated words of the one passage that `pattern` captures."""
+        found = re.findall(pattern, path.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+        self.assertEqual(len(found), 1, f"{path.name}: expected one match for {pattern!r}")
+        passage = found[0]
+        if "\n" not in passage:
+            return {word.strip() for word in passage.split("|")}
+        return set(re.findall(r"^(?:- )?`?(\w+)`?: ", passage, re.MULTILINE))
+
+    def test_review_loop_and_reviewer_brief_use_the_same_words(self):
+        loop = BYTE_STACK_SKILLS / "review-loop/SKILL.md"
+        brief = BYTE_STACK_SKILLS / "bmode/references/briefs/reviewer.md"
+        lists = {
+            "severity": (
+                (brief, r"^## Severity[^\n]*\n(.*?)^## "),
+                (brief, r"^- \*\*Severity:\*\* ([^\n]+)$"),
+                (loop, r"^Severity[^\n]*\n(.*?)^Verdict"),
+                (loop, r"^S1 \[([^\]\n]+)\]"),
+            ),
+            "verdict": (
+                (brief, r"^## Verdict[^\n]*\n(.*?)^## "),
+                (brief, r"^\*\*Verdict:\*\* ([^\n]+)$"),
+                (loop, r"^Verdict[^\n]*\n(.*?)^Reply:"),
+                (loop, r"^VERDICT: ([^\n]+)$"),
+            ),
+        }
+        for kind, places in lists.items():
+            source, *others = [(path.name, self.words(path, pattern)) for path, pattern in places]
+            self.assertTrue(source[1], f"no {kind} words in {source[0]}")
+            for name, found in others:
+                with self.subTest(kind=kind, file=name):
+                    self.assertEqual(found, source[1])
+
+
 class PlaybookMetadataTests(unittest.TestCase):
     def test_bundled_playbooks_expand_strict_and_obey_metadata_invariants(self):
         assets_mod = _load_assets_module()
