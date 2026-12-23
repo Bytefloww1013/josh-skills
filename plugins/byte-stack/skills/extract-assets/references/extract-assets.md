@@ -50,7 +50,9 @@ Soft `similar_to` warnings (capped at 3) compare playbooks/workflows against pla
 
 A file record with `"signals_withheld": N` had N signals left out because they hold a secret, a home path or the repository root; cite such a line with `path` plus `line`, without its text.
 
-A repo catalog entry in the inventory with `"truncated": true` was listed from the first 4 KiB of its file only. `write` confirms entries larger than 4 KiB through `assets.py resolve` before using them for deduplication, skips broken entries (such as invalid UTF-8 past 4 KiB), and reports any skipped paths in `skipped_catalog_entries` (JSON) and in a sanitized warning line (text). Run `assets.py resolve <kind> <key>` before relying on a truncated entry directly.
+A repo catalog entry in the inventory with `"truncated": true` was listed from the first 4 KiB of its file only. Run `assets.py resolve <kind> <key>` before you rely on a truncated entry.
+
+Both commands list assets through the `catalog` function in `assets.py`. A file that it can't use, such as one with invalid UTF-8 or conflicting triggers, is never a duplicate. `inventory` reports the file in `diagnostics`. `write` reads whole Markdown files. It names each broken file in `skipped_catalog_entries` (JSON) or prints a warning line with the reason (text). Writing to the path of a broken file is still a conflict.
 
 When `write` skips a tracked steering file (because it is a symlink, is not a regular file, is missing from the worktree, or cannot be read), `write` reports each skipped repo-relative path in `skipped_steering_files` (JSON) and in a sanitized warning line (text) without failing the write.
 

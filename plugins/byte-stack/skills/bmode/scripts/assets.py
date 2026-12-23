@@ -78,13 +78,15 @@ def checked(base, parts):
     return path
 
 
+def _repo_parts(kind, owner):
+    """Path segments of an owner's asset folder below the worktree root."""
+    return [".byte-stack", kind, *([owner.name] if owner != SKILL else [])]
+
+
 def roots(cwd, kind, owner):
-    repo = checkout(cwd)
+    repo = checkout(cwd) if cwd is not None else None
     if repo:
-        parts = [".byte-stack", kind]
-        if owner != SKILL:
-            parts.append(owner.name)
-        yield "repo", checked(repo, parts)
+        yield "repo", checked(repo, _repo_parts(kind, owner))
     yield "bundled", owner / kind
 
 
@@ -142,14 +144,8 @@ def parse_frontmatter(content, path="<asset>"):
     return meta, body
 
 
-def inspect_file(path, kind):
-    if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError(f"expected regular file: {path}")
-    if kind == "scripts" or path.suffix != ".md":
-        with path.open("rb"):
-            pass
-        return ""
-    content = path.read_text(encoding="utf-8")
+def parse_markdown(content, path="<asset>"):
+    """Return (trigger, title) of a Markdown asset. Each is "" when the text has none."""
     if not content.strip():
         raise ValueError(f"empty asset: {path}")
     meta, body = parse_frontmatter(content, path)
@@ -163,7 +159,22 @@ def inspect_file(path, kind):
             break
     if fm_trigger and body_trigger and fm_trigger != body_trigger:
         raise ValueError(f"conflicting trigger descriptions: {path}")
-    return fm_trigger or body_trigger
+    title = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), "")
+    return fm_trigger or body_trigger, title
+
+
+def _is_markdown(path, kind):
+    return kind != "scripts" and path.suffix == ".md"
+
+
+def inspect_file(path, kind):
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"expected regular file: {path}")
+    if not _is_markdown(path, kind):
+        with path.open("rb"):
+            pass
+        return ""
+    return parse_markdown(path.read_text(encoding="utf-8"), path)[0]
 
 
 def lookup_key(kind, key):
@@ -319,26 +330,144 @@ def expand_playbook(cwd, key, owner=SKILL, project=None):
     return source, path, entries
 
 
-def catalog(cwd, kind, owner):
-    entries = {}
+class PlaceFault(ValueError):
+    """A name or a folder that hides or blocks assets. `list` warns about it, but `resolve` still names an unknown key."""
+
+
+def _walk_assets(base, kind, bundled, skip):
+    """Yield (key, path, error) for each asset below base, without opening a file or following a symlink.
+
+    error is None for a file that can be read. A path that makes `resolve` fail for a key in bundled is an error too.
+    A base that can't be listed has the key "". Hidden names are left out, but with skip a hidden symlink is an error.
+    """
+    def walk(folder):
+        for path in sorted(folder.iterdir()):
+            key = path.relative_to(base).as_posix()
+            try:
+                mode = path.lstat().st_mode
+            except OSError as error:
+                yield key, path, error
+                continue
+            is_link, is_dir = stat.S_ISLNK(mode), stat.S_ISDIR(mode)
+            if skip is not None and not is_link and skip(key, is_dir):
+                continue
+            if _is_hidden_asset(path.name) and not (is_link and skip is not None):
+                continue
+            if is_link:
+                yield key, path, ValueError(f"symlink in asset path: {path}")
+            elif is_dir:
+                if key in bundled:
+                    yield key, path, PlaceFault(f"expected regular file: {path}")
+                try:
+                    yield from walk(path)
+                except OSError as error:
+                    yield key, path, PlaceFault(f"{error.strerror or 'os error'}: {path}")
+            elif kind in ("playbooks", "workflows") and path.suffix != ".md":
+                if any(name.startswith(f"{key}/") for name in bundled):
+                    yield key, path, PlaceFault(f"expected directory: {path}")
+            elif not stat.S_ISREG(mode):
+                yield key, path, ValueError(f"expected regular file: {path}")
+            else:
+                yield key, path, None
+
+    try:
+        yield from walk(base)
+    except OSError as error:
+        yield "", base, PlaceFault(f"{error.strerror or 'os error'}: {base}")
+
+
+def _name_fault(kind, key):
+    """Return the PlaceFault of a key that `resolve` refuses, or None."""
+    try:
+        validate_key(kind, key)
+    except ValueError as error:
+        return PlaceFault(str(error))
+    return None
+
+
+def _load(path, markdown):
+    """Read a whole Markdown asset. Any other file is only opened, to prove that it can be."""
+    with path.open("rb") as handle:
+        return (handle.read() if markdown else b""), False
+
+
+def _broken(source, kind, key, path, error, name, truncated):
+    if isinstance(error, OSError):
+        reason = error.strerror or "os error"
+    else:
+        reason = str(error).removesuffix(f": {path}").removesuffix(f": {key}")
+    if not name.isprintable():
+        name = name.encode("unicode_escape").decode("ascii")
+    return {"kind": kind, "key": key, "source": source, "reason": reason, "name": name, "truncated": truncated, "error": error}
+
+
+def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
+    """List the bundled assets of one kind and the repo's, which replace bundled ones with the same key.
+
+    Returns (entries, broken). entries maps each key to its source, path, trigger, title and truncated flag.
+    broken holds one record per file that can't be used: its kind, key, source, reason, printable name (relative to
+    the repo, or a bundled key), truncated flag and the original error. A broken repo file also hides the bundled
+    asset it replaces, because `resolve` fails for that key. A file that load cut off hides nothing, because the rest of
+    it can be good. A repo file with the name of a bundled folder hides the assets of that folder, even when load leaves
+    the file out. Those assets get one record with a key that ends in "/". If load raises, the file's own record stands
+    for them instead. With cwd None, only the bundled assets are listed.
+
+    skip and load apply to repo files only. skip(key, is_dir) returns true for a path to leave out unopened.
+    load(path, markdown) returns (content, truncated), or None to leave the file out. It never gets a file with a name
+    that `resolve` refuses.
+    """
+    entries, broken = {}, []
     for source, base in reversed(list(roots(cwd, kind, owner))):
         if not base.exists():
             continue
         if not base.is_dir():
             raise ValueError(f"expected directory: {base}")
-        for path in sorted(base.rglob("*")):
-            key = path.relative_to(base)
-            if any(part.startswith(".") or part == "__pycache__" for part in key.parts):
-                continue
-            checked(base, key.parts)
-            if path.is_dir() or (kind in ("playbooks", "workflows") and path.suffix != ".md"):
-                continue
-            # A repo file without a trigger keeps the bundled file's, but is listed as the repo's.
-            trigger = inspect_file(path, kind) or entries.get(str(key), ("", ""))[1]
-            if kind == "playbooks" and not trigger:
-                raise ValueError(f"missing 'Use when: ' description: {path}")
-            entries[str(key)] = (source, trigger)
-    return entries
+        in_repo = source == "repo"
+        prefix = "/".join(_repo_parts(kind, owner)) if in_repo else f"bundled {kind}"
+        own_load = load if in_repo else None
+        found, hidden = {}, []
+        for key, path, error in _walk_assets(base, kind, entries, skip if in_repo else None):
+            truncated = False
+            try:
+                if error is not None:
+                    raise error
+                misnamed = _name_fault(kind, key)
+                if misnamed and own_load:
+                    raise misnamed
+                markdown = _is_markdown(path, kind)
+                loaded = (own_load or _load)(path, markdown)
+                if any(name.startswith(f"{key}/") for name in entries):
+                    # `resolve` finds this file, but none of the bundled assets in a folder with the same name.
+                    fault = PlaceFault("a repo file has this name")
+                    broken.append(_broken("bundled", kind, f"{key}/", path, fault, f"bundled {kind}/{key}/", False))
+                    hidden.append(f"{key}/")
+                if loaded is None:
+                    continue
+                content, truncated = loaded
+                within = f" within first {len(content)} bytes" if truncated else ""
+                trigger = title = ""
+                if markdown:
+                    if truncated:
+                        content = content[:content.rfind(b"\n") + 1]  # drop the line that the limit cut
+                        if not content:
+                            raise ValueError(f"trigger not established{within}")
+                    trigger, title = parse_markdown(content.decode("utf-8"), path)
+                # A repo file without a trigger keeps the bundled file's, but is listed as the repo's.
+                trigger = trigger or entries.get(key, {}).get("trigger", "")
+                if kind == "playbooks" and not trigger:
+                    raise ValueError(f"missing 'Use when: ' description{within}: {path}")
+                # Last, because `resolve` reports a fault of the content before one of the name.
+                if misnamed:
+                    raise misnamed
+            except (OSError, ValueError) as err:
+                broken.append(_broken(source, kind, key, path, err, f"{prefix}/{key}".rstrip("/"), truncated))
+                if key and not truncated:
+                    hidden.append(f"{key}/")
+            else:
+                found[key] = {"source": source, "path": path, "trigger": trigger, "title": title, "truncated": truncated}
+        entries = {key: entry for key, entry in entries.items() if not f"{key}/".startswith(tuple(hidden))}
+        entries.update(found)
+    return entries, broken
 
 
 def sha256_file(path):
@@ -1062,8 +1191,12 @@ def _fixed_usage_error(name):
 
 
 def _exit_unknown_key(parser, cwd, kind, key, owner):
-    """Exit 1 with the available keys for kind when key is not found."""
-    keys = ", ".join(sorted(catalog(cwd, kind, owner))) or "(none)"
+    """Exit 1 with the available keys for kind when key is not found. With a file that can't be read, raise its error."""
+    entries, broken = catalog(cwd, kind, owner)
+    for record in broken:
+        if not isinstance(record["error"], PlaceFault):
+            raise record["error"]
+    keys = ", ".join(sorted(entries)) or "(none)"
     parser.exit(1, f"unknown {kind} key: {key}. Available: {keys}\n")
 
 
@@ -1162,8 +1295,11 @@ def main():
             if report["status"] != "ok":
                 parser.exit(1)
         else:
-            for key, (source, trigger) in sorted(catalog(args.cwd, kind, owner).items()):
-                print(f"{key}\t{trigger}\t{source}")
+            entries, broken = catalog(args.cwd, kind, owner)
+            for key, entry in sorted(entries.items()):
+                print(f"{key}\t{entry['trigger']}\t{entry['source']}")
+            for item in broken:
+                print(f"warning: skipped {item['name']}: {item['reason']}", file=sys.stderr)
     except FixedError as error:
         parser.exit(2, f"{error}\n")
     except OSError as error:

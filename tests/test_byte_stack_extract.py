@@ -2195,6 +2195,150 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertEqual(dup_out["results"][0]["verdict"], "duplicates-catalog")
         self.assertEqual(dup_out["results"][0]["status"], "conflict")
 
+    def test_broken_catalog_files_are_never_duplicates(self):
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        existing = ref_dir / "existing.md"
+        raw = json.dumps(envelope(make_reference_candidate(key="fresh.md", content="# Release guide\n\nCheck the tags.\n")))
+        write = ("write", "--stdin", "--dry-run")
+
+        # Control: a good file with the same title is a duplicate.
+        existing.write_text("# Release guide\n\nOther text.\n", encoding="utf-8")
+        good = json.loads(self.extract(*write, "--json", code=3, stdin_text=raw).stdout)
+        self.assertEqual(good["results"][0]["verdict"], "duplicates-catalog")
+        self.assertNotIn("skipped_catalog_entries", good)
+
+        for broken in ("---\nkind: references\n# Release guide\n", '---\nuse-when: "a"\n---\n# Release guide\n\nUse when: b\n'):
+            with self.subTest(broken=broken):
+                existing.write_text(broken, encoding="utf-8")
+                self.assets("resolve", "references", "existing.md", code=2)
+                out = json.loads(self.extract(*write, "--json", stdin_text=raw).stdout)
+                self.assertEqual(out["results"][0]["verdict"], "new")
+                self.assertEqual(out["skipped_catalog_entries"], [".byte-stack/references/existing.md"])
+        text = self.extract(*write, stdin_text=raw).stdout
+        self.assertIn("warning: skipped .byte-stack/references/existing.md: conflicting trigger descriptions", text)
+
+        # The path of a broken file is still taken.
+        (ref_dir / "fresh.md").write_text("---\nnot closed\n", encoding="utf-8")
+        taken = json.loads(self.extract("write", "--stdin", "--approve", "references/fresh.md", "--json", code=3, stdin_text=raw).stdout)
+        self.assertEqual((taken["results"][0]["verdict"], taken["results"][0]["status"]), ("exists-differs", "conflict"))
+        self.assertEqual((ref_dir / "fresh.md").read_text(encoding="utf-8"), "---\nnot closed\n")
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can open a file without read permission")
+    def test_inventory_never_opens_the_files_it_refuses(self):
+        # Opening one of these files fails, so an attempt shows up as a "Permission denied" diagnostic.
+        ref_dir = self.local / "references"
+        names = ("locked.md", "credentials.md", "deploy.key", "notes.local.md", "vendor/guide.md", "bad:name.md", "dir:x/guide.md", "briefs")
+        for name in names:
+            path = ref_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Locked\n", encoding="utf-8")
+            path.chmod(0)
+        pipe = self.temp / "pipe"
+        os.mkfifo(pipe)
+        (ref_dir / "link.md").symlink_to(pipe)  # opening it would wait for a writer
+
+        data = json.loads(self.extract("inventory").stdout)
+        refused = [
+            "invalid asset key: .byte-stack/references/bad:name.md",
+            "invalid asset key: .byte-stack/references/dir:x/guide.md",
+            "symlink in asset path: .byte-stack/references/link.md",
+        ]
+        denied = [f"Permission denied: .byte-stack/references/{name}" for name in ("briefs", "locked.md")]
+        self.assertEqual([d["message"] for d in data["diagnostics"]], [*denied, *refused])
+        self.assertEqual({k: data["exclusions"][k] for k in ("secret_file", "machine_local", "vendored_or_build")},
+                         {"secret_file": 2, "machine_local": 1, "vendored_or_build": 1})
+
+        # Once the file limit is reached, it doesn't open the last one either.
+        limited = json.loads(self.extract("inventory", "--max-files", "1").stdout)
+        self.assertEqual(limited["summary"]["files_read"], 1)
+        shadowed = "a repo file has this name: bundled references/briefs/"
+        self.assertEqual([d["message"] for d in limited["diagnostics"]], [shadowed, *refused])
+        # `resolve` finds the unopened file, so the bundled files of the folder with its name aren't listed.
+        self.assertEqual([e["key"] for e in limited["byte_stack"]["references"] if e["key"].startswith("briefs")], [])
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can use every folder")
+    def test_write_refuses_a_batch_with_a_target_in_a_closed_folder(self):
+        for kind, folder in (("references", "references"), ("references", "references/sub"), ("workflows", "workflows")):
+            for mode in (0o000, 0o300, 0o600):
+                with self.subTest(folder=folder, mode=oct(mode)):
+                    closed = self.local / folder
+                    closed.mkdir(parents=True)
+                    closed.chmod(mode)
+                    self.addCleanup(lambda closed=closed: closed.exists() and closed.chmod(0o700))
+                    make = make_reference_candidate if kind == "references" else make_workflow_candidate
+                    second = make(key="sub/late.md" if folder.endswith("sub") else "late.md")
+                    raw = json.dumps(envelope(make_playbook_candidate(), second))
+                    approve = ("--approve", "playbooks/release-notes.md", "--approve", second["id"])
+                    for args in (("--dry-run",), approve):
+                        out = self.extract("write", "--stdin", *args, code=2, stdin_text=raw)
+                        self.assertIn(f"Permission denied: '<repo>/.byte-stack/{folder}'", out.stderr)
+                        self.assertEqual(out.stdout, "")
+                    self.assertFalse((self.local / "playbooks").exists())
+                    # A closed folder that no target is in gives only a warning.
+                    out = self.extract("write", "--stdin", *approve[:2], stdin_text=raw)
+                    self.assertTrue((self.local / "playbooks/release-notes.md").is_file())
+                    closed.chmod(0o700)
+                    shutil.rmtree(self.local)
+
+    def test_a_file_that_inventory_refuses_does_not_use_up_its_limits(self):
+        other_files = json.loads(self.extract("inventory").stdout)["summary"]["files_read"]
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        for i in range(5):
+            (ref_dir / f"b{i}:x.md").write_text("# Bad name\n", encoding="utf-8")
+        (ref_dir / "z-good.md").write_text("# Good\n", encoding="utf-8")
+        data = json.loads(self.extract("inventory", "--max-files", str(other_files + 1)).stdout)
+        self.assertEqual([e["key"] for e in data["byte_stack"]["references"] if e["origin"] == "repo"], ["z-good.md"])
+        self.assertEqual(len(data["diagnostics"]), 5)
+
+    def test_inventory_keeps_a_bundled_key_when_it_read_only_part_of_the_repo_file(self):
+        override = self.local / "playbooks/investigation.md"
+        override.parent.mkdir(parents=True)
+        notes = "".join(f"note{i}: some words to fill the head\n" for i in range(200))
+        override.write_text(f"---\n{notes}---\n\nUse when: a long head.\n", encoding="utf-8")
+        self.assets("resolve", "playbooks", "investigation.md")
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertEqual([e["origin"] for e in data["byte_stack"]["playbooks"] if e["key"] == "investigation.md"], ["bundled"])
+        self.assertEqual([d["message"] for d in data["diagnostics"]], ["unterminated frontmatter: .byte-stack/playbooks/investigation.md"])
+        self.assertTrue(data["truncated"]["bytes"])
+
+    def test_a_hidden_symlink_is_reported(self):
+        link = self.local / "references/.hidden.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/etc/hostname")
+        reason, name = "symlink in asset path", ".byte-stack/references/.hidden.md"
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertEqual([d["message"] for d in data["diagnostics"]], [f"{reason}: {name}"])
+        raw = json.dumps(envelope(make_reference_candidate()))
+        self.assertIn(f"warning: skipped {name}: {reason}", self.extract("write", "--stdin", "--dry-run", stdin_text=raw).stdout)
+
+    def test_a_linked_resolver_reads_the_assets_that_it_resolves(self):
+        linked = self.temp / "linked-bmode"
+        shutil.copytree(self.bmode_dir, linked)
+        (linked / "scripts/assets.py").unlink()
+        (linked / "scripts/assets.py").symlink_to(self.resolver)
+        mine = self.local / "references/mine.md"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("# Mine\n", encoding="utf-8")
+        plain = json.loads(self.extract("inventory").stdout)["byte_stack"]
+        self.assertIn("mine.md", [e["key"] for e in plain["references"]])
+        self.assertEqual(json.loads(self.extract("--bmode", linked, "inventory").stdout)["byte_stack"], plain)
+
+    def test_an_older_bmode_is_refused(self):
+        resolver = self.resolver.read_text(encoding="utf-8")
+        self.resolver.write_text(resolver.replace("def parse_markdown(", "def parse_text("), encoding="utf-8")
+        out = self.extract("inventory", code=2)
+        self.assertEqual((out.stdout, out.stderr), ("", "bmode is older than extract-assets; update byte-stack or pass --bmode DIR\n"))
+
+    def test_inventory_leaves_out_a_bundled_key_that_a_broken_repo_file_hides(self):
+        override = self.local / "playbooks/investigation.md"
+        override.parent.mkdir(parents=True)
+        override.write_text("", encoding="utf-8")
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertFalse(any(e["key"] == "investigation.md" for e in data["byte_stack"]["playbooks"]))
+        self.assertEqual([d["message"] for d in data["diagnostics"]], ["empty asset: .byte-stack/playbooks/investigation.md"])
+
     def test_write_reports_skipped_steering_files_in_text_and_json(self):
         cand = make_reference_candidate(key="steering-diag.md", content="# Steering diag\n\nNormal convention.\n")
         raw_cand = json.dumps(envelope(cand))

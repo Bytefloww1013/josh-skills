@@ -125,6 +125,185 @@ class AssetTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("bug-fix.md\t") and line.endswith("\tbundled") for line in listed))
         self.assertIn("checks/preflight.md\t\trepo", self.assets("list", "workflows").splitlines())
 
+    def listing(self, *args):
+        """Run a command that must exit 0 and return its (stdout lines, stderr lines)."""
+        result = subprocess.run([sys.executable, "-I", self.resolver, *args], cwd=self.nested, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines(), result.stderr.splitlines()
+
+    def test_list_warns_about_broken_files_and_prints_the_rest(self):
+        bundled, warnings = self.listing("list", "playbooks")
+        self.assertEqual(warnings, [])
+        d = self.local / "playbooks"
+        (d / "sub").mkdir(parents=True)
+        (d / "good one.md").write_text("Use when: a good one.\n")
+        (d / "sub/also-good.md").write_text("Use when: another.\n")
+        (d / "no-trigger.md").write_text("# Broken\n\nNo trigger.\n")
+        (d / "empty.md").write_text("")
+        (d / "open.md").write_text("---\nkind: playbooks\n")
+        (d / "sub/two.md").write_text('---\nuse-when: "one"\n---\n\nUse when: two\n')
+        (d / "latin.md").write_bytes(b"Use when: \xff\n")
+        (d / "link.md").symlink_to(d / "good one.md")
+        (d / "bad:name.md").write_text("Use when: a name that resolve refuses.\n")
+        (d / "new\nline.md").write_text("Use when: a name on two lines.\n")
+        os.mkfifo(d / "pipe.md")
+        # Files that are no playbooks, and hidden ones, give no entry and no warning.
+        (d / "notes.txt").write_text("")
+        (d / ".draft.md").write_text("")
+        want = sorted([*bundled, "good one.md\ta good one.\trepo", "sub/also-good.md\tanother.\trepo"])
+        for command in (["list", "playbooks"], ["list-playbooks"]):
+            with self.subTest(command=command):
+                listed, warnings = self.listing(*command)
+                self.assertEqual(sorted(listed), want)
+                prefix = "warning: skipped .byte-stack/playbooks/"
+                self.assertEqual(sorted(warnings), sorted([
+                    f"{prefix}no-trigger.md: missing 'Use when: ' description",
+                    f"{prefix}empty.md: empty asset",
+                    f"{prefix}open.md: unterminated frontmatter",
+                    f"{prefix}sub/two.md: conflicting trigger descriptions",
+                    f"{prefix}latin.md: 'utf-8' codec can't decode byte 0xff in position 10: invalid start byte",
+                    f"{prefix}link.md: symlink in asset path",
+                    f"{prefix}bad:name.md: invalid asset key",
+                    f"{prefix}new\\nline.md: invalid asset key",
+                    f"{prefix}pipe.md: expected regular file",
+                ]))
+        # resolve still works for a good key, and still refuses an unknown key with the broken file's error.
+        self.assertEqual(self.assets("resolve", "playbooks", "good one"), f"repo\t{d / 'good one.md'}\n")
+        for name in ("bad:name.md", "new\nline.md", "latin.md", "link.md", "open.md", "pipe.md", "empty.md", "sub/two.md"):
+            (d / name).unlink()
+        self.assertEqual(self.assets("resolve", "playbooks", "no-trigger"), f"repo\t{d / 'no-trigger.md'}\n")
+        self.assertIn(f"missing 'Use when: ' description: {d / 'no-trigger.md'}", self.assets("resolve", "playbooks", "missing", code=2))
+
+    def test_resolve_names_an_unknown_key_beside_a_fault_of_a_name_or_a_folder(self):
+        def closed_folder(path):
+            path.mkdir()
+            path.chmod(0)
+            self.addCleanup(lambda: path.exists() and path.chmod(0o700))
+
+        for kind, name, make in (
+            ("playbooks", "bad:name.md", lambda path: path.write_text("Use when: a name that resolve refuses.\n")),
+            ("playbooks", "investigation.md", Path.mkdir),
+            ("references", "briefs", lambda path: path.write_text("")),
+            ("playbooks", "closed", closed_folder),
+        ):
+            with self.subTest(name=name, kind=kind):
+                if make is closed_folder and os.geteuid() == 0:
+                    self.skipTest("root can read every folder")
+                path = self.local / kind / name
+                path.parent.mkdir(parents=True)
+                make(path)
+                self.assertEqual(len(self.listing("list", kind)[1]), 1)
+                self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                if path.is_dir():
+                    path.chmod(0o700)
+                shutil.rmtree(self.local)
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every folder")
+    def test_resolve_names_an_unknown_key_beside_a_kind_folder_that_cannot_be_listed(self):
+        for kind in ("playbooks", "references"):
+            for mode in (0o300, 0o100):
+                with self.subTest(kind=kind, mode=oct(mode)):
+                    folder = self.local / kind
+                    folder.mkdir(parents=True)
+                    (folder / "mine.md").write_text("Use when: the folder is closed.\n")
+                    folder.chmod(mode)
+                    self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
+                    self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                    self.assertEqual(self.assets("resolve", kind, "mine.md"), f"repo\t{folder / 'mine.md'}\n")
+                    self.assertEqual(self.listing("list", kind)[1], [f"warning: skipped .byte-stack/{kind}: Permission denied"])
+                    folder.chmod(0o700)
+                    shutil.rmtree(self.local)
+
+    def test_resolve_reports_a_broken_file_before_the_fault_of_its_name(self):
+        path = self.local / "references/bad:name.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+        self.assertIn("empty asset: ", self.assets("resolve", "references", "missing.md", code=2))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every folder")
+    def test_list_keeps_the_bundled_files_when_the_repo_folder_is_closed(self):
+        for kind in ("playbooks", "references"):
+            with self.subTest(kind=kind):
+                bundled = self.listing("list", kind)[0]
+                folder = self.local / kind
+                folder.mkdir(parents=True)
+                folder.chmod(0)
+                self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
+                self.assertEqual(self.listing("list", kind), (bundled, [f"warning: skipped .byte-stack/{kind}: Permission denied"]))
+
+    def test_list_hides_an_owners_files_below_a_repo_file_with_the_folder_name(self):
+        owner = self.temp / "owner"
+        (owner / "playbooks/sub").mkdir(parents=True)
+        (owner / "playbooks/sub/deep.md").write_text("Use when: deep.\n")
+        (owner / "SKILL.md").write_text("---\nname: owner\n---\n")
+        path = self.local / "playbooks/owner/sub"
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+        self.assertEqual(self.listing("--owner", owner, "list", "playbooks"),
+                         ([], ["warning: skipped .byte-stack/playbooks/owner/sub: expected directory"]))
+        self.assertIn("expected directory", self.assets("--owner", owner, "resolve", "playbooks", "sub/deep.md", code=2))
+
+    def test_list_never_shows_a_bundled_file_that_a_broken_repo_path_hides(self):
+        def empty_file(path):
+            path.write_text("")
+
+        def file_link(path):
+            path.symlink_to(self.bundle / "SKILL.md")
+
+        def folder_link(path):
+            path.symlink_to(self.bundle, target_is_directory=True)
+
+        for kind, name, hide, hidden, error in (
+            ("playbooks", "investigation.md", empty_file, "investigation.md", "empty asset"),
+            ("playbooks", "investigation.md", file_link, "investigation.md", "symlink in asset path"),
+            ("playbooks", "investigation.md", Path.mkdir, "investigation.md", "expected regular file"),
+            ("references", "briefs", folder_link, "briefs/fill-brief.py", "symlink in asset path"),
+        ):
+            with self.subTest(name=name, hide=hide.__name__):
+                bundled = self.listing("list", kind)[0]
+                self.assertTrue(any(line.startswith(f"{hidden}\t") for line in bundled))
+                path = self.local / kind / name
+                path.parent.mkdir(parents=True)
+                hide(path)
+                listed, warnings = self.listing("list", kind)
+                self.assertEqual(warnings, [f"warning: skipped .byte-stack/{kind}/{name}: {error}"])
+                self.assertEqual(listed, [line for line in bundled if not f"{line.split(chr(9))[0]}/".startswith(f"{name}/")])
+                self.assertIn(error, self.assets("resolve", kind, hidden, code=2))
+                shutil.rmtree(self.local)
+
+    def test_list_keeps_a_repo_file_with_the_name_of_a_bundled_folder(self):
+        bundled = self.listing("list", "references")[0]
+        path = self.local / "references/briefs"
+        path.parent.mkdir(parents=True)
+        path.write_text("Our briefs.\n")
+        listed, warnings = self.listing("list", "references")
+        self.assertEqual(warnings, ["warning: skipped bundled references/briefs/: a repo file has this name"])
+        self.assertEqual([line for line in listed if line.startswith("briefs")], ["briefs\t\trepo"])
+        self.assertEqual([line for line in listed if not line.startswith("briefs")],
+                         [line for line in bundled if not line.startswith("briefs/")])
+        self.assertEqual(self.assets("resolve", "references", "briefs"), f"repo\t{path}\n")
+        self.assertIn("expected directory", self.assets("resolve", "references", "briefs/fill-brief.py", code=2))
+
+    def test_list_names_a_broken_bundled_file_and_an_owned_repo_file(self):
+        (self.bundle / "playbooks/investigation.md").write_text("")
+        listed, warnings = self.listing("list-playbooks")
+        self.assertEqual(warnings, ["warning: skipped bundled playbooks/investigation.md: empty asset"])
+        self.assertTrue(any(line.startswith("bug-fix.md\t") for line in listed))
+        # A good repo file still replaces the broken bundled one.
+        override = self.local / "playbooks/investigation.md"
+        override.parent.mkdir(parents=True)
+        override.write_text("Use when: local.\n")
+        listed, warnings = self.listing("list-playbooks")
+        self.assertIn("investigation.md\tlocal.\trepo", listed)
+        self.assertEqual(len(warnings), 1)
+
+        owned = self.local / "references/how/explorer-prompt.md"
+        owned.parent.mkdir(parents=True)
+        owned.write_text("")
+        listed, warnings = self.listing("--owner", SKILLS / "how", "list", "references")
+        self.assertEqual(warnings, ["warning: skipped .byte-stack/references/how/explorer-prompt.md: empty asset"])
+        self.assertFalse(any(line.startswith("explorer-prompt.md") for line in listed))
+
     def test_frontmatter_triggers_and_malformed_frontmatter(self):
         d = self.local / "playbooks"
         d.mkdir(parents=True)
