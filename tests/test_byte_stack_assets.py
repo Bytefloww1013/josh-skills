@@ -198,6 +198,35 @@ class AssetTests(unittest.TestCase):
                     path.chmod(0o700)
                 shutil.rmtree(self.local)
 
+    def test_resolve_reports_a_broken_file_before_the_fault_of_its_name(self):
+        path = self.local / "references/bad:name.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+        self.assertIn("empty asset: ", self.assets("resolve", "references", "missing.md", code=2))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every folder")
+    def test_list_keeps_the_bundled_files_when_the_repo_folder_is_closed(self):
+        for kind in ("playbooks", "references"):
+            with self.subTest(kind=kind):
+                bundled = self.listing("list", kind)[0]
+                folder = self.local / kind
+                folder.mkdir(parents=True)
+                folder.chmod(0)
+                self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
+                self.assertEqual(self.listing("list", kind), (bundled, [f"warning: skipped .byte-stack/{kind}: Permission denied"]))
+
+    def test_list_hides_an_owners_files_below_a_repo_file_with_the_folder_name(self):
+        owner = self.temp / "owner"
+        (owner / "playbooks/sub").mkdir(parents=True)
+        (owner / "playbooks/sub/deep.md").write_text("Use when: deep.\n")
+        (owner / "SKILL.md").write_text("---\nname: owner\n---\n")
+        path = self.local / "playbooks/owner/sub"
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+        self.assertEqual(self.listing("--owner", owner, "list", "playbooks"),
+                         ([], ["warning: skipped .byte-stack/playbooks/owner/sub: expected directory"]))
+        self.assertIn("expected directory", self.assets("--owner", owner, "resolve", "playbooks", "sub/deep.md", code=2))
+
     def test_list_never_shows_a_bundled_file_that_a_broken_repo_path_hides(self):
         def empty_file(path):
             path.write_text("")

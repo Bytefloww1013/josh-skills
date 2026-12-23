@@ -132,7 +132,10 @@ def load_bmode(bmode_arg):
         import capture_playbook as bmode_capture
     except Exception:  # an import can raise anything, its message can hold a local path, and no redaction rule is loaded yet
         raise missing from None
-    return bmode_dir, bmode_assets, bmode_capture, asset_safety, scripts / "capture_playbook.py"
+    if not hasattr(bmode_assets, "parse_markdown"):
+        raise DiagnosticError("bmode is older than extract-assets; update byte-stack or pass --bmode DIR")
+    # The folder that `assets.py` itself uses, also when the file is a symlink into another install.
+    return bmode_assets.SKILL, bmode_assets, bmode_capture, asset_safety, scripts / "capture_playbook.py"
 
 
 def _build_sanitizer(safety, repo, bmode_dir, extra_paths=()):

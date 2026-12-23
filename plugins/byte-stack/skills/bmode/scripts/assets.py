@@ -338,6 +338,7 @@ def _walk_assets(base, kind, bundled, skip):
     """Yield (key, path, error) for each asset below base, without opening a file or following a symlink.
 
     error is None for a file that can be read. A path that makes `resolve` fail for a key in bundled is an error too.
+    A base that can't be listed has the key "". Hidden names are left out, but with skip a hidden symlink is an error.
     """
     def walk(folder):
         for path in sorted(folder.iterdir()):
@@ -350,7 +351,7 @@ def _walk_assets(base, kind, bundled, skip):
             is_link, is_dir = stat.S_ISLNK(mode), stat.S_ISDIR(mode)
             if skip is not None and not is_link and skip(key, is_dir):
                 continue
-            if _is_hidden_asset(path.name):
+            if _is_hidden_asset(path.name) and not (is_link and skip is not None):
                 continue
             if is_link:
                 yield key, path, ValueError(f"symlink in asset path: {path}")
@@ -362,13 +363,28 @@ def _walk_assets(base, kind, bundled, skip):
                 except OSError as error:
                     yield key, path, PlaceFault(f"{error.strerror or 'os error'}: {path}")
             elif kind in ("playbooks", "workflows") and path.suffix != ".md":
-                continue
+                if any(name.startswith(f"{key}/") for name in bundled):
+                    yield key, path, PlaceFault(f"expected directory: {path}")
             elif not stat.S_ISREG(mode):
                 yield key, path, ValueError(f"expected regular file: {path}")
             else:
                 yield key, path, None
 
-    yield from walk(base)
+    try:
+        yield from walk(base)
+    except OSError as error:
+        yield "", base, error
+
+
+def _place_fault(kind, key, path, bundled):
+    """Return the PlaceFault of a file with a name or a folder that `resolve` refuses, or None."""
+    if any(name.startswith(f"{key}/") for name in bundled):
+        return PlaceFault(f"expected directory: {path}")
+    try:
+        validate_key(kind, key)
+    except ValueError as error:
+        return PlaceFault(str(error))
+    return None
 
 
 def _load(path, markdown):
@@ -387,16 +403,18 @@ def _broken(source, kind, key, path, error, name, truncated):
     return {"kind": kind, "key": key, "source": source, "reason": reason, "name": name, "truncated": truncated, "error": error}
 
 
-def catalog(cwd, kind, owner=SKILL, *, skip=None, load=_load):
+def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
     """List the bundled assets of one kind and the repo's, which replace bundled ones with the same key.
 
     Returns (entries, broken). entries maps each key to its source, path, trigger, title and truncated flag.
     broken holds one record per file that can't be used: its kind, key, source, reason, printable name (relative to
     the repo, or a bundled key), truncated flag and the original error. A broken repo file also hides the bundled
-    asset it replaces, because `resolve` fails for that key. With cwd None, only the bundled assets are listed.
+    asset it replaces, because `resolve` fails for that key. A file that load cut off hides nothing, because the rest of
+    it can be good. With cwd None, only the bundled assets are listed.
 
     skip and load apply to repo files only. skip(key, is_dir) returns true for a path to leave out unopened.
-    load(path, markdown) returns (content, truncated), or None to leave the file out.
+    load(path, markdown) returns (content, truncated), or None to leave the file out. It never gets a file with a name
+    or a place that `resolve` refuses.
     """
     entries, broken = {}, []
     for source, base in reversed(list(roots(cwd, kind, owner))):
@@ -406,14 +424,18 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=_load):
             raise ValueError(f"expected directory: {base}")
         in_repo = source == "repo"
         prefix = "/".join(_repo_parts(kind, owner)) if in_repo else f"bundled {kind}"
+        own_load = load if in_repo else None
         found, hidden = {}, []
         for key, path, error in _walk_assets(base, kind, entries, skip if in_repo else None):
             truncated = False
             try:
                 if error is not None:
                     raise error
+                misplaced = _place_fault(kind, key, path, entries)
+                if misplaced and own_load:
+                    raise misplaced
                 markdown = _is_markdown(path, kind)
-                loaded = (load if in_repo else _load)(path, markdown)
+                loaded = (own_load or _load)(path, markdown)
                 if loaded is None:
                     continue
                 content, truncated = loaded
@@ -430,15 +452,12 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=_load):
                 if kind == "playbooks" and not trigger:
                     raise ValueError(f"missing 'Use when: ' description{within}: {path}")
                 # Last, because `resolve` reports a fault of the content before one of the name or the place.
-                if any(name.startswith(f"{key}/") for name in entries):
-                    raise PlaceFault(f"expected directory: {path}")
-                try:
-                    validate_key(kind, key)
-                except ValueError as error:
-                    raise PlaceFault(str(error)) from error
+                if misplaced:
+                    raise misplaced
             except (OSError, ValueError) as err:
-                broken.append(_broken(source, kind, key, path, err, f"{prefix}/{key}", truncated))
-                hidden.append(f"{key}/")
+                broken.append(_broken(source, kind, key, path, err, f"{prefix}/{key}".rstrip("/"), truncated))
+                if key and not truncated:
+                    hidden.append(f"{key}/")
             else:
                 found[key] = {"source": source, "path": path, "trigger": trigger, "title": title, "truncated": truncated}
         entries = {key: entry for key, entry in entries.items() if not f"{key}/".startswith(tuple(hidden))}

@@ -2228,7 +2228,7 @@ class ExtractAssetsTests(unittest.TestCase):
     def test_inventory_never_opens_the_files_it_refuses(self):
         # Opening one of these files fails, so an attempt shows up as a "Permission denied" diagnostic.
         ref_dir = self.local / "references"
-        names = ("locked.md", "credentials.md", "deploy.key", "notes.local.md", "vendor/guide.md")
+        names = ("locked.md", "credentials.md", "deploy.key", "notes.local.md", "vendor/guide.md", "bad:name.md", "dir:x/guide.md", "briefs")
         for name in names:
             path = ref_dir / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -2239,17 +2239,70 @@ class ExtractAssetsTests(unittest.TestCase):
         (ref_dir / "link.md").symlink_to(pipe)  # opening it would wait for a writer
 
         data = json.loads(self.extract("inventory").stdout)
-        self.assertEqual([d["message"] for d in data["diagnostics"]], [
-            "Permission denied: .byte-stack/references/locked.md",
+        refused = [
+            "expected directory: .byte-stack/references/briefs",
+            "invalid asset key: .byte-stack/references/bad:name.md",
+            "invalid asset key: .byte-stack/references/dir:x/guide.md",
             "symlink in asset path: .byte-stack/references/link.md",
-        ])
+        ]
+        self.assertEqual([d["message"] for d in data["diagnostics"]], ["Permission denied: .byte-stack/references/locked.md", *refused])
         self.assertEqual({k: data["exclusions"][k] for k in ("secret_file", "machine_local", "vendored_or_build")},
                          {"secret_file": 2, "machine_local": 1, "vendored_or_build": 1})
 
         # Once the file limit is reached, it doesn't open the last one either.
         limited = json.loads(self.extract("inventory", "--max-files", "1").stdout)
         self.assertEqual(limited["summary"]["files_read"], 1)
-        self.assertEqual([d["message"] for d in limited["diagnostics"]], ["symlink in asset path: .byte-stack/references/link.md"])
+        self.assertEqual([d["message"] for d in limited["diagnostics"]], refused)
+
+    def test_a_file_that_inventory_refuses_does_not_use_up_its_limits(self):
+        other_files = json.loads(self.extract("inventory").stdout)["summary"]["files_read"]
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        for i in range(5):
+            (ref_dir / f"b{i}:x.md").write_text("# Bad name\n", encoding="utf-8")
+        (ref_dir / "z-good.md").write_text("# Good\n", encoding="utf-8")
+        data = json.loads(self.extract("inventory", "--max-files", str(other_files + 1)).stdout)
+        self.assertEqual([e["key"] for e in data["byte_stack"]["references"] if e["origin"] == "repo"], ["z-good.md"])
+        self.assertEqual(len(data["diagnostics"]), 5)
+
+    def test_inventory_keeps_a_bundled_key_when_it_read_only_part_of_the_repo_file(self):
+        override = self.local / "playbooks/investigation.md"
+        override.parent.mkdir(parents=True)
+        notes = "".join(f"note{i}: some words to fill the head\n" for i in range(200))
+        override.write_text(f"---\n{notes}---\n\nUse when: a long head.\n", encoding="utf-8")
+        self.assets("resolve", "playbooks", "investigation.md")
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertEqual([e["origin"] for e in data["byte_stack"]["playbooks"] if e["key"] == "investigation.md"], ["bundled"])
+        self.assertEqual([d["message"] for d in data["diagnostics"]], ["unterminated frontmatter: .byte-stack/playbooks/investigation.md"])
+        self.assertTrue(data["truncated"]["bytes"])
+
+    def test_a_hidden_symlink_is_reported(self):
+        link = self.local / "references/.hidden.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/etc/hostname")
+        reason, name = "symlink in asset path", ".byte-stack/references/.hidden.md"
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertEqual([d["message"] for d in data["diagnostics"]], [f"{reason}: {name}"])
+        raw = json.dumps(envelope(make_reference_candidate()))
+        self.assertIn(f"warning: skipped {name}: {reason}", self.extract("write", "--stdin", "--dry-run", stdin_text=raw).stdout)
+
+    def test_a_linked_resolver_reads_the_assets_that_it_resolves(self):
+        linked = self.temp / "linked-bmode"
+        shutil.copytree(self.bmode_dir, linked)
+        (linked / "scripts/assets.py").unlink()
+        (linked / "scripts/assets.py").symlink_to(self.resolver)
+        mine = self.local / "references/mine.md"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("# Mine\n", encoding="utf-8")
+        plain = json.loads(self.extract("inventory").stdout)["byte_stack"]
+        self.assertIn("mine.md", [e["key"] for e in plain["references"]])
+        self.assertEqual(json.loads(self.extract("--bmode", linked, "inventory").stdout)["byte_stack"], plain)
+
+    def test_an_older_bmode_is_refused(self):
+        resolver = self.resolver.read_text(encoding="utf-8")
+        self.resolver.write_text(resolver.replace("def parse_markdown(", "def parse_text("), encoding="utf-8")
+        out = self.extract("inventory", code=2)
+        self.assertEqual((out.stdout, out.stderr), ("", "bmode is older than extract-assets; update byte-stack or pass --bmode DIR\n"))
 
     def test_inventory_leaves_out_a_bundled_key_that_a_broken_repo_file_hides(self):
         override = self.local / "playbooks/investigation.md"
