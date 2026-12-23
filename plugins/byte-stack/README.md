@@ -141,7 +141,12 @@ Antigravity exposes `byte-agent`, `auditor`, and `refuter` for delegation. Codex
 
 The guard uses the supplied context limit (`CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `HANDOFF_WINDOW`), an explicit extended-context suffix, or a conservative 200,000-token estimate. It respects the host's extended-context opt-out and configured compaction threshold. Without window information it can notify early on large sessions and allows compaction to proceed. A checkout with its own registered guard continues to use that copy.
 
-In every main-thread session the handoff guard cuts a Bash result over `HANDOFF_OUTPUT_AT` bytes (default 4096) to its first 3 KB and last 1 KB, caps a Read at 200 lines (`HANDOFF_OUTPUT_AT=0` turns both off), and reads a report under `runs/` or `reports/` that has a valid `## Summary` block (at most 12 lines) through that block (`check-report.py --summary`). `HANDOFF_AT=0` turns all of it off. Like the rest of the automatic handoff this is Claude Code only.
+In every main-thread session the handoff guard limits what a tool call returns:
+
+- **Bash.** The guard cuts a result over `HANDOFF_OUTPUT_AT` bytes (default 4096) to its first 3 KB and last 1 KB.
+- **Read.** The guard caps a Read at 200 lines. A Read of a whole report returns only the report's `## Summary` block, when the report is under `runs/` or `reports/` and the block is valid (at most 12 lines).
+
+The guard does not check Bash commands for report reads. A shell read of a report, such as `cat`, therefore returns up to the Bash cap. To read only the summary from a shell, run `check-report.py --summary`. `HANDOFF_OUTPUT_AT=0` turns off the Bash cap and the 200-line Read cap, and then nothing limits a shell read of a report. `HANDOFF_AT=0` turns off the whole guard. Like the rest of the automatic handoff this is Claude Code only.
 
 The pre-push review skill is `review-loop`. Delegation inherits the host default or honors a supported user or repo selection. Council review can use independent reviewers on the same provider.
 
