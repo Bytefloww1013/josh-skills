@@ -73,7 +73,7 @@ python3 "<bmode directory>/scripts/capture_playbook.py" write --stdin < payload.
 python3 "<bmode directory>/scripts/capture_playbook.py" validate .byte-stack/playbooks/release-notes.md
 ```
 
-Repeat identical runs are no-ops (`unchanged`). Clean updates to unmodified generated files require `--update`. Manually edited or hand-authored files exit `3` with a diff unless `--force` is passed explicitly. See the [capture decision](../../docs/adr/byte-stack-capture.md).
+Repeat identical runs are no-ops (`unchanged`). Clean updates to unmodified generated files require `--update`. Manually edited or hand-authored files exit `3` with a diff unless `--force` is passed explicitly. If another program creates or changes the file after `write` has read it, `write` keeps that file and exits `3`. The next section names the one remaining limit, an edit that lands in the last step. See the [capture decision](../../docs/adr/byte-stack-capture.md).
 
 ## Extract repository assets
 

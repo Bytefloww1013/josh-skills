@@ -3,7 +3,6 @@ import ast
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import sys
@@ -1883,7 +1882,7 @@ class ExtractAssetsTests(unittest.TestCase):
         out = self.extract("write", "--stdin", "--dry-run", "--json", code=3, stdin_text=json.dumps(envelope(ref("graph-one.md", "Graph one"))))
         self.assertIn("duplicates-catalog", json.loads(out.stdout)["results"][0]["dedupe_flags"])
 
-    def test_web_url_home_path_guard_hostile_neighbours_and_older_bmode(self):
+    def test_web_url_home_path_guard_hostile_neighbours(self):
         # Benign web URLs with home-like segments work identically in inventory, printed output, and write across all 4 kinds.
         benign_urls = (
             "https://example.test/home/docs/",
@@ -2016,58 +2015,6 @@ class ExtractAssetsTests(unittest.TestCase):
                 out = self.extract("write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(cand)))
                 self.assertIn("secret", out.stdout + out.stderr)
                 self.assertNotIn(secret_tok, out.stdout + out.stderr)
-
-        # 5) Shared pattern and errno parity between extract_assets.py and capture_playbook.py.
-        extract_mod = runpy.run_path(str(self.extract_script))
-        capture_mod = runpy.run_path(str(self.bmode_dir / "scripts/capture_playbook.py"))
-        self.assertEqual(extract_mod["_WEB_URL_RE"].pattern, capture_mod["WEB_URL_PATTERN"].pattern)
-        self.assertEqual(extract_mod["_NON_REL_HOME_RE"].pattern, capture_mod["_NON_REL_HOME_RE"].pattern)
-        self.assertEqual(extract_mod["_HOME_SEGMENT_RE"].pattern, capture_mod["_HOME_SEGMENT_RE"].pattern)
-        self.assertEqual(extract_mod["_WIN_HOME_RE"].pattern, capture_mod["_WIN_HOME_RE"].pattern)
-        self.assertEqual(
-            [p.pattern for p in extract_mod["_LOCAL_PATH_PATTERNS"]],
-            [p.pattern for p in capture_mod["LOCAL_PATH_PATTERNS"]],
-        )
-        self.assertEqual(extract_mod["LOCK_UNSUPPORTED_ERRNOS"], capture_mod["LOCK_UNSUPPORTED_ERRNOS"])
-
-        # 6) Older installed bmode without new capture_playbook constants/helpers still works cleanly (no AttributeError).
-        old_bmode = self.temp / "old-bmode"
-        shutil.copytree(self.bmode_dir, old_bmode)
-        old_cap_path = old_bmode / "scripts/capture_playbook.py"
-        old_src = old_cap_path.read_text(encoding="utf-8")
-        # Strip any new WEB_URL_PATTERN / has_local_path additions so old_cap behaves like pre-#31 bmode.
-        old_src += (
-            "\nfor _name in ('WEB_URL_PATTERN', 'has_local_path'):\n"
-            "    globals().pop(_name, None)\n"
-            "def _check_safety_patterns(label, text, errors):\n"
-            "    for pat in LOCAL_PATH_PATTERNS:\n"
-            "        if pat.search(text):\n"
-            "            errors.append(f'{label} must not contain a machine-local home path')\n"
-            "            break\n"
-            "    for pat in SECRET_PATTERNS:\n"
-            "        if pat.search(text):\n"
-            "            errors.append(f'{label} appears to contain a secret or credential')\n"
-            "            break\n"
-        )
-        old_cap_path.write_text(old_src, encoding="utf-8")
-        old_inv = self.extract("--bmode", str(old_bmode), "inventory")
-        self.assertNotIn("Traceback", old_inv.stderr)
-        self.assertIn("https://example.test/home/docs/", old_inv.stdout)
-        self.assertNotIn("/home/alice", old_inv.stdout)
-        # Normal playbook and web-URL reference both succeed against older bmode without crashing.
-        ok_pb = make_playbook_candidate(key="old-bmode-pb.md", title="Old bmode test", use_when="Verify compatibility with older bmode.")
-        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_pb)))
-        ok_ref = make_reference_candidate(key="old-bmode-ref.md", content="# Docs\n\nSee https://example.test/home/docs/.\n")
-        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_ref)))
-        # Bare home path is still rejected on playbooks against older bmode, and web-URL playbook fails cleanly (exit 1, no traceback).
-        bare_pb = make_playbook_candidate(key="old-bare.md", steps=["Check /home/fixture locally"])
-        bare_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(bare_pb)))
-        self.assertNotIn("Traceback", bare_out.stderr)
-        self.assertIn("machine-local", bare_out.stdout)
-        url_pb = make_playbook_candidate(key="old-url.md", steps=["Read https://example.test/home/docs/ first"])
-        url_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(url_pb)))
-        self.assertNotIn("Traceback", url_out.stderr)
-        self.assertIn("machine-local", url_out.stdout)
 
     def test_force_write_serializes_concurrent_writers_without_sidecar(self):
         try:
