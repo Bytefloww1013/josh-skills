@@ -85,8 +85,8 @@ def review_check():
         source, path = resolve(Path.cwd(), "scripts", "pr_review_status.py")
     except Exception:
         # Going on with the bundled check could skip a rule that the repo added.
-        raise CannotRun("could not look for the repo's own review check: put git on PATH, and use no symlink under "
-                        ".byte-stack") from None
+        raise CannotRun("could not look for the repo's own review check: make sure that `git status` works in this "
+                        "folder, and that .byte-stack holds no symlink") from None
     if source != "repo":
         return bundled_check
     try:
