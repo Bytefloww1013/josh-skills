@@ -529,13 +529,18 @@ class DiffFileTests(ScanTestCase):
     def test_real_git_output_of_special_options_is_read(self):
         code = [f"{line}\n" for i in range(3) for line in (f"# note {i}", f"def f{i}():", f"    a{i}()", f"    b{i}()", f"    c{i}()")]
         text = [f"line {i}\n" for i in range(60)]
-        repo = make_repo(self.tmp / "special", base={"f.py": "".join(code[1:]), "old.txt": "".join(text), "big.txt": "".join(text)})
+        body = "def f():\n    # why\n    -- q\n    x = 1\n# c\n# a\ndef f():\n"
+        repo = make_repo(self.tmp / "special", base={
+            "f.py": "".join(code[1:]), "old.txt": "".join(text), "big.txt": "".join(text),
+            "blank.py": "# a\n" + body + "\n    a()\n    if x:\n# a\n# c\ndef f():\n"})
         git(repo, "mv", "old.txt", "new.txt")
         write(repo, {"f.py": "".join(line for line in code[1:] if line not in ("    c0()\n", "    b2()\n")),
-                     "new.txt": "".join(text[:-1]) + "line  59\n\n", "big.txt": "".join(f"other {i}\n" for i in range(60))})
+                     "new.txt": "".join(text[:-1]) + "line  59\n\n", "big.txt": "".join(f"other {i}\n" for i in range(60)),
+                     "blank.py": body + "    a()\n\n    if x:\n# a\n# c\n"})
         git(repo, "commit", "-a", "-m", "change")
         renamed = ["old.txt", "new.txt"]
-        for args, names, size in ((["-W"], ["f.py"], (0, 2)), (["-w", "--ignore-blank-lines", "-M"], renamed, (0, 0)),
+        for args, names, size in ((["-W"], ["f.py"], (0, 2)), (["-W", "--ignore-blank-lines"], ["blank.py"], (1, 2)),
+                                  (["-w", "--ignore-blank-lines", "-M"], renamed, (0, 0)),
                                   (["-I^", "-M"], renamed, (0, 0)), (["-B", "-D"], ["big.txt"], (60, 0))):
             with self.subTest(" ".join(args)):
                 got = self.scan("--diff", "-", stdin=git(repo, "diff", *args, "main...HEAD", "--", *names))["diff_scan"]

@@ -89,7 +89,7 @@ def parse_diff(data):
     files, unread = [], []
     cur, old_left, new_left = None, 0, 0
     old_ln, new_ln = 0, 0  # the place in the old and the new version of the current file
-    old_side = []  # the lines of the last hunk that are in the old version
+    new_side = []  # the text of the lines of the last hunk that are in the new version
     hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
     step = 0  # the HEADER group of the current file's last header line
     following = None  # what this line must match, after a header line that never comes last
@@ -116,7 +116,7 @@ def parse_diff(data):
                 new_left -= new
                 old_ln += old
                 new_ln += new
-                old_side += [lines[number - 1]] if old else []
+                new_side += [lines[number - 1][1:]] if new else []
                 continue
             unread.append(BAD_HUNK.format(hunk_ln))
             old_left = new_left = 0
@@ -141,15 +141,17 @@ def parse_diff(data):
         elif cur and m:
             old_at, old_count, new_at, new_count = (0 if n == b"?" else int(n or 1) for n in m.groups())
             old_at, new_at = old_at + (not old_count), new_at + (not new_count)  # a side without lines names the line before
-            back = max(old_ln - old_at, new_ln - new_at)
-            # `git diff -W` can start a hunk with the last lines of the one before it. Any other hunk only goes forward.
-            repeats = back == old_ln - old_at == new_ln - new_at and lines[number:number + back] == old_side[-back:]
-            if back > 0 and not repeats:
+            # `git diff -W` can start a hunk with the last lines of the one before it, as context. Any other hunk only
+            # goes forward. The old line numbers can differ from the new ones here when Git ignores blank lines.
+            again = lines[number:number + max(new_ln - new_at, 0)]
+            repeats = again and [line[1:] for line in again] == new_side[-len(again):] and not any(
+                line[:1] in (b"+", b"-") for line in again)
+            if (old_at < old_ln or new_at < new_ln) and not repeats:
                 unread.append(NO_FILE.format(number))  # this one is from another file
                 cur, skip = None, True
             else:
                 old_ln, old_left, new_ln, new_left = old_at, old_count, new_at, new_count
-                hunk_ln, old_side, skip = number, [], False
+                hunk_ln, new_side, skip = number, [], False
         elif cur and hunk_ln and raw.startswith(b"--- ") and lines[number:number + 1] and lines[number].startswith(b"+++ "):
             cur, skip = None, False  # the next file, without its `diff --git` line
         elif skip or mark in (b"", b"\\"):
