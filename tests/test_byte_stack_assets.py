@@ -11,10 +11,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
 INIT = SKILLS / "init/scripts/init.py"
+
+
+def setUpModule():
+    """Drop the Git variables, so that a suite started by a Git hook does not write to that repo."""
+    clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    patcher = mock.patch.dict(os.environ, clean, clear=True)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class AssetTests(unittest.TestCase):
@@ -32,13 +41,13 @@ class AssetTests(unittest.TestCase):
         shutil.copytree(SKILLS / "bmode", self.bundle)
         self.resolver = self.bundle / "scripts/assets.py"
 
-    def run_command(self, args, cwd, code=0):
-        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    def run_command(self, args, cwd, code=0, env=None):
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env={**os.environ, **(env or {})})
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout if code == 0 else result.stderr
 
-    def assets(self, *args, cwd=None, code=0):
-        return self.run_command([sys.executable, "-I", self.resolver, *args], cwd or self.nested, code)
+    def assets(self, *args, cwd=None, code=0, env=None):
+        return self.run_command([sys.executable, "-I", self.resolver, *args], cwd or self.nested, code, env)
 
     def snapshot(self):
         return {p.relative_to(self.local): (p.stat().st_mode, p.stat().st_mtime_ns,
@@ -204,6 +213,42 @@ class AssetTests(unittest.TestCase):
         self.assertIn("bundled\t", self.assets("resolve", "playbooks", path.name, cwd=self.temp))
         self.assertIn("Git worktree", self.run_command([sys.executable, INIT], self.temp, 1))
         self.assertFalse((self.temp / ".byte-stack").exists())
+
+    def test_inherited_git_variables_do_not_change_the_worktree(self):
+        path = self.local / "playbooks/shipping.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("# Shipping\n\nUse when: Main checkout.\n")
+        self.run_command(["git", "add", "."], self.repo)
+        self.run_command(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                          "commit", "-qm", "fixture"], self.repo)
+        linked = self.temp / "linked"
+        self.run_command(["git", "worktree", "add", "-q", "--detach", linked], self.repo)
+        linked_path = linked / ".byte-stack/playbooks/shipping.md"
+        (linked / "nested").mkdir()
+        outside = self.temp / "outside"
+        outside.mkdir()
+        git_dir = str(self.repo / ".git")
+        linked_git_dir = str(self.repo / ".git/worktrees/linked")
+        missing = str(self.temp / "missing")
+        repo_file, linked_file = f"repo\t{path.resolve()}\n", f"repo\t{linked_path.resolve()}\n"
+        bundled = f"bundled\t{self.bundle.resolve() / 'playbooks/shipping.md'}\n"
+        for name, cwd, env, expected in (
+            ("no variables", self.nested, {}, repo_file),
+            ("own GIT_DIR", self.nested, {"GIT_DIR": git_dir}, repo_file),
+            ("empty GIT_DIR", self.nested, {"GIT_DIR": ""}, repo_file),
+            ("GIT_WORK_TREE", self.nested, {"GIT_DIR": git_dir, "GIT_WORK_TREE": str(outside)}, repo_file),
+            ("GIT_COMMON_DIR", self.nested, {"GIT_COMMON_DIR": missing}, repo_file),
+            ("GIT_OBJECT_DIRECTORY", self.nested, {"GIT_OBJECT_DIRECTORY": missing}, repo_file),
+            ("GIT_INDEX_FILE", self.nested, {"GIT_INDEX_FILE": missing}, repo_file),
+            ("linked, no variables", linked / "nested", {}, linked_file),
+            ("linked, hook's GIT_DIR", linked / "nested", {"GIT_DIR": linked_git_dir}, linked_file),
+            ("linked, main GIT_DIR", linked / "nested", {"GIT_DIR": git_dir}, linked_file),
+            ("outside, GIT_DIR", outside, {"GIT_DIR": git_dir}, bundled),
+            ("outside, GIT_DIR and GIT_WORK_TREE", outside,
+             {"GIT_DIR": git_dir, "GIT_WORK_TREE": str(self.repo)}, bundled),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.assets("resolve", "playbooks", "shipping.md", cwd=cwd, env=env), expected)
 
     def test_delegated_brief_and_report_use_same_local_template(self):
         briefs = self.bundle / "references/briefs"
@@ -640,6 +685,24 @@ class DriftAndPinTests(unittest.TestCase):
         (src_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nEdited again.\n", encoding="utf-8")
         raw, _ = self.run_assets(src_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
         self.assertIn("playbooks/shipping.md", json.loads(raw)["drifts"][0]["changed"])
+
+    def test_source_checkout_commit_ignores_inherited_git_dir(self):
+        heads = {}
+        for name in ("source", "other"):
+            repo = self.temp / name
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", name, "--allow-empty"], check=True)
+            heads[name] = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                                         check=True, capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(heads["source"], heads["other"])
+        skill = self.temp / "source/plugins/byte-stack/skills/bmode"
+        shutil.copytree(SKILLS / "bmode", skill)
+        raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--json",
+                                 env={**self.base_env, "GIT_DIR": str(self.temp / "other/.git")})
+        loaded = json.loads(raw)["loaded"]
+        self.assertTrue(loaded["source_checkout"])
+        self.assertEqual(loaded["git_commit"], heads["source"])
 
     def test_registry_errors_and_cli_fallback(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"

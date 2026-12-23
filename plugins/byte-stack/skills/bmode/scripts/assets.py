@@ -20,6 +20,7 @@ SKILL_REF_RE = re.compile(r"^(?:(?P<plugin>[a-z0-9][a-z0-9-]*):)?(?P<slug>[a-z0-
 MANIFEST_SCHEMA_VERSION = 1
 MAX_SCAN_BYTES = 1024 * 1024
 SKIP_SCAN_DIRS = frozenset({".git", "__pycache__"})
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 PLUGIN_MANIFEST_DIRS = (".claude-plugin", ".codex-plugin", ".antigravity-plugin")
 # Build the cache-path separator and regex from parts so this file itself never contains a literal cache path.
 _CACHE_SEP = r"(?:(?:\\?/)+|\\+|(?:%2[fF])+)(?:\.(?:(?:\\?/)+|\\+|(?:%2[fF])+))*"
@@ -51,9 +52,14 @@ class RegistryError(FixedError):
     """Raised when a host plugin registry cannot be read or parsed."""
 
 
+def git_env():
+    """The environment for a Git call, without inherited variables that can redirect the repo lookup. Hooks set some."""
+    return {**{k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}, "LC_ALL": "C"}
+
+
 def checkout(cwd):
     result = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-                            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+                            capture_output=True, text=True, env=git_env())
     if result.returncode == 0:
         return Path(result.stdout.rstrip("\n"))
     if "not a git repository" in result.stderr or "must be run in a work tree" in result.stderr:
@@ -486,7 +492,7 @@ def _git_head(path):
         ["git", "-C", str(path), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
-        env={**os.environ, "LC_ALL": "C"},
+        env=git_env(),
     )
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
