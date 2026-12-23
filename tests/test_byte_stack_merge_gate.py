@@ -1,6 +1,7 @@
 """Run from any directory with python3 tests/test_byte_stack_merge_gate.py.
 
-Covers bmode's scripts/merge_gate.py: what it blocks on, what it prints, its exit codes, and that it never merges. A fake `gh` on PATH answers with the
+Covers bmode's scripts/merge_gate.py: what it blocks on, what it prints, its exit codes, and that it never merges. Also
+checks that the skills and playbooks name the command instead of repeating its steps. A fake `gh` on PATH answers with the
 PR in FAKE_PR, and from the second read on with the one in FAKE_PR_2 when that file exists.
 """
 import json
@@ -283,6 +284,23 @@ class CannotRunTests(GateTest):
                 result = self.gate(*args, code=2)
                 self.assertNotIn("SECRET", result.stdout + result.stderr)
                 self.assertEqual(self.calls.read_text(encoding="utf-8"), "")
+
+
+class WordingTests(unittest.TestCase):
+    """The steps live in the command. A copy in a skill or playbook goes stale."""
+
+    MERGING = ("bmode/SKILL.md", "issue-queue/SKILL.md", *(f"bmode/playbooks/{name}.md" for name in (
+        "shipping", "babysit", "opening-a-pr", "autonomous-run", "autopilot-stack", "autopilot-full")))
+
+    def test_no_skill_or_playbook_names_the_review_check_script(self):
+        files = [p for p in (ROOT / "plugins").rglob("*.md") if "skills" in p.relative_to(ROOT).parts]
+        self.assertGreater(len(files), 50)
+        self.assertEqual([str(p.relative_to(ROOT)) for p in files
+                          if "pr_review_status" in p.read_text(encoding="utf-8")], [])
+
+    def test_each_file_that_merges_names_the_merge_gate(self):
+        for name in self.MERGING:
+            self.assertTrue("merge_gate.py" in (SKILLS / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

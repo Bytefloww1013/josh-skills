@@ -46,7 +46,7 @@ class IssueQueueSkillTests(unittest.TestCase):
     def test_skill_links_the_child_brief_and_the_merge_check(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("references/child-brief.md", skill)
-        self.assertIn("pr_review_status.py", skill)
+        self.assertIn("merge_gate.py", skill)
         self.assertIn("delegate_task", skill)
         self.assertIn("--project", skill)
         self.assertIn("new root", skill)

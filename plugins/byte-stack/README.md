@@ -92,7 +92,7 @@ python3 "<extract-assets directory>/scripts/extract_assets.py" write --stdin --a
 
 ## Work a queue of issues
 
-Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. The coordinator fills `references/child-brief.md` for each child, and the child opens one PR and returns one line: `PR <full URL>, head <SHA>, checks and reviews <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. When a local `Bytefloww1013/home-repo` checkout is available, the coordinator and child use its shared standards, model table, and optional helper scripts; otherwise they fall back to the target repo's own rules and default models. The coordinator merges a PR only with the user's approval, after `pr_review_status.py` exits 0 and every required check passes on the returned head SHA. Missing acceptance criteria, a blocked child, or a PR still red after two fix attempts stops the queue. The skill is manual only.
+Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. The coordinator fills `references/child-brief.md` for each child, and the child opens one PR and returns one line: `PR <full URL>, head <SHA>, checks and reviews <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. When a local `Bytefloww1013/home-repo` checkout is available, the coordinator and child use its shared standards, model table, and optional helper scripts; otherwise they fall back to the target repo's own rules and default models. The coordinator merges a PR only with the user's approval, after the merge gate (`merge_gate.py`) exits 0 and every required check passes on the returned head SHA. Missing acceptance criteria, a blocked child, or a PR still red after two fix attempts stops the queue. The skill is manual only.
 
 ## Audit a skill or the plugin
 
@@ -106,7 +106,7 @@ Two bundled delegates support the audit under `agents/`: `auditor` runs the Mark
 
 ## Plugin drift checks
 
-Long `bmode` runs can outlive a plugin update or an edit to external rule files (`AGENTS.md`, `CLAUDE.md`, `.claude/rules/*.md`, or a cross-repo standards file). Record the loaded state at run start and check it before each merge and issue boundary:
+Long `bmode` runs can outlive a plugin update or an edit to external rule files (`AGENTS.md`, `CLAUDE.md`, `.claude/rules/*.md`, or a cross-repo standards file). Record the loaded state at run start and check it at each issue boundary. The [merge gate](#merge-gate) runs the same check before each merge.
 
 ```sh
 python3 "<bmode directory>/scripts/assets.py" record --out run/manifest.json --watch AGENTS.md
@@ -114,7 +114,7 @@ python3 "<bmode directory>/scripts/assets.py" check --manifest run/manifest.json
 python3 "<bmode directory>/scripts/assets.py" check --scan run --json
 ```
 
-`record` hashes `SKILL.md`, every file under `playbooks/`, `workflows/`, `references/` and `scripts/`, each `--watch` file (by the path given, so a retargeted rule symlink counts as changed) and every installed `byte-stack` root it finds, alongside the loaded root, host, version and commit when known. `check` compares those hashes against every installed `byte-stack` root it finds — Claude Code's `$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json` (default `~/.claude/plugins/installed_plugins.json`, falling back to `claude plugin list --json` when unreadable) and Codex's `${CODEX_HOME:-~/.codex}/plugins/cache/*/byte-stack/*/skills/bmode` — reports added, changed and removed files, flags `.orphaned_at` markers and changed `--watch` files, and rejects pinned `plugins/cache/<marketplace>/<plugin>/<version>/` paths under `--scan` (default: the manifest's directory, skipping the manifest itself, symlinks, binaries and files over 1 MiB). A different install path with identical `bmode` files and no `.orphaned_at` is clean; a source checkout skips the registry comparison and uses hashes only. Exit codes: `0` when clean, `1` on drift or a pinned path (hard-stop, re-read changed files from the new root, apply any new gate and re-record), `2` on a usage, I/O or registry error, including an unreadable directory under `--scan` or in an asset tree, and a recorded root that is gone with no current install of its plugin to compare (stop and report as unknown). Run the final `check` right before the merge call, after `pr_review_status.py` exits 0 and after any review fixes and waits; if it reports drift that adds or changes a gate, apply it and repeat both.
+`record` hashes `SKILL.md`, every file under `playbooks/`, `workflows/`, `references/` and `scripts/`, each `--watch` file (by the path given, so a retargeted rule symlink counts as changed) and every installed `byte-stack` root it finds, alongside the loaded root, host, version and commit when known. `check` compares those hashes against every installed `byte-stack` root it finds — Claude Code's `$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json` (default `~/.claude/plugins/installed_plugins.json`, falling back to `claude plugin list --json` when unreadable) and Codex's `${CODEX_HOME:-~/.codex}/plugins/cache/*/byte-stack/*/skills/bmode` — reports added, changed and removed files, flags `.orphaned_at` markers and changed `--watch` files, and rejects pinned `plugins/cache/<marketplace>/<plugin>/<version>/` paths under `--scan` (default: the manifest's directory, skipping the manifest itself, symlinks, binaries and files over 1 MiB). A different install path with identical `bmode` files and no `.orphaned_at` is clean; a source checkout skips the registry comparison and uses hashes only. Exit codes: `0` when clean, `1` on drift or a pinned path (hard-stop, re-read changed files from the new root, apply any new gate and re-record), `2` on a usage, I/O or registry error, including an unreadable directory under `--scan` or in an asset tree, and a recorded root that is gone with no current install of its plugin to compare (stop and report as unknown). Before a merge, run the merge gate instead: it includes this check.
 
 Directory scans skip saved logs: files named `<name>.log` that have no execute bit and sit outside any `bin/` folder at or below the scan root. To scan a saved log, name it directly with `--scan check.log`.
 
@@ -128,6 +128,22 @@ python3 "<new bmode directory>/scripts/assets.py" check --manifest run/manifest.
 In Claude Code, `/reload-plugins` loads the new root, after which the loaded `<bmode directory>` is the new one. Name the manifest's path in any handoff so session pickup can check it.
 
 A shell helper can find the loaded bmode directory at run time with `bmode="$(python3 "$assets" root)"`, where `$assets` points to the loaded `assets.py`. This prints the same directory as `check` without a manifest, on one line. Use it instead of globbing plugin cache directories.
+
+## Merge gate
+
+Run one command right before a merge. It runs the review check, then the drift check, then reads the head commit again:
+
+```sh
+python3 "<bmode directory>/scripts/merge_gate.py" <PR URL> --manifest run/manifest.json
+```
+
+It prints every review on the head, every comment since the head commit and each unresolved thread. After those come the drift check, the verdict, and the points that a script can't judge: your approval, a recorded outcome for each finding, and whether every check you expect has started. The command never merges. It has these exit codes:
+
+- `0`: both checks pass. It prints the head commit and a merge command locked to that commit.
+- `1`: something blocks the merge, such as an unresolved thread, a running check, plugin drift or a head that moved while the checks ran. It prints each blocker and what to do next, with the recovery steps for drift.
+- `2`: a check could not run, so the result is unknown. Don't merge.
+
+`--manifest`, `--scan` and `--project` go to `assets.py check`. Without `--manifest`, the gate says which parts of the drift check it skipped. `--method merge` or `--method rebase` changes the merge command from the default squash. `--json` prints the result as JSON. If you save the output in the run folder, give the file a `.log` name, because the drift check skips log files and reports any other text file that holds a versioned plugin cache path.
 
 ## Host differences
 
@@ -160,4 +176,4 @@ For an opt-in end-to-end check, run `python3 tests/check_byte_stack_claude_live.
 
 ## Performance scan
 
-The repository includes a local performance scan under `tests/perf/` that measures the offline Byte Stack hooks and scripts from real runs (`pr_review_status.py` and `run_dir_usage.py` are excluded) using `hyperfine` 1.19.0 and a C launcher (`tests/perf/ru.c`). It scores 32 categories across 8 groups and 4 metrics, stores per-category high-water marks in `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/baseline.json`, and exits 1 if any category regresses past its calibrated noise fence. None of `tests/perf/` ships in the installed plugin. See the [performance scan guide](../../tests/perf/README.md) for setup, calibration, and verification commands.
+The repository includes a local performance scan under `tests/perf/` that measures the offline Byte Stack hooks and scripts from real runs (`merge_gate.py`, `pr_review_status.py` and `run_dir_usage.py` are excluded) using `hyperfine` 1.19.0 and a C launcher (`tests/perf/ru.c`). It scores 32 categories across 8 groups and 4 metrics, stores per-category high-water marks in `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/baseline.json`, and exits 1 if any category regresses past its calibrated noise fence. None of `tests/perf/` ships in the installed plugin. See the [performance scan guide](../../tests/perf/README.md) for setup, calibration, and verification commands.

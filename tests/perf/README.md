@@ -1,6 +1,6 @@
 # Byte Stack performance scan
 
-This folder measures the offline Byte Stack scripts and hooks from real runs (`pr_review_status.py` and `run_dir_usage.py` are excluded). It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
+This folder measures the offline Byte Stack scripts and hooks from real runs (`merge_gate.py`, `pr_review_status.py` and `run_dir_usage.py` are excluded). It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
 
 Nothing in this folder ships inside `plugins/byte-stack/`.
 
