@@ -45,7 +45,7 @@ For a pasted diff, or a PR whose branch is not checked out, replace `--base <bas
 python3 scripts/erosion_scan.py --diff /tmp/pr.diff --repo <repo-root> --branch <head> [--issue <n>] [--body <body-file>] [--adr-dir docs/adr] [--rules-dir docs/directives] [--area ...]
 ```
 
-`--diff -` reads stdin. Leave out `--repo` if you don't have the repo.
+`--diff -` reads stdin. If you don't have the repo, leave out `--repo`, `--adr-dir` and `--rules-dir`.
 
 The output has three sections:
 
@@ -64,7 +64,7 @@ python3 scripts/coupling_metrics.py --root <repo> [--module ...] --skip-tests --
 git worktree remove /tmp/base
 ```
 
-Read `new_cycle_edges` before `new_cycles`: it names the edge that closed a cycle. A scan with `--diff` skips hotspots and co-change, because they need git history. Without `--repo` it also skips the reference counts. Copy what the `Skipped:` and `Not read:` lines name into "Not checked".
+Read `new_cycle_edges` before `new_cycles`: it names the edge that closed a cycle. A scan with `--diff` but no `--repo` skips hotspots, co-change, the reference counts and the ADR match. If the `--repo` folder has no Git history, the scan skips only hotspots and co-change. Copy what each `Skipped:` or `Not read:` line names into "Not checked".
 
 ## Step 3. Pick the depth and the lenses
 

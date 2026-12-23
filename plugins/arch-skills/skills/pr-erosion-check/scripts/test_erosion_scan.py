@@ -148,6 +148,7 @@ class ErosionScanTests(ScanTestCase):
         data = self.scan("--repo", make_repo(self.tmp / "repo"), "--base", "HEAD")
         self.assertEqual(data["diff_scan"]["size"]["files"], 0)
         self.assertEqual(data["scope_check"]["files"], 0)
+        self.assertNotIn("unread", data["diff_scan"])
 
     def test_history_signals(self):
         name = 'src/é".py'
@@ -307,23 +308,49 @@ class DiffFileTests(ScanTestCase):
         self.assertEqual(self.scan("--repo", self.repo, "--diff", "-", stdin=self.diff), got)
         self.assertEqual(got["adr_match"], want["adr_match"])
         self.assertEqual(got["scope_check"]["areas"], want["scope_check"]["areas"])
-        self.assertEqual(got["diff_scan"]["size"], want["diff_scan"]["size"])
-        self.assertEqual(got["diff_scan"]["signals"], want["diff_scan"]["signals"])
+        self.assertEqual(got["diff_scan"], want["diff_scan"])
+
+    def test_history_of_the_repo_is_read(self):
+        for i in range(1, 5):
+            write(self.repo, {"src/app.py": f"a = {i}\n", "src/pair.py": f"b = {i}\n"})
+            commit(self.repo, f"together {i}")
+        data = self.scan("--repo", self.repo, "--diff", "-", stdin=self.diff)["diff_scan"]
+        self.assertEqual(data["hotspots"][0], {"file": "src/app.py", "commits": 6})
+        self.assertEqual([m["usually_changes_with"] for m in data["cochange_missing"]], ["src/pair.py"])
+        self.assertNotIn("skipped", data)
 
     def test_history_checks_are_named_as_skipped(self):
-        data = self.scan("--repo", self.repo, "--diff", "-", stdin=self.diff)["diff_scan"]
-        self.assertNotIn("hotspots", data)
-        self.assertNotIn("cochange_missing", data)
-        self.assertEqual(sorted(data["skipped"]), ["cochange_missing", "hotspots"])
-        text = self.text("--repo", self.repo, "--diff", "-", stdin=self.diff)
-        self.assertRegex(text, r"(?m)^Skipped: .*hotspots.*cochange_missing")
-        self.assertNotIn("skipped", self.scan("--repo", self.repo)["diff_scan"])
+        plain, new = self.tmp / "no git", self.tmp / "no commits"
+        for folder in (plain, new):
+            write(folder, {"src/a.py": "x = JobFactory()\n"})
+        git(new, "init")
+        for args, reason in (((), "no --repo given"), (("--repo", plain), "Git can't open a repository"), (("--repo", new), "no commits")):
+            with self.subTest(reason):
+                data = self.scan(*args, "--diff", "-", stdin=self.diff)["diff_scan"]
+                self.assertNotIn("hotspots", data)
+                self.assertNotIn("cochange_missing", data)
+                for name in ("hotspots", "cochange_missing"):
+                    self.assertIn(reason, data["skipped"][name])
+                self.assertEqual("repo_references" in data["skipped"], not args)
+                self.assertRegex(self.text(*args, "--diff", "-", stdin=self.diff), rf"(?m)^Skipped: .*hotspots.*{reason}")
 
     def test_without_repo_no_tree_is_searched_for_references(self):
         data = self.scan("--diff", "-", stdin=self.diff)
         self.assertIn("repo_references", data["diff_scan"]["skipped"])
         self.assertNotIn("repo_references", data["diff_scan"]["signals"]["abstraction"][0])
-        self.assertIn("skipped", data["adr_match"])
+
+    def test_without_repo_no_adr_of_the_current_folder_is_read(self):
+        write(self.repo, {"docs/directives/code.md": "---\nsources: [src/**]\n---\n# Rules\n\n- Keep it small. [judgment]\n"})
+        def files(*args):
+            out = self.scan("--diff", "-", *args, stdin=self.diff, cwd=self.repo)["adr_match"]
+            return [m["file"] for m in out["matching"]], [k for k in out if k.startswith("skipped")]
+        self.assertEqual(files(), ([], ["skipped"]))
+        self.assertRegex(self.text("--diff", "-", stdin=self.diff, cwd=self.repo), r"== adr_match\nSkipped: .*no --repo given")
+        self.assertEqual(files("--adr-dir", "docs/adr"), (["docs/adr/0001-demo.md"], []))
+        self.assertEqual(files("--rules-dir", "docs/directives"), (["docs/directives/code.md"], ["skipped_adr_folders"]))
+        self.assertIn("no --repo given", self.text("--diff", "-", "--rules-dir", "docs/directives", stdin=self.diff, cwd=self.repo).split("== adr_match")[1])
+        self.assertEqual(files("--repo", "."), (["docs/adr/0001-demo.md"], []))
+        self.assertEqual(len(self.scan("--base", "main", cwd=self.repo)["adr_match"]["matching"]), 1)
 
     def test_branch_of_the_checkout_is_not_used(self):
         self.assertEqual(self.scan("--repo", self.repo, "--diff", "-", stdin=self.diff)["scope_check"]["linked_issues"], [])
@@ -342,7 +369,10 @@ class DiffFileTests(ScanTestCase):
             self.assert_fails(self.run_scan("--diff", name), "--diff")
 
     def test_empty_input_is_an_empty_change(self):
-        self.assertEqual(self.scan("--diff", "-")["scope_check"]["files"], 0)
+        data = self.scan("--diff", "-")
+        self.assertEqual(data["scope_check"]["files"], 0)
+        self.assertEqual(len(data["diff_scan"]["unread"]), 1)
+        self.assertRegex(self.text("--diff", "-"), r"(?m)^Not read: .*--diff.*empty")
 
     def test_other_forms_of_the_same_diff(self):
         want = self.scan("--diff", "-", stdin=self.diff)

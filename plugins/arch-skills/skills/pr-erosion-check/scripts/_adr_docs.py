@@ -164,8 +164,12 @@ def named_dir(repo, name):
     raise ScanError(f"no folder at {name}")
 
 
-def match_docs(repo, changed, adr_dirs, rules_dirs):
-    adr_dirs = [named_dir(repo, d) for d in adr_dirs] or default_adr_dirs(repo)
+def match_docs(repo, changed, adr_dirs, rules_dirs, has_repo):
+    """Without has_repo, repo is only the current folder, so its default ADR folders are not read."""
+    no_defaults = not adr_dirs and not has_repo
+    if no_defaults and not rules_dirs:
+        return {"skipped": "no --repo given", "matching": [], "without_scope": []}
+    adr_dirs = [named_dir(repo, d) for d in adr_dirs] or ([] if no_defaults else default_adr_dirs(repo))
     rules_dirs = [named_dir(repo, d) for d in rules_dirs]
     if not adr_dirs and not rules_dirs:
         return {"skipped": f"no ADR folder found (checked {', '.join(DEFAULT_ADR_DIRS)})", "matching": [], "without_scope": []}
@@ -176,14 +180,19 @@ def match_docs(repo, changed, adr_dirs, rules_dirs):
             matches += m
             unscoped += u
     matches.sort(key=lambda r: (r["kind"] != "adr", r["status"] not in ("Accepted", "Rule"), r["file"]))
-    return {"changed_files": len(changed), "matching": matches, "without_scope": unscoped}
+    out = {"changed_files": len(changed), "matching": matches, "without_scope": unscoped}
+    if no_defaults:
+        out["skipped_adr_folders"] = "no --repo given"
+    return out
 
 
 def as_text(out):
     if "skipped" in out:
-        return f"skipped: {out['skipped']}"
+        return f"Skipped: {out['skipped']}"
     lines = [f"{out['changed_files']} changed files; {len(out['matching'])} docs in scope; "
              f"{len(out['without_scope'])} docs without a scope"]
+    if "skipped_adr_folders" in out:
+        lines.append(f"Skipped: the default ADR folders ({out['skipped_adr_folders']})")
     for r in out["matching"]:
         lines.append(f"\n== {r['file']} [{r['status']}] {r['title']}\n   matches: {', '.join(r['matched_files'][:8])}")
         if r["kind"] == "adr":

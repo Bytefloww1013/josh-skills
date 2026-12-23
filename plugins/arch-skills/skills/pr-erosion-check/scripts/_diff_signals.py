@@ -26,7 +26,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
-from _diff_reader import DIFF_OPTIONS, area_of, run_git, text_of, unquote
+from _diff_reader import DIFF_OPTIONS, ScanError, area_of, run_git, text_of, unquote
 
 SINCE = "6 months ago"
 NEST_LIMIT = 5
@@ -63,6 +63,17 @@ ABSTRACT = re.compile(r"\b(?:abstract\s+class|class|interface|trait|protocol|typ
                       r"I[A-Z]\w+|Abstract\w+|Base[A-Z]\w*)\b|"
                       r"\bclass\s+([A-Z]\w*)\s*\(\s*(?:ABC|Protocol|abc\.ABC|Generic\[.*\])\s*\)|"
                       r"\binterface\s+([A-Z]\w*)")
+
+
+def history_gap(repo):
+    """Why this folder has no Git history to read, or None when it has one."""
+    for args, reason in ((("--git-dir",), "Git can't open a repository in the --repo folder"),
+                         (("--verify", "--quiet", "HEAD"), "the --repo repository has no commits")):
+        try:
+            run_git(repo, "rev-parse", *args)
+        except ScanError:
+            return reason
+    return None
 
 
 def history(repo, max_files=50):
@@ -106,8 +117,9 @@ def indent_unit(lines):
     return nz[0] if nz and nz[0] in (2, 4) else 4
 
 
-def scan(files, tree, areas, with_history):
-    """tree is the folder to count references in, or None. with_history needs tree to be a Git repo."""
+def scan(files, tree, areas, no_history):
+    """tree is the folder to count references in, or None. no_history is the reason to skip the checks that need
+    Git history, or None when tree is a Git repo."""
     s = defaultdict(list)
     size = {"files": 0, "added": 0, "removed": 0, "areas": Counter(), "test_added": 0, "src_added": 0}
     added_src_lines = []
@@ -187,7 +199,7 @@ def scan(files, tree, areas, with_history):
               "signals": {k: v for k, v in s.items() if v}}
 
     skipped = {}
-    if with_history:
+    if no_history is None:
         touched = {f["path"] for f in files}
         commits = history(tree)
         churn = Counter(p for c in commits for p in c if p in touched)
@@ -205,7 +217,7 @@ def scan(files, tree, areas, with_history):
                     missing.append({"touched": p, "usually_changes_with": q, "together": k, "of": n})
         result["cochange_missing"] = missing
     else:
-        skipped = dict.fromkeys(("hotspots", "cochange_missing"), "a saved diff has no Git history")
+        skipped = dict.fromkeys(("hotspots", "cochange_missing"), no_history)
     if tree:
         names = sorted({a["name"] for a in s.get("abstraction", [])})
         refs = count_refs(tree, names)

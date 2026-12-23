@@ -38,11 +38,12 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--repo", default=None, metavar="DIR",
-                    help="git repository root (default: cwd). With --diff, the folder whose ADRs and source files are read")
+                    help="git repository root (default: cwd). With --diff, the folder whose Git history, ADRs and source files are read. "
+                         "Without it, --diff skips the checks that need them")
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--base", default="main", metavar="REF", help="base ref for git diff <base>...HEAD (default: main)")
     source.add_argument("--diff", default=None, metavar="FILE",
-                        help="saved output of git diff or gh pr diff, or - for stdin. Skips the checks that need git history")
+                        help="saved output of git diff or gh pr diff, or - for stdin")
     ap.add_argument("--branch", default=None, metavar="NAME",
                     help="head branch name (default: current branch; none with --diff)")
     ap.add_argument("--issue", action="append", default=[], metavar="N", help="known issue number (repeatable)")
@@ -81,13 +82,15 @@ def run(a):
         files = _diff_reader.read_range(repo, f"{a.base}...HEAD")
 
     paths = sorted({f["path"] for f in files})
-    signals = _diff_signals.scan(files, repo if a.repo or not saved else None, a.area, with_history=not saved)
+    has_repo = bool(a.repo) or not saved  # the current folder may be another project than the one of a saved diff
+    no_history = None if not saved else _diff_signals.history_gap(repo) if has_repo else "no --repo given"
+    signals = _diff_signals.scan(files, repo if has_repo else None, a.area, no_history)
     if unread:
         signals["unread"] = unread
     return {
         "diff_scan": signals,
         "scope_check": _scope.check_scope(paths, branch, body, a.issue, a.area),
-        "adr_match": _adr_docs.match_docs(repo, paths, a.adr_dir, a.rules_dir),
+        "adr_match": _adr_docs.match_docs(repo, paths, a.adr_dir, a.rules_dir, has_repo),
     }
 
 

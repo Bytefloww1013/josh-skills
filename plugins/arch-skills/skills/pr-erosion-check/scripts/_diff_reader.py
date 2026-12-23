@@ -172,8 +172,10 @@ def read_range(repo, diff_range):
 
 def read_saved(data):
     """The parsed files of a saved diff, and the parts that the parser could not read."""
+    if not data:
+        return [], ["the --diff input, which is empty"]
     files, unread = parse_diff(data)
-    if data and not files:
+    if not files:
         raise ScanError("the --diff input holds no 'diff --git' line. Save the plain output of git diff or gh pr diff, without color")
     return files, unread
 
