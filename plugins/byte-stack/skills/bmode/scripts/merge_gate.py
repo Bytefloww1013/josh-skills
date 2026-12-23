@@ -36,11 +36,12 @@ NO_GH = "gh did not start: install it, or put it on PATH"
 RECOVERY = (
     "Stop. Don't merge and don't start the next issue.",
     "Fix each file that a `pinned:` line names, so that it holds no versioned plugin cache path.",
-    "If `record` exits 1 with `superseded by:`, or the drift check printed `orphaned:`, the loaded plugin was replaced. "
-    "From then on, use the new root it names as <bmode directory> for every record, resolve, check and merge gate.",
+    "If the drift check printed `orphaned:`, the loaded plugin was replaced. From then on, use the new root on its "
+    "`target:` line as <bmode directory> for every record, resolve, check and merge gate.",
     "Read each changed or added file again from the new root, and each changed watched file. Apply any new gate.",
     "If the run has a manifest, record the new state: python3 \"<bmode directory>/scripts/assets.py\" record "
-    "--out <manifest> [--watch <file> ...] [--project <session project dir>]",
+    "--out <manifest> [--watch <file> ...] [--project <session project dir>]. "
+    "If it exits 1 with `superseded by:`, switch to the root it names, read the files it lists, and record again there.",
     "Report the version change, then run the merge gate again from the start.",
 )
 SAVE_AS_LOG = ("This output holds a versioned plugin cache path. If you save it in a run folder, give the file a .log name: "
@@ -145,7 +146,7 @@ def run_gate(args):
         next_steps.append("Fix or answer each finding, resolve its thread, push, and wait for the checks.")
     if stale:
         next_steps.append("Follow the recovery steps under the drift check.")
-    if status != "passed":
+    if status == "blocked":
         next_steps.append("Run the merge gate again.")
     return {
         "result": status, "pr": review["pr"], "head": review["head"], "blockers": blockers, "errors": errors,

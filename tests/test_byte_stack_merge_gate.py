@@ -245,6 +245,8 @@ class CannotRunTests(GateTest):
         self.assertIn("- could not run: drift check:", result.stdout)
         self.assertIn("- blocked: the PR is a draft", result.stdout)
         self.assertIn("== Merge gate: UNKNOWN ==", result.stdout)
+        self.assertIn("Stop and report", result.stdout)
+        self.assertNotIn("Run the merge gate again", result.stdout)
         self.assertIn("could not run: drift check:", result.stderr)
 
     def test_malformed_and_empty_manifest_are_unknown(self):
