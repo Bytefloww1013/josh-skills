@@ -238,7 +238,7 @@ class DiffReaderTests(ScanTestCase):
         self.assertEqual((size["areas"], found), ({"src": 1}, [("src/app.py", 3)]))
 
     def test_control_characters_do_not_split_a_line(self):
-        size, found = self.added_noqa("a\n", "a\nx\fy\u2028z\rw\nb  # noqa\n")
+        size, found = self.added_noqa("a\n", "a\nx\f+y\u2028+z\r+w\nb  # noqa\n")
         self.assertEqual((size["added"], found), (2, [("src/app.py", 3)]))
 
     def test_no_newline_at_end_of_file(self):
