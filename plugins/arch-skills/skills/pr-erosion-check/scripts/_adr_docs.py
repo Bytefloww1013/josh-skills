@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
-"""List the ADRs and rule docs that govern the files a change touches.
-Standard library only.
+"""List the ADRs and rule docs that govern the files a change touches: the
+`adr_match` section. Internal module of erosion_scan.py, not a command.
 
 A doc's scope is read from either:
-  - a "Scope:" line of path globs (the ADR template in these skills), or
+  - a "Scope:" line of path globs (the ADR template in these skills), or a list
+    of globs below an empty "Scope:" line, or
   - a YAML front-matter "sources:" list (as in repos whose docs declare the
     files they describe, e.g. `sources: [server/modules.ts, web/src/**]`).
 
@@ -14,22 +14,20 @@ fitness functions, and what would reopen it. For each matching rule doc
 [judgment] rules (a reviewer must check them) and [enforced: ...] rules (a
 script or linter checks them: do not re-report those, run the check).
 
-Usage:
-  git diff --name-only origin/main...HEAD | adr_match.py -
-  git diff --name-only origin/main...HEAD | adr_match.py --adr-dir docs/adr --rules-dir docs/directives -
-  adr_match.py changed.txt --json
-
 Docs with no scope at all are listed by title; judge them by reading.
 """
-import argparse
 import fnmatch
-import json
 import os
 import re
-import sys
+from pathlib import Path
+
+from _diff_reader import ScanError
+
+DEFAULT_ADR_DIRS = ("docs/adr", "docs/decisions", "doc/adr", "adr")
 
 STATUS = re.compile(r"^\s*[-*]?\s*\**Status\**\s*:\s*\**\s*([A-Za-z ]+?)\b", re.I | re.M)
-SCOPE = re.compile(r"^\s*[-*]?\s*\**Scope\**\s*:\s*(.+)$", re.I | re.M)
+SCOPE = re.compile(r"^([ \t]*)([-*+][ \t]+)?([*_]*)Scope([*_]*)[ \t]*:(.*)$", re.I | re.M)
+LIST_ITEM = re.compile(r"([ \t]*)[-*+][ \t]+(.+)")
 STATUS_HEAD = re.compile(r"^#+\s*Status\s*\n+\s*([A-Za-z]+)", re.I | re.M)
 FRONT = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
 RULE_TAG = re.compile(r"\[(judgment|enforced(?::[^\]]*)?)\]\s*$", re.I)
@@ -61,6 +59,26 @@ def opening(body):
             break
         out.append(l)
     return "\n".join(out).strip()
+
+
+def scope_globs(body):
+    """The globs of the first "Scope:" line, or of the list below it when the line has no value."""
+    m = SCOPE.search(body)
+    if not m:
+        return []
+    indent, bullet, opened, closed, value = m.groups()
+    if opened and not closed:  # `**Scope:** x` or `**Scope: x**`: the closing marks are not part of a glob
+        value = value[len(opened):] if value.startswith(opened) else value.rstrip().removesuffix(opened)
+    if not value.strip():
+        items = []
+        for line in body[m.end():].split("\n"):
+            item = LIST_ITEM.match(line)
+            if item and (not bullet or len(item[1]) > len(indent)):
+                items.append(item[2])
+            elif line.strip():
+                break
+        value = " ".join(items)
+    return [g for g in re.split(r"[,\s]+", value) if g and g.strip("`").lower() != "none"]
 
 
 def glob_match(path, pat):
@@ -95,23 +113,18 @@ def rules_of(body):
     return judged, enforced
 
 
-def read_docs(folder, kind, changed):
+def read_docs(repo, folder, kind, changed):
     matches, unscoped = [], []
-    for f in sorted(os.listdir(folder)):
+    for f in sorted(os.listdir(repo / folder)):
         if not f.endswith(".md") or f.lower() in ("readme.md", "index.md", "template.md"):
             continue
-        path = os.path.join(folder, f)
-        text = open(path, encoding="utf-8", errors="replace").read()
+        text = (repo / folder / f).read_text(encoding="utf-8", errors="replace")
         fm = FRONT.match(text)
         front, body = (fm.group(1), text[fm.end():]) if fm else ("", text)
         title = next((l.lstrip("# ").strip() for l in body.splitlines() if l.startswith("#")), f)
         sm = STATUS.search(body) or STATUS_HEAD.search(body)
         status = sm.group(1).strip().title() if sm else ("Rule" if kind == "rule" else "Unknown")
-        globs = []
-        scm = SCOPE.search(body)
-        if scm:
-            globs = [g for g in re.split(r"[,\s]+", scm.group(1)) if g and g.lower() != "none"]
-        globs += front_list(front, "sources")
+        globs = scope_globs(body) + front_list(front, "sources")
         rec = {"file": os.path.join(folder, f), "kind": kind, "title": title, "status": status}
         if not globs:
             unscoped.append(rec)
@@ -133,57 +146,59 @@ def read_docs(folder, kind, changed):
     return matches, unscoped
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("changed", help="file with one changed path per line, or - for stdin")
-    ap.add_argument("--adr-dir", action="append", help="ADR folder (repeatable). Default: docs/adr, docs/decisions, adr")
-    ap.add_argument("--rules-dir", action="append", default=[],
-                    help="folder of rule docs with sources: front matter, e.g. docs/directives (repeatable)")
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
-    adr_dirs = a.adr_dir or [d for d in ("docs/adr", "docs/decisions", "adr", "doc/adr") if os.path.isdir(d)]
-    for d in (a.adr_dir or []) + a.rules_dir:
-        if not os.path.isdir(d):
-            sys.exit(f"no folder at {d}")
-    if not adr_dirs and not a.rules_dir:
-        sys.exit("no ADR folder found; pass --adr-dir (and --rules-dir for rule docs)")
-    src = sys.stdin if a.changed == "-" else open(a.changed, encoding="utf-8")
-    changed = [l.strip() for l in src if l.strip()]
+def default_adr_dirs(repo):
+    """Every default folder that exists. A folder that links to another one counts once."""
+    found = {}
+    for name in DEFAULT_ADR_DIRS:
+        if (repo / name).is_dir():
+            found.setdefault((repo / name).resolve(), name)
+    return list(found.values())
+
+
+def named_dir(repo, name):
+    """A folder given on the command line: relative to the repo, else to the current folder."""
+    if (repo / name).is_dir():
+        return name
+    if Path(name).is_dir():
+        return str(Path(name).resolve())
+    raise ScanError(f"no folder at {name}")
+
+
+def match_docs(repo, changed, adr_dirs, rules_dirs):
+    adr_dirs = [named_dir(repo, d) for d in adr_dirs] or default_adr_dirs(repo)
+    rules_dirs = [named_dir(repo, d) for d in rules_dirs]
+    if not adr_dirs and not rules_dirs:
+        return {"skipped": f"no ADR folder found (checked {', '.join(DEFAULT_ADR_DIRS)})", "matching": [], "without_scope": []}
     matches, unscoped = [], []
-    for d in adr_dirs:
-        m, u = read_docs(d, "adr", changed)
-        matches += m
-        unscoped += u
-    for d in a.rules_dir:
-        m, u = read_docs(d, "rule", changed)
-        matches += m
-        unscoped += u
+    for kind, folders in (("adr", adr_dirs), ("rule", rules_dirs)):
+        for d in folders:
+            m, u = read_docs(repo, d, kind, changed)
+            matches += m
+            unscoped += u
     matches.sort(key=lambda r: (r["kind"] != "adr", r["status"] not in ("Accepted", "Rule"), r["file"]))
-    out = {"changed_files": len(changed), "matching": matches, "without_scope": unscoped}
-    if a.json:
-        print(json.dumps(out, indent=2))
-        return
-    print(f"{len(changed)} changed files; {len(matches)} docs in scope; {len(unscoped)} docs without a scope")
-    for r in matches:
-        print(f"\n== {r['file']} [{r['status']}] {r['title']}\n   matches: {', '.join(r['matched_files'][:8])}")
+    return {"changed_files": len(changed), "matching": matches, "without_scope": unscoped}
+
+
+def as_text(out):
+    if "skipped" in out:
+        return f"skipped: {out['skipped']}"
+    lines = [f"{out['changed_files']} changed files; {len(out['matching'])} docs in scope; "
+             f"{len(out['without_scope'])} docs without a scope"]
+    for r in out["matching"]:
+        lines.append(f"\n== {r['file']} [{r['status']}] {r['title']}\n   matches: {', '.join(r['matched_files'][:8])}")
         if r["kind"] == "adr":
-            print("   Decision: " + (r["decision"].replace("\n", "\n   ") or "(none found)"))
+            lines.append("   Decision: " + (r["decision"].replace("\n", "\n   ") or "(none found)"))
             if r["fitness_functions"]:
-                print("   Fitness functions: " + r["fitness_functions"].replace("\n", "\n   "))
+                lines.append("   Fitness functions: " + r["fitness_functions"].replace("\n", "\n   "))
             if r["reopen_when"]:
-                print("   Reopen when: " + r["reopen_when"].replace("\n", "\n   "))
+                lines.append("   Reopen when: " + r["reopen_when"].replace("\n", "\n   "))
         else:
             if r["enforced_by"]:
-                print("   Enforced by (run these, do not re-check by hand): " + ", ".join(r["enforced_by"]))
-            for rule in r["judgment_rules"]:
-                print("   [judgment] " + rule.replace(" [judgment]", ""))
+                lines.append("   Enforced by (run these, do not re-check by hand): " + ", ".join(r["enforced_by"]))
+            lines += ["   [judgment] " + rule.replace(" [judgment]", "") for rule in r["judgment_rules"]]
             if r["enforced_rules"]:
-                print(f"   ({len(r['enforced_rules'])} enforced rules omitted)")
-    if unscoped:
-        print("\nWithout scope (judge by title):")
-        for r in unscoped:
-            print(f"  {r['file']} [{r['status']}] {r['title']}")
-
-
-if __name__ == "__main__":
-    main()
+                lines.append(f"   ({len(r['enforced_rules'])} enforced rules omitted)")
+    if out["without_scope"]:
+        lines.append("\nWithout scope (judge by title):")
+        lines += [f"  {r['file']} [{r['status']}] {r['title']}" for r in out["without_scope"]]
+    return "\n".join(lines)

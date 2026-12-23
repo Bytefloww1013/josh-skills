@@ -1,39 +1,35 @@
-#!/usr/bin/env python3
-"""Mechanical erosion signals from a unified diff. Standard library only.
+"""Mechanical erosion signals from a parsed diff: the `diff_scan` section. Internal module of erosion_scan.py, not a
+command.
 
 Each signal is a CANDIDATE for the reviewer to confirm by reading the hunk.
-The script never decides severity; SKILL.md does.
-
-Usage:
-  git diff origin/main...HEAD > pr.diff
-  diff_scan.py pr.diff [--repo .] [--since "6 months ago"] [--area 'modules/*'] [--json]
-  git diff main...HEAD | diff_scan.py - --repo .
+The scan never decides severity; SKILL.md does.
 
 Signals:
   size          lines changed (lockfiles/generated excluded), files, areas.
-                Information only: size is never a finding by itself. Use
-                scope_check.py to compare the areas with the linked issue.
+                Information only: size is never a finding by itself. The
+                scope_check section compares the areas with the linked issue.
   tests         assertion delta in test files, skip/only markers, loose matchers,
                 deleted test files, mocks added
   swallow       empty or value-returning catch/except, `|| true`, `_ = err`
   suppress      lint/type suppressions added (noqa, ts-ignore, eslint-disable...)
   bypass        imports into internal/private paths, deep relative imports
   abstraction   new Factory/Registry/Strategy/Base/interface/ABC declarations,
-                with repo-wide reference counts when --repo is given
+                with repo-wide reference counts when there is a repo
   clones        identical 6-line blocks repeated inside the added code
   nesting       added lines at deep indentation (complexity creep proxy)
-  hotspots      (--repo) churn of touched files over --since
-  cochange      (--repo) files that usually change with touched files but are
+  hotspots      (Git history) churn of touched files over SINCE
+  cochange      (Git history) files that usually change with touched files but are
                 missing from this diff (temporal coupling, Tornhill)
 """
-import argparse
 import hashlib
-import json
 import os
 import re
-import subprocess
-import sys
 from collections import Counter, defaultdict
+
+from _diff_reader import DIFF_OPTIONS, area_of, run_git, text_of, unquote
+
+SINCE = "6 months ago"
+NEST_LIMIT = 5
 
 GENERATED = re.compile(r"(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|Pipfile\.lock|"
                        r"go\.sum|Cargo\.lock|composer\.lock|Gemfile\.lock|\.min\.(js|css)$|\.snap$|"
@@ -69,53 +65,17 @@ ABSTRACT = re.compile(r"\b(?:abstract\s+class|class|interface|trait|protocol|typ
                       r"\binterface\s+([A-Z]\w*)")
 
 
-def parse_diff(text):
-    files, cur, new_ln = [], None, 0
-    for raw in text.splitlines():
-        if raw.startswith("diff --git "):
-            m = re.match(r"diff --git a/(.+?) b/(.+)$", raw)
-            cur = {"path": m.group(2) if m else raw, "added": [], "removed": [], "deleted": False, "new": False}
-            files.append(cur)
-        elif cur is None:
-            continue
-        elif raw.startswith("deleted file mode"):
-            cur["deleted"] = True
-        elif raw.startswith("new file mode"):
-            cur["new"] = True
-        elif raw.startswith("+++ ") or raw.startswith("--- "):
-            if raw.startswith("+++ b/"):
-                cur["path"] = raw[6:]
-        elif raw.startswith("@@"):
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", raw)
-            new_ln = int(m.group(1)) if m else 0
-        elif raw.startswith("+"):
-            cur["added"].append((new_ln, raw[1:]))
-            new_ln += 1
-        elif raw.startswith("-"):
-            cur["removed"].append(raw[1:])
-        elif raw.startswith(" "):
-            new_ln += 1
-    return files
-
-
-def git(repo, *args):
-    try:
-        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return ""
-
-
-def history(repo, since, max_files=50):
+def history(repo, max_files=50):
     """List of commits (sets of paths), skipping bulk commits."""
-    out = git(repo, "log", f"--since={since}", "--no-merges", "--format=format:@@C", "--name-only")
+    out = run_git(repo, "log", *DIFF_OPTIONS, "--no-merges", "--format=format:@@C", "--name-only", f"--since={SINCE}")
     commits, cur = [], set()
-    for line in out.splitlines():
-        if line == "@@C":
+    for line in out.split(b"\n"):
+        if line == b"@@C":
             if cur and len(cur) <= max_files:
                 commits.append(cur)
             cur = set()
-        elif line.strip():
-            cur.add(line.strip())
+        elif line:
+            cur.add(text_of(unquote(line)))
     if cur and len(cur) <= max_files:
         commits.append(cur)
     return commits
@@ -146,22 +106,8 @@ def indent_unit(lines):
     return nz[0] if nz and nz[0] in (2, 4) else 4
 
 
-def area_of(path, patterns):
-    """First matching --area pattern ('modules/*' or 'label=dir'), else the top-level folder."""
-    parts = path.split("/")
-    for raw in patterns:
-        label, _, pat = raw.rpartition("=")
-        pat = pat.strip("/")
-        star = pat.endswith("/*")
-        pp = (pat[:-2] if star else pat).split("/")
-        if star and len(parts) > len(pp) + 1 and parts[:len(pp)] == pp:
-            return f"{label}:{parts[len(pp)]}" if label else "/".join(pp + [parts[len(pp)]])
-        if not star and parts[:len(pp)] == pp and len(parts) > len(pp):
-            return label or "/".join(pp)
-    return parts[0] if len(parts) > 1 else "(root)"
-
-
-def scan(files, repo=None, since="6 months ago", nest_limit=5, areas=()):
+def scan(files, tree, areas, with_history):
+    """tree is the folder to count references in, or None. with_history needs tree to be a Git repo."""
     s = defaultdict(list)
     size = {"files": 0, "added": 0, "removed": 0, "areas": Counter(), "test_added": 0, "src_added": 0}
     added_src_lines = []
@@ -209,7 +155,7 @@ def scan(files, repo=None, since="6 months ago", nest_limit=5, areas=()):
                     s["abstraction"].append({"file": p, "line": ln, "name": name})
                 lead = len(l) - len(l.lstrip(" \t"))
                 lvl = l[:lead].count("\t") + (lead - l[:lead].count("\t")) // unit
-                if st and lvl >= nest_limit and (deepest is None or lvl > deepest[1]):
+                if st and lvl >= NEST_LIMIT and (deepest is None or lvl > deepest[1]):
                     deepest = (ln, lvl)
             if SUPPRESS.search(l):
                 s["suppress"].append({"file": p, "line": ln, "code": st})
@@ -240,9 +186,10 @@ def scan(files, repo=None, since="6 months ago", nest_limit=5, areas=()):
     result = {"size": {**size, "areas": dict(size["areas"]), "changed_lines": changed},
               "signals": {k: v for k, v in s.items() if v}}
 
-    if repo:
+    skipped = {}
+    if with_history:
         touched = {f["path"] for f in files}
-        commits = history(repo, since)
+        commits = history(tree)
         churn = Counter(p for c in commits for p in c if p in touched)
         result["hotspots"] = [{"file": p, "commits": n} for p, n in churn.most_common(10)]
         co = defaultdict(Counter)
@@ -254,50 +201,39 @@ def scan(files, repo=None, since="6 months ago", nest_limit=5, areas=()):
         for p in sorted(touched):
             n = churn.get(p, 0)
             for q, k in co[p].most_common(5):
-                if q not in touched and n >= 4 and k >= 3 and k / n >= 0.5 and os.path.exists(os.path.join(repo, q)):
+                if q not in touched and n >= 4 and k >= 3 and k / n >= 0.5 and os.path.exists(os.path.join(tree, q)):
                     missing.append({"touched": p, "usually_changes_with": q, "together": k, "of": n})
         result["cochange_missing"] = missing
+    else:
+        skipped = dict.fromkeys(("hotspots", "cochange_missing"), "a saved diff has no Git history")
+    if tree:
         names = sorted({a["name"] for a in s.get("abstraction", [])})
-        refs = count_refs(repo, names)
+        refs = count_refs(tree, names)
         for a in s.get("abstraction", []):
             a["repo_references"] = refs.get(a["name"], 0)
+    else:
+        skipped["repo_references"] = "no --repo given"
+    if skipped:
+        result["skipped"] = skipped
     return result
 
 
-def print_text(r):
+def as_text(r):
     z = r["size"]
-    print(f"Size (information only): {z['files']} files, +{z['added']} -{z['removed']} "
-          f"({z['changed_lines']} changed); src +{z['src_added']}, tests +{z['test_added']}; areas: {z['areas']}")
+    out = [f"Size (information only): {z['files']} files, +{z['added']} -{z['removed']} "
+           f"({z['changed_lines']} changed); src +{z['src_added']}, tests +{z['test_added']}; areas: {z['areas']}"]
+    if r.get("skipped"):
+        out.append("Skipped: " + ", ".join(f"{k} ({why})" for k, why in r["skipped"].items()))
+    if r.get("unread"):
+        out.append("Not read: " + "; ".join(r["unread"]))
     for k, items in r["signals"].items():
-        print(f"\n[{k}] {len(items)}")
+        out.append(f"\n[{k}] {len(items)}")
         for it in items[:25]:
             loc = f"{it.get('file', '')}:{it['line']}" if "line" in it else it.get("file", "")
             rest = {x: y for x, y in it.items() if x not in ("file", "line")}
-            print(f"  {loc} {rest}" if loc else f"  {rest}")
+            out.append(f"  {loc} {rest}" if loc else f"  {rest}")
     for k in ("hotspots", "cochange_missing"):
         if r.get(k):
-            print(f"\n[{k}]")
-            for it in r[k]:
-                print(f"  {it}")
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("diff", help="unified diff file, or - for stdin")
-    ap.add_argument("--repo", help="repo root, enables hotspots, co-change and reference counts")
-    ap.add_argument("--since", default="6 months ago")
-    ap.add_argument("--area", action="append", default=[],
-                    help="how to group files into areas, repeatable: 'modules/*' or 'label=dir'")
-    ap.add_argument("--nest-limit", type=int, default=5)
-    ap.add_argument("--json", action="store_true")
-    a = ap.parse_args()
-    text = sys.stdin.read() if a.diff == "-" else open(a.diff, encoding="utf-8", errors="replace").read()
-    r = scan(parse_diff(text), a.repo, a.since, a.nest_limit, a.area)
-    if a.json:
-        print(json.dumps(r, indent=2))
-    else:
-        print_text(r)
-
-
-if __name__ == "__main__":
-    main()
+            out.append(f"\n[{k}]")
+            out += [f"  {it}" for it in r[k]]
+    return "\n".join(out)

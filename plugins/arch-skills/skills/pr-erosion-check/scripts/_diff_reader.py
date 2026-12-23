@@ -1,0 +1,161 @@
+"""Reads the change once for every check of erosion_scan.py. Internal module, not a command.
+
+The Git options below fix the format of the diff, so that a user's Git settings (color, external diff tools,
+prefixes, submodule logs) can't change what the parser sees.
+"""
+import re
+import subprocess
+
+GIT_CONFIG = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false")
+DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
+                "--find-renames", "--submodule=short", "--ignore-submodules=none")
+HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
+ESCAPED = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
+
+BAD_HUNK = "the hunk at line {}, which is longer or shorter than its header says"
+
+
+class ScanError(Exception):
+    """Stops the scan with this message and exit code."""
+
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+def run_git(repo, *args):
+    """The stdout of a Git command as bytes."""
+    step = f"git {args[0]} {args[-1]}"
+    try:
+        res = subprocess.run(["git", *GIT_CONFIG, "-C", str(repo), *args], capture_output=True)
+    except OSError as exc:
+        raise ScanError(f"{step} failed to start: {exc}")
+    if res.returncode != 0:
+        detail = res.stderr.decode("utf-8", errors="replace").strip()
+        raise ScanError(f"{step} exited with status {res.returncode}" + (f": {detail}" if detail else ""), res.returncode)
+    return res.stdout
+
+
+def text_of(raw):
+    return raw.decode("utf-8", errors="replace")
+
+
+def unquote(name):
+    """A file name as Git prints it: in double quotes with C escapes when it holds special characters."""
+    if len(name) < 2 or name[:1] != b'"' or name[-1:] != b'"':
+        return name
+    return ESCAPE.sub(lambda m: bytes([int(m[1], 8) & 255]) if len(m[1]) == 3 else ESCAPED.get(m[1], m[1]), name[1:-1])
+
+
+def header_path(names):
+    """The file name in `a/x b/x`, the end of a `diff --git` line, or None. Both halves name the same file, except in
+    a rename, which has its own `rename to` line."""
+    half = len(names) // 2
+    old, new = unquote(names[:half]), unquote(names[half + 1:])
+    if names[half:half + 1] == b" ":
+        if old == new:
+            return new  # no prefix
+        if old[1:2] == b"/" and old[1:] == new[1:]:
+            return new[2:]
+    m = re.fullmatch(rb"a/.+? b/(.+)", names)
+    return m[1] if m else None
+
+
+def parse_diff(data):
+    """Parse the bytes of a `git diff`. Returns the files and a list of the parts that it could not read.
+
+    The hunk lengths tell content from headers, so a deleted `-- x` (printed as `--- x`) stays content.
+    """
+    files, unread = [], []
+    cur, old_left, new_left, new_ln, hunk_ln = None, 0, 0, 0, 0
+    header = after_hunk = False
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    for number, raw in enumerate(lines, 1):
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+        mark = raw[:1]
+        if old_left > 0 or new_left > 0:
+            if mark == b"\\":
+                continue
+            old, new = mark in (b"-", b" ", b""), mark in (b"+", b" ", b"")  # the sides that this line is on
+            if (old or new) and old_left >= old and new_left >= new:
+                if not old:
+                    cur["added"].append((new_ln, text_of(raw[1:])))
+                elif not new:
+                    cur["removed"].append(text_of(raw[1:]))
+                old_left -= old
+                new_left -= new
+                new_ln += new
+                after_hunk = True
+                continue
+            unread.append(BAD_HUNK.format(hunk_ln))
+            old_left = new_left = 0
+        elif after_hunk and mark in (b"+", b"-", b" ") and raw.rstrip() != b"--":  # "--" starts a mail signature
+            unread.append(BAD_HUNK.format(hunk_ln))
+        after_hunk = after_hunk and mark == b"\\"
+
+        if raw.startswith(b"diff --git "):
+            cur = {"path": header_path(raw[11:]), "line": number, "added": [], "removed": [], "deleted": False}
+            files.append(cur)
+            header = True
+        elif raw.startswith((b"diff --cc ", b"diff --combined ")):
+            unread.append(f"the merge diff at line {number}")
+            cur, header = None, False
+        elif cur is None:
+            continue
+        elif m := HUNK.match(raw):
+            old_left, new_ln, new_left = int(m[1] or 1), int(m[2]), int(m[3] or 1)
+            hunk_ln, header = number, False
+        elif header and raw.startswith(b"deleted file mode"):
+            cur["deleted"] = True
+        elif header and raw.startswith((b"rename to ", b"copy to ")):
+            cur["path"] = unquote(raw.split(b" to ", 1)[1])
+    if old_left > 0 or new_left > 0:
+        unread.append(BAD_HUNK.format(hunk_ln))
+    for f in files:
+        if f["path"] is None:
+            unread.append(f"the file name at line {f['line']}")
+            f["path"] = lines[f["line"] - 1]
+        f["path"] = text_of(f["path"])
+    return files, unread
+
+
+def read_range(repo, diff_range):
+    """The parsed files of a Git range. Fails when the parser and Git's own list of changed files disagree."""
+    files, unread = parse_diff(run_git(repo, "diff", *DIFF_OPTIONS, diff_range))
+    names = run_git(repo, "diff", *DIFF_OPTIONS, "--name-only", "-z", diff_range).split(b"\0")
+    found = {f["path"] for f in files}
+    lost = [name for name in map(text_of, names) if name and name not in found]
+    if lost:
+        raise ScanError(f"Git reports {len(lost)} changed files that the scan did not find in the diff: {', '.join(lost)}")
+    if unread:
+        raise ScanError(f"the scan could not read all of the diff: {'; '.join(unread)}")
+    return files
+
+
+def read_saved(data):
+    """The parsed files of a saved diff, and the parts that the parser could not read."""
+    files, unread = parse_diff(data)
+    if data and not files:
+        raise ScanError("the --diff input holds no 'diff --git' line. Save the plain output of git diff or gh pr diff, without color")
+    return files, unread
+
+
+def area_of(path, patterns):
+    """First matching --area pattern ('modules/*' or 'label=dir'), else the top-level folder."""
+    parts = path.split("/")
+    for raw in patterns:
+        label, _, pat = raw.rpartition("=")
+        pat = pat.strip("/")
+        star = pat.endswith("/*")
+        pp = (pat[:-2] if star else pat).split("/")
+        if star and len(parts) > len(pp) + 1 and parts[:len(pp)] == pp:
+            return f"{label}:{parts[len(pp)]}" if label else "/".join(pp + [parts[len(pp)]])
+        if not star and parts[:len(pp)] == pp and len(parts) > len(pp):
+            return label or "/".join(pp)
+    return parts[0] if len(parts) > 1 else "(root)"
