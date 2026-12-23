@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.8.5
+
+- Share one safe writer between capture and extract. <!-- #221 -->
+
 ## 1.8.4
 
 - Remove the shell half of the report gate. <!-- #219 -->
