@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.9.2
+
+- Read the asset catalog in one place and report broken files. <!-- #228 -->
+
 ## 1.9.1
 
 - Give review-loop the reviewer brief's severities and verdicts. <!-- #225 -->
