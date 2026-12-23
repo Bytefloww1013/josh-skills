@@ -109,7 +109,7 @@ def write_asset(repo, parts, content, expected, check, *, executable=False):
             if expected is not None:
                 _replace(staged, target, expected)
             elif not _link_new(staged, target):
-                _claim_and_replace(staged, target)
+                _claim_and_replace(staged, target, mode)
         finally:
             staged.unlink(missing_ok=True)
     return target
@@ -190,20 +190,27 @@ def _link_new(staged, target):
     return True
 
 
-def _claim_and_replace(staged, target):
+def _claim_and_replace(staged, target, mode):
     """Create the target without a hard link: claim the name with an empty file, then replace that file.
 
     A process that is killed between the two steps leaves the empty file, never a part of the content.
     """
     try:
-        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     except FileExistsError:
         raise _appeared(target) from None
-    try:
-        claim = os.fstat(fd)
-    finally:
+    claim = os.fstat(fd)
+    if os.name == "nt":  # Windows can't replace an open file
         os.close(fd)
+        fd = None
     try:
+        check_regular(target)
+        try:
+            still_claimed = os.path.samestat(target.lstat(), claim)
+        except FileNotFoundError:
+            still_claimed = False
+        if not still_claimed:
+            raise TargetChangedError(_read_if_file(target))
         _replace(staged, target, b"")
     except BaseException:
         with contextlib.suppress(OSError):
@@ -211,6 +218,10 @@ def _claim_and_replace(staged, target):
             if os.path.samestat(left, claim) and left.st_size == 0:  # nobody saved into it
                 target.unlink()
         raise
+    finally:
+        # The claim stays open until here, so that no other file can get its inode number.
+        if fd is not None:
+            os.close(fd)
 
 
 def _appeared(target):

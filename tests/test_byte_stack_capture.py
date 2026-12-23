@@ -28,6 +28,7 @@ actions = {
     'symlink': lambda: target.symlink_to(Path(str(target) + '.copy')),
     'dir': lambda: target.mkdir(),
     'delete': lambda: target.unlink(),
+    'empty': lambda: (target.write_bytes(b''), target.chmod(0o600)),
     'drop-parent': lambda: target.parent.rmdir(),
 }
 real_mkstemp = tempfile.mkstemp
@@ -46,14 +47,14 @@ def late_replace(src, dst, *a, **kw):
     # The last step of a write where hard links fail: 'kill' and 'fail' stop it there.
     if links == 'kill':
         os._exit(9)
-    if links == 'fail':
+    if links.endswith('fail'):
         raise OSError(errno.EIO, 'replace failed')
     return real_replace(src, dst, *a, **kw)
 real_open = os.open
 def late_open(path, flags, *a, **kw):
     fd = real_open(path, flags, *a, **kw)
-    if links == 'claimed' and str(path) == str(target):
-        if action in ('symlink', 'dir', 'delete'):
+    if links.startswith('claimed') and str(path) == str(target):
+        if action in ('symlink', 'dir', 'delete', 'empty'):
             target.unlink()
         if action != 'delete':
             actions[action]()
@@ -280,6 +281,13 @@ class CapturePlaybookTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.late_write(action, code=3, links="claimed").stdout)["status"], "conflict")
                 self.assertEqual(target.read_bytes() if target.exists() else None, content)
                 target.unlink(missing_ok=True)
+        # A new empty file under the name is another program's file, not the claim.
+        for links in ("claimed", "claimed-fail"):
+            with self.subTest(claimed="empty", links=links):
+                self.assertEqual(json.loads(self.late_write("empty", code=3, links=links).stdout)["status"], "conflict")
+                self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"", 0o600))
+                self.assertEqual([p.name for p in folder.iterdir()], [target.name])
+                target.unlink()
         with self.subTest(claimed="dir"):
             self.assertIn("expected regular file", self.late_write("dir", code=2, links="claimed").stderr)
             self.assertTrue(target.is_dir())
@@ -298,6 +306,11 @@ class CapturePlaybookTests(unittest.TestCase):
         with self.subTest("killed before the last step"):
             self.late_write("none", code=9, links="kill")
             self.assertEqual(target.read_bytes(), b"")  # empty, never half of the content
+            umask = os.umask(0)
+            os.umask(umask)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~umask)
+            self.capture("write", "--stdin", "--force", stdin_text=json.dumps(sample_payload()))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~umask)
 
     def test_target_that_changes_after_the_check_survives(self):
         self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload()))
