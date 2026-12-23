@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -251,6 +253,112 @@ class AuditContractTests(unittest.TestCase):
                 self.assertEqual(other.returncode, 0)
                 self.assertEqual(other.stdout, help_text)
                 self.assertEqual(other.stderr, "")
+
+
+class AuditBriefTemplateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="/var/tmp" if Path("/var/tmp").is_dir() else None)
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        _repo, self.plugin = build_synthetic_plugin(self.tmp / "inst")
+        self.script = self.plugin / "skills/audit/scripts/audit.py"
+        self.run_dir = self.tmp / "run"
+
+    def report_with_finding(self, quote: str, claim: str = "c1") -> subprocess.CompletedProcess[str]:
+        """Plan an audit of a skill that contains `quote`, record a finding on it, and run `report`."""
+        skill = self.plugin / "skills/alpha/SKILL.md"
+        text = skill.read_text(encoding="utf-8") + quote + "\n"
+        skill.write_text(text, encoding="utf-8")
+        planned = run_audit(self.script, "plan", "alpha", "--out", str(self.run_dir))
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        finding = {
+            "kind": "broken flow",
+            "severity": "Low",
+            "confidence": "medium",
+            "path": "skills/alpha/SKILL.md",
+            "line": len(text.splitlines()),
+            "quote": quote,
+            "claim": claim,
+            "proposed": "p1",
+            "removal_candidate": False,
+        }
+        (self.run_dir / "findings-1.json").write_text(
+            json.dumps({"group": 1, "status": "COMPLETE", "inline": False, "findings": [finding]}),
+            encoding="utf-8",
+        )
+        return run_audit(self.script, "report", str(self.run_dir))
+
+    def refuter_claim(self) -> dict[str, str]:
+        brief = (self.run_dir / "refute-brief.md").read_text(encoding="utf-8")
+        claims = json.loads(section_text(brief, "Findings to check").split("```json\n")[1].split("```")[0])
+        self.assertEqual(len(claims), 1)
+        return claims[0]
+
+    def test_refuter_brief_keeps_placeholder_text_from_a_finding(self):
+        quote = "Fill `{{PLACEHOLDER}}` and `{{REFUTE_OUT}}` in the brief."
+        claim = "Nothing fills {{PLACEHOLDER}} or {{CLAIMS_JSON}}."
+        res = self.report_with_finding(quote, claim)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(quote, (self.run_dir / "refute-brief.md").read_text(encoding="utf-8"))
+        written = self.refuter_claim()
+        self.assertEqual(written["quote"], quote)
+        self.assertEqual(written["claim"], claim)
+
+    def test_refuter_brief_keeps_backslashes_from_a_finding(self):
+        quote = r"Match \g<0>, \1 and C:\new\{{PLACEHOLDER}}."
+        res = self.report_with_finding(quote)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.refuter_claim()["quote"], quote)
+
+    def test_one_value_does_not_fill_a_placeholder_inside_another(self):
+        run_dir = self.tmp / "run-{{FILE_LIST}}"
+        res = run_audit(self.script, "plan", "alpha", "--out", str(run_dir))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        brief = (run_dir / "brief-1.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{run_dir / 'plugin'}`", brief)
+        self.assertIn(f"`{run_dir / 'findings-1.json'}`", brief)
+        self.assertEqual(brief.count("  - `skills/alpha/SKILL.md` ("), 1)
+
+    def add_unfilled_placeholder(self, template_name: str, placeholder: str = "{{NO_VALUE}}") -> None:
+        with (self.plugin / "skills/audit/references" / template_name).open("a", encoding="utf-8") as template:
+            template.write(f"\n{placeholder}\n")
+
+    def test_reviewer_template_placeholder_without_a_value_stops_the_audit(self):
+        self.add_unfilled_placeholder("reviewer.md")
+        res = run_audit(self.script, "plan", "alpha", "--out", str(self.run_dir))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("template placeholder left unfilled", res.stderr)
+        self.assertNotIn("NO_VALUE", res.stderr)
+        self.assertFalse((self.run_dir / "brief-1.md").exists())
+
+    def test_a_misspelled_template_placeholder_stops_the_audit(self):
+        template = self.plugin / "skills/audit/references/reviewer.md"
+        original = template.read_text(encoding="utf-8")
+        for placeholder in ("{{NO_VALUE_2}}", "{{no_value}}", "{{ GROUP }}"):
+            with self.subTest(placeholder=placeholder):
+                template.write_text(original, encoding="utf-8")
+                self.add_unfilled_placeholder("reviewer.md", placeholder)
+                run_dir = Path(tempfile.mkdtemp(dir=self.tmp)) / "run"
+                res = run_audit(self.script, "plan", "alpha", "--out", str(run_dir))
+                self.assertEqual(res.returncode, 2)
+                self.assertFalse((run_dir / "brief-1.md").exists())
+
+    def test_refuter_template_placeholder_without_a_value_stops_the_audit(self):
+        self.add_unfilled_placeholder("refuter.md")
+        res = self.report_with_finding("A quote with {{PLACEHOLDER}}.")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("template placeholder left unfilled", res.stderr)
+        self.assertNotIn("NO_VALUE", res.stderr)
+        self.assertNotIn("PLACEHOLDER", res.stderr)
+        self.assertFalse((self.run_dir / "refute-brief.md").exists())
+
+    def test_a_value_that_is_not_text_stops_the_audit(self):
+        # No command passes such a value today, so this calls the function.
+        audit = load_audit_module()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as stopped:
+            audit.fill_template("{{A}}", {"A": None})
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertEqual(stderr.getvalue(), "template placeholder left unfilled\n")
 
 
 class AuditInvocationAndStaticTests(unittest.TestCase):
