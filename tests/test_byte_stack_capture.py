@@ -41,8 +41,31 @@ def late_mkstemp(*a, **kw):
 def no_link(src, dst, *a, **kw):
     actions[action]()
     raise OSError(errno.EPERM, 'no hard links')
+real_replace = os.replace
+def late_replace(src, dst, *a, **kw):
+    # The last step of a write where hard links fail: 'kill' and 'fail' stop it there.
+    if links == 'kill':
+        os._exit(9)
+    if links == 'fail':
+        raise OSError(errno.EIO, 'replace failed')
+    return real_replace(src, dst, *a, **kw)
+real_open = os.open
+def late_open(path, flags, *a, **kw):
+    fd = real_open(path, flags, *a, **kw)
+    if links == 'claimed' and str(path) == str(target):
+        if action in ('symlink', 'dir', 'delete'):
+            target.unlink()
+        if action != 'delete':
+            actions[action]()
+    return fd
+def plain_no_link(src, dst, *a, **kw):
+    raise OSError(errno.EPERM, 'no hard links')
 m = runpy.run_path(str(cli))
-patches = [patch('tempfile.mkstemp', late_mkstemp)] + ([patch('os.link', no_link)] if links == 'no' else [])
+patches = [patch('tempfile.mkstemp', late_mkstemp)]
+if links == 'no':
+    patches.append(patch('os.link', no_link))
+elif links != 'yes':
+    patches += [patch('os.link', plain_no_link), patch('os.open', late_open), patch('os.replace', late_replace)]
 for p in patches:
     p.start()
 sys.argv = [str(cli), *sys.argv[5:]]
@@ -246,6 +269,35 @@ class CapturePlaybookTests(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), copy.read_bytes())
                 target.unlink()
                 copy.unlink()
+
+    def test_create_without_hard_links_keeps_a_save_and_leaves_no_partial_file(self):
+        folder = self.local / "playbooks"
+        target, copy = folder / "release-notes.md", folder / "release-notes.md.copy"
+        folder.mkdir(parents=True)
+        # Another program saves into the new name before the content is in place.
+        for action, content in (("text", b"LATE\n"), ("binary", b"LATE \xff\n"), ("delete", None)):
+            with self.subTest(claimed=action):
+                self.assertEqual(json.loads(self.late_write(action, code=3, links="claimed").stdout)["status"], "conflict")
+                self.assertEqual(target.read_bytes() if target.exists() else None, content)
+                target.unlink(missing_ok=True)
+        with self.subTest(claimed="dir"):
+            self.assertIn("expected regular file", self.late_write("dir", code=2, links="claimed").stderr)
+            self.assertTrue(target.is_dir())
+            target.rmdir()
+        with self.subTest(claimed="symlink"):
+            copy.write_bytes(b"")
+            self.assertIn("symlink", self.late_write("symlink", code=2, links="claimed").stderr)
+            self.assertTrue(target.is_symlink())
+            target.unlink()
+            copy.unlink()
+
+        with self.subTest("the last step fails"):
+            self.late_write("none", code=2, links="fail")
+            self.assertEqual(list(folder.iterdir()), [])
+
+        with self.subTest("killed before the last step"):
+            self.late_write("none", code=9, links="kill")
+            self.assertEqual(target.read_bytes(), b"")  # empty, never half of the content
 
     def test_target_that_changes_after_the_check_survives(self):
         self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload()))

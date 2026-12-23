@@ -2021,10 +2021,13 @@ class ExtractAssetsTests(unittest.TestCase):
         broken = self.temp / "home/alice/broken"
         shutil.copytree(self.bmode_dir, broken)
         (broken / "scripts/asset_safety.py").write_text("import no_such_module\n", encoding="utf-8")
+        cut_off = self.temp / "home/alice/cut-off"
+        shutil.copytree(self.bmode_dir, cut_off)
+        (cut_off / "scripts/asset_safety.py").write_text("def broken(:\n", encoding="utf-8")
         loop = self.temp / "home/alice/loop"
         loop.symlink_to(loop)
         raw = json.dumps(envelope(make_reference_candidate()))
-        for bmode in (no_module, broken, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
+        for bmode in (no_module, broken, cut_off, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
             for args in (["inventory"], ["write", "--stdin", "--dry-run", "--json"]):
                 with self.subTest(bmode=bmode.name[:20], command=args[0]):
                     out = self.extract("--bmode", bmode, *args, code=2, stdin_text=raw)

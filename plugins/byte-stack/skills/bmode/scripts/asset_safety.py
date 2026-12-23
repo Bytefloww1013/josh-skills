@@ -106,16 +106,10 @@ def write_asset(repo, parts, content, expected, check, *, executable=False):
             _fill(fd, content)
             os.chmod(staged, mode)
             check(staged)
-            if expected is None:
-                _create(staged, target, content, mode)
-            else:
-                check_regular(target)
-                current = _read_if_file(target)
-                if current != expected:
-                    raise TargetChangedError(current)
-                # A program that ignores the advisory lock can still save the target here, and that save
-                # is lost: no portable call replaces a file only if its content is unchanged.
-                os.replace(staged, target)
+            if expected is not None:
+                _replace(staged, target, expected)
+            elif not _link_new(staged, target):
+                _claim_and_replace(staged, target)
         finally:
             staged.unlink(missing_ok=True)
     return target
@@ -174,22 +168,52 @@ def _target_mode(target, exists, executable):
     return (mode | 0o111) & ~umask if executable else mode
 
 
-def _create(staged, target, content, mode):
-    """Put the staged file at a target that must not exist: the system call itself fails when it does."""
+def _replace(staged, target, expected):
+    """Replace the target if it still holds the expected bytes."""
+    check_regular(target)
+    current = _read_if_file(target)
+    if current != expected:
+        raise TargetChangedError(current)
+    # A program that ignores the advisory lock can still save the target here, and that save is lost:
+    # no portable call replaces a file only if its content is unchanged.
+    os.replace(staged, target)
+
+
+def _link_new(staged, target):
+    """Link the staged file to a target that must not exist. Return False when the file system can't."""
     try:
-        try:
-            os.link(staged, target)
-        except FileExistsError:
-            raise
-        except OSError:  # no hard links here: an exclusive create also refuses an existing target
-            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode)
-            try:
-                _fill(fd, content)
-                os.chmod(target, mode)
-            except BaseException:
-                target.unlink(missing_ok=True)
-                raise
+        os.link(staged, target)
     except FileExistsError:
-        if target.is_symlink():
-            raise ValueError(f"symlink in asset path: {target}") from None
-        raise TargetChangedError(_read_if_file(target)) from None
+        raise _appeared(target) from None
+    except OSError:
+        return False
+    return True
+
+
+def _claim_and_replace(staged, target):
+    """Create the target without a hard link: claim the name with an empty file, then replace that file.
+
+    A process that is killed between the two steps leaves the empty file, never a part of the content.
+    """
+    try:
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise _appeared(target) from None
+    try:
+        claim = os.fstat(fd)
+    finally:
+        os.close(fd)
+    try:
+        _replace(staged, target, b"")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            left = target.lstat()
+            if os.path.samestat(left, claim) and left.st_size == 0:  # nobody saved into it
+                target.unlink()
+        raise
+
+
+def _appeared(target):
+    if target.is_symlink():
+        return ValueError(f"symlink in asset path: {target}")
+    return TargetChangedError(_read_if_file(target))

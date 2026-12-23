@@ -130,7 +130,7 @@ def load_bmode(bmode_arg):
         import asset_safety
         import assets as bmode_assets
         import capture_playbook as bmode_capture
-    except (ImportError, OSError, RuntimeError):  # these messages can hold a local path, and no redaction rule is loaded yet
+    except Exception:  # an import can raise anything, its message can hold a local path, and no redaction rule is loaded yet
         raise missing from None
     return bmode_dir, bmode_assets, bmode_capture, asset_safety, scripts / "capture_playbook.py"
 
