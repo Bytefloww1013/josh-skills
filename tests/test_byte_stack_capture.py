@@ -53,9 +53,14 @@ def late_replace(src, dst, *a, **kw):
 # 'claimed-busy': a mount that can't read a file while a descriptor is open for writing it.
 busy = set()
 real_close, real_read = os.close, Path.read_bytes
+claims = set()
 def late_close(fd):
     busy.discard(fd)
     real_close(fd)
+    if links == 'claimed-closed' and fd in claims:
+        claims.discard(fd)
+        target.unlink()
+        actions['empty']()
 def late_read(self):
     if busy and str(self) == str(target):
         raise FileNotFoundError(errno.ENOENT, 'open for writing')
@@ -63,6 +68,9 @@ def late_read(self):
 real_open = os.open
 def late_open(path, flags, *a, **kw):
     fd = real_open(path, flags, *a, **kw)
+    if links == 'claimed-closed' and str(path) == str(target) and flags & os.O_CREAT:
+        claims.add(fd)
+        return fd
     if links.startswith('claimed') and str(path) == str(target) and flags & os.O_CREAT:
         if action in ('symlink', 'dir', 'delete', 'empty'):
             target.unlink()
@@ -79,7 +87,7 @@ if links == 'no':
     patches.append(patch('os.link', no_link))
 elif links != 'yes':
     patches += [patch('os.link', plain_no_link), patch('os.open', late_open), patch('os.replace', late_replace)]
-if links == 'claimed-busy':
+if links in ('claimed-busy', 'claimed-closed'):
     patches += [patch('os.close', late_close), patch('pathlib.Path.read_bytes', late_read)]
 for p in patches:
     p.start()
@@ -301,6 +309,11 @@ class CapturePlaybookTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.late_write("empty", code=3, links=links).stdout)["status"], "conflict")
                 self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"", 0o600))
                 self.assertEqual([p.name for p in folder.iterdir()], [target.name])
+                target.unlink()
+        if hasattr(os, "O_PATH"):  # without it, a reused inode number passes for the claim
+            with self.subTest("an empty file made after the claim is closed"):
+                self.late_write("none", code=3, links="claimed-closed")
+                self.assertEqual(target.read_bytes(), b"")
                 target.unlink()
         with self.subTest(claimed="dir"):
             self.assertIn("expected regular file", self.late_write("dir", code=2, links="claimed").stderr)

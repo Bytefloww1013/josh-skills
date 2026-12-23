@@ -201,28 +201,29 @@ def _claim_and_replace(staged, target, mode):
         raise _appeared(target) from None
     pin = None
     try:
-        claim = os.fstat(fd)
-        # An O_PATH descriptor keeps the claim's inode number taken and does not open the file.
-        if hasattr(os, "O_PATH"):
-            with contextlib.suppress(OSError):  # only a safeguard; the check below reports a missing claim
-                pin = os.open(str(target), os.O_PATH | os.O_NOFOLLOW)
-    finally:
-        os.close(fd)
-    try:
-        check_regular(target)
         try:
-            still_claimed = os.path.samestat(target.lstat(), claim)
-        except FileNotFoundError:
-            still_claimed = False
-        if not still_claimed:
-            raise TargetChangedError(_read_if_file(target))
-        _replace(staged, target, b"")
-    except BaseException:
-        with contextlib.suppress(OSError):
-            left = target.lstat()
-            if os.path.samestat(left, claim) and left.st_size == 0:  # nobody saved into it
-                target.unlink()
-        raise
+            claim = os.fstat(fd)
+            # An O_PATH descriptor keeps the claim's inode number taken and does not open the file.
+            if hasattr(os, "O_PATH"):
+                with contextlib.suppress(OSError):  # without the pin, this is as safe as a system without O_PATH
+                    pin = os.open(str(target), os.O_PATH | os.O_NOFOLLOW)
+        finally:
+            os.close(fd)
+        try:
+            check_regular(target)
+            try:
+                still_claimed = os.path.samestat(target.lstat(), claim)
+            except FileNotFoundError:
+                still_claimed = False
+            if not still_claimed:
+                raise TargetChangedError(_read_if_file(target))
+            _replace(staged, target, b"")
+        except BaseException:
+            with contextlib.suppress(OSError):
+                left = target.lstat()
+                if os.path.samestat(left, claim) and left.st_size == 0:  # nobody saved into it
+                    target.unlink()
+            raise
     finally:
         if pin is not None:
             os.close(pin)
