@@ -198,6 +198,22 @@ class AssetTests(unittest.TestCase):
                     path.chmod(0o700)
                 shutil.rmtree(self.local)
 
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every folder")
+    def test_resolve_names_an_unknown_key_beside_a_kind_folder_that_cannot_be_listed(self):
+        for kind in ("playbooks", "references"):
+            for mode in (0o300, 0o100):
+                with self.subTest(kind=kind, mode=oct(mode)):
+                    folder = self.local / kind
+                    folder.mkdir(parents=True)
+                    (folder / "mine.md").write_text("Use when: the folder is closed.\n")
+                    folder.chmod(mode)
+                    self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
+                    self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                    self.assertEqual(self.assets("resolve", kind, "mine.md"), f"repo\t{folder / 'mine.md'}\n")
+                    self.assertEqual(self.listing("list", kind)[1], [f"warning: skipped .byte-stack/{kind}: Permission denied"])
+                    folder.chmod(0o700)
+                    shutil.rmtree(self.local)
+
     def test_resolve_reports_a_broken_file_before_the_fault_of_its_name(self):
         path = self.local / "references/bad:name.md"
         path.parent.mkdir(parents=True)
@@ -242,7 +258,6 @@ class AssetTests(unittest.TestCase):
             ("playbooks", "investigation.md", file_link, "investigation.md", "symlink in asset path"),
             ("playbooks", "investigation.md", Path.mkdir, "investigation.md", "expected regular file"),
             ("references", "briefs", folder_link, "briefs/fill-brief.py", "symlink in asset path"),
-            ("references", "briefs", empty_file, "briefs/fill-brief.py", "expected directory"),
         ):
             with self.subTest(name=name, hide=hide.__name__):
                 bundled = self.listing("list", kind)[0]
@@ -255,6 +270,19 @@ class AssetTests(unittest.TestCase):
                 self.assertEqual(listed, [line for line in bundled if not f"{line.split(chr(9))[0]}/".startswith(f"{name}/")])
                 self.assertIn(error, self.assets("resolve", kind, hidden, code=2))
                 shutil.rmtree(self.local)
+
+    def test_list_keeps_a_repo_file_with_the_name_of_a_bundled_folder(self):
+        bundled = self.listing("list", "references")[0]
+        path = self.local / "references/briefs"
+        path.parent.mkdir(parents=True)
+        path.write_text("Our briefs.\n")
+        listed, warnings = self.listing("list", "references")
+        self.assertEqual(warnings, ["warning: skipped bundled references/briefs/: a repo file has this name"])
+        self.assertEqual([line for line in listed if line.startswith("briefs")], ["briefs\t\trepo"])
+        self.assertEqual([line for line in listed if not line.startswith("briefs")],
+                         [line for line in bundled if not line.startswith("briefs/")])
+        self.assertEqual(self.assets("resolve", "references", "briefs"), f"repo\t{path}\n")
+        self.assertIn("expected directory", self.assets("resolve", "references", "briefs/fill-brief.py", code=2))
 
     def test_list_names_a_broken_bundled_file_and_an_owned_repo_file(self):
         (self.bundle / "playbooks/investigation.md").write_text("")

@@ -373,13 +373,11 @@ def _walk_assets(base, kind, bundled, skip):
     try:
         yield from walk(base)
     except OSError as error:
-        yield "", base, error
+        yield "", base, PlaceFault(f"{error.strerror or 'os error'}: {base}")
 
 
-def _place_fault(kind, key, path, bundled):
-    """Return the PlaceFault of a file with a name or a folder that `resolve` refuses, or None."""
-    if any(name.startswith(f"{key}/") for name in bundled):
-        return PlaceFault(f"expected directory: {path}")
+def _name_fault(kind, key):
+    """Return the PlaceFault of a key that `resolve` refuses, or None."""
     try:
         validate_key(kind, key)
     except ValueError as error:
@@ -410,11 +408,12 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
     broken holds one record per file that can't be used: its kind, key, source, reason, printable name (relative to
     the repo, or a bundled key), truncated flag and the original error. A broken repo file also hides the bundled
     asset it replaces, because `resolve` fails for that key. A file that load cut off hides nothing, because the rest of
-    it can be good. With cwd None, only the bundled assets are listed.
+    it can be good. A good repo file with the name of a bundled folder hides the assets of that folder, which get one
+    record with a key that ends in "/". With cwd None, only the bundled assets are listed.
 
     skip and load apply to repo files only. skip(key, is_dir) returns true for a path to leave out unopened.
     load(path, markdown) returns (content, truncated), or None to leave the file out. It never gets a file with a name
-    or a place that `resolve` refuses.
+    that `resolve` refuses.
     """
     entries, broken = {}, []
     for source, base in reversed(list(roots(cwd, kind, owner))):
@@ -431,9 +430,9 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
             try:
                 if error is not None:
                     raise error
-                misplaced = _place_fault(kind, key, path, entries)
-                if misplaced and own_load:
-                    raise misplaced
+                misnamed = _name_fault(kind, key)
+                if misnamed and own_load:
+                    raise misnamed
                 markdown = _is_markdown(path, kind)
                 loaded = (own_load or _load)(path, markdown)
                 if loaded is None:
@@ -451,15 +450,20 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
                 trigger = trigger or entries.get(key, {}).get("trigger", "")
                 if kind == "playbooks" and not trigger:
                     raise ValueError(f"missing 'Use when: ' description{within}: {path}")
-                # Last, because `resolve` reports a fault of the content before one of the name or the place.
-                if misplaced:
-                    raise misplaced
+                # Last, because `resolve` reports a fault of the content before one of the name.
+                if misnamed:
+                    raise misnamed
             except (OSError, ValueError) as err:
                 broken.append(_broken(source, kind, key, path, err, f"{prefix}/{key}".rstrip("/"), truncated))
                 if key and not truncated:
                     hidden.append(f"{key}/")
             else:
                 found[key] = {"source": source, "path": path, "trigger": trigger, "title": title, "truncated": truncated}
+                if any(name.startswith(f"{key}/") for name in entries):
+                    # `resolve` finds this file, but none of the bundled assets in a folder with the same name.
+                    fault = PlaceFault("a repo file has this name")
+                    broken.append(_broken("bundled", kind, f"{key}/", path, fault, f"bundled {kind}/{key}/", False))
+                    hidden.append(f"{key}/")
         entries = {key: entry for key, entry in entries.items() if not f"{key}/".startswith(tuple(hidden))}
         entries.update(found)
     return entries, broken

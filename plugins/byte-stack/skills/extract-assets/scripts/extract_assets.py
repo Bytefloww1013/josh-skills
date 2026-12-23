@@ -1291,6 +1291,24 @@ def _public_plan_item(plan, *, written=False, validated=None, resolved_origin=No
     return item
 
 
+def _check_target_folders(repo, kind, key):
+    """Raise OSError when a folder of the target exists but can't be listed or searched.
+
+    The catalog only skips such a folder, and a write into it would fail after the batch wrote its first files.
+    The planner reports a symlink on the path.
+    """
+    folder = repo / ".byte-stack" / kind
+    for part in key.split("/"):
+        if folder.is_symlink():
+            return
+        try:
+            os.stat(os.path.join(folder, "."))  # needs search permission
+            os.scandir(folder).close()  # needs read permission
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        folder = folder / part
+
+
 def cmd_write(args):
     ctx = _init_worktree(args)
     if ctx is None:
@@ -1329,6 +1347,8 @@ def cmd_write(args):
 
     try:
         dedupe_ctx = build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, safety)
+        for cand in selected:
+            _check_target_folders(repo, cand["kind"], cand["key"])
     except (DiagnosticError, OSError, ValueError) as err:
         _emit(str(err), sanitizer, stream=sys.stderr)
         return 2

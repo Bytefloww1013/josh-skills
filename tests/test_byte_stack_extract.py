@@ -2240,12 +2240,12 @@ class ExtractAssetsTests(unittest.TestCase):
 
         data = json.loads(self.extract("inventory").stdout)
         refused = [
-            "expected directory: .byte-stack/references/briefs",
             "invalid asset key: .byte-stack/references/bad:name.md",
             "invalid asset key: .byte-stack/references/dir:x/guide.md",
             "symlink in asset path: .byte-stack/references/link.md",
         ]
-        self.assertEqual([d["message"] for d in data["diagnostics"]], ["Permission denied: .byte-stack/references/locked.md", *refused])
+        denied = [f"Permission denied: .byte-stack/references/{name}" for name in ("briefs", "locked.md")]
+        self.assertEqual([d["message"] for d in data["diagnostics"]], [*denied, *refused])
         self.assertEqual({k: data["exclusions"][k] for k in ("secret_file", "machine_local", "vendored_or_build")},
                          {"secret_file": 2, "machine_local": 1, "vendored_or_build": 1})
 
@@ -2253,6 +2253,30 @@ class ExtractAssetsTests(unittest.TestCase):
         limited = json.loads(self.extract("inventory", "--max-files", "1").stdout)
         self.assertEqual(limited["summary"]["files_read"], 1)
         self.assertEqual([d["message"] for d in limited["diagnostics"]], refused)
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can use every folder")
+    def test_write_refuses_a_batch_with_a_target_in_a_closed_folder(self):
+        for kind, folder in (("references", "references"), ("references", "references/sub"), ("workflows", "workflows")):
+            for mode in (0o000, 0o300, 0o600):
+                with self.subTest(folder=folder, mode=oct(mode)):
+                    closed = self.local / folder
+                    closed.mkdir(parents=True)
+                    closed.chmod(mode)
+                    self.addCleanup(lambda closed=closed: closed.exists() and closed.chmod(0o700))
+                    make = make_reference_candidate if kind == "references" else make_workflow_candidate
+                    second = make(key="sub/late.md" if folder.endswith("sub") else "late.md")
+                    raw = json.dumps(envelope(make_playbook_candidate(), second))
+                    approve = ("--approve", "playbooks/release-notes.md", "--approve", second["id"])
+                    for args in (("--dry-run",), approve):
+                        out = self.extract("write", "--stdin", *args, code=2, stdin_text=raw)
+                        self.assertIn("Permission denied", out.stderr)
+                        self.assertEqual(out.stdout, "")
+                    self.assertFalse((self.local / "playbooks").exists())
+                    # A closed folder that no target is in gives only a warning.
+                    out = self.extract("write", "--stdin", *approve[:2], stdin_text=raw)
+                    self.assertTrue((self.local / "playbooks/release-notes.md").is_file())
+                    closed.chmod(0o700)
+                    shutil.rmtree(self.local)
 
     def test_a_file_that_inventory_refuses_does_not_use_up_its_limits(self):
         other_files = json.loads(self.extract("inventory").stdout)["summary"]["files_read"]
