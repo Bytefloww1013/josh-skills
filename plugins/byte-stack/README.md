@@ -45,7 +45,7 @@ Ask bmode to run `release-notes.md`, or describe the task. Add `.byte-stack/play
 | `references/` | Criteria, documentation and brief templates |
 | `scripts/` | Commands selected by an authorized step |
 
-Lookup uses the current worktree root, including in a subdirectory or linked worktree. Lookup ignores the environment variables `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR`. A missing local key falls through to the installed skill. Without a Git checkout, lookup uses the bundle. An invalid local override produces a diagnostic. Asset discovery reads filenames and Markdown descriptions; selecting a script never runs it. Only use scripts from a trusted checkout and apply the normal host permissions.
+Lookup uses the current worktree root, including in a subdirectory or linked worktree. Lookup ignores the environment variables `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`. A missing local key falls through to the installed skill. Without a Git checkout, lookup uses the bundle. An invalid local override produces a diagnostic. Asset discovery reads filenames and Markdown descriptions; selecting a script never runs it. Only use scripts from a trusted checkout and apply the normal host permissions.
 
 From the target checkout, inspect requests using the script in the **installed** bmode skill:
 

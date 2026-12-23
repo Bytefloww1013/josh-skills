@@ -20,7 +20,7 @@ SKILL_REF_RE = re.compile(r"^(?:(?P<plugin>[a-z0-9][a-z0-9-]*):)?(?P<slug>[a-z0-
 MANIFEST_SCHEMA_VERSION = 1
 MAX_SCAN_BYTES = 1024 * 1024
 SKIP_SCAN_DIRS = frozenset({".git", "__pycache__"})
-GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 PLUGIN_MANIFEST_DIRS = (".claude-plugin", ".codex-plugin", ".antigravity-plugin")
 # Build the cache-path separator and regex from parts so this file itself never contains a literal cache path.
 _CACHE_SEP = r"(?:(?:\\?/)+|\\+|(?:%2[fF])+)(?:\.(?:(?:\\?/)+|\\+|(?:%2[fF])+))*"
@@ -53,7 +53,7 @@ class RegistryError(FixedError):
 
 
 def git_env():
-    """The environment for a Git call, without the variables that make Git ignore the `-C` folder. Hooks inherit them."""
+    """The environment for a Git call, without inherited variables that can redirect the repo lookup. Hooks set some."""
     return {**{k: v for k, v in os.environ.items() if k not in GIT_ENV_DROP}, "LC_ALL": "C"}
 
 
