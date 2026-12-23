@@ -20,10 +20,9 @@ Ask once for a missing input. Before reading or touching the target clone, check
 ## Before the first child
 
 1. Locate the installed `bmode` skill, which is the sibling `../bmode` in a full plugin install. If it is missing, report that `bmode` is required and stop.
-2. Resolve the merge gate command with `python3 "<bmode directory>/scripts/assets.py" --cwd <clone> resolve scripts merge_gate.py`.
-3. Pick a run dir outside the target clone. Record the loaded plugin state with `python3 "<bmode directory>/scripts/assets.py" --cwd <clone> record --out <run dir>/manifest.json --project <session project dir> --watch <target AGENTS.md or CLAUDE.md> <home>/docs/standards.md` (pass only the rule files that exist). If `record` exits 1 with `superseded by:`, follow `bmode`'s `playbooks/autopilot-full.md` drift steps: re-read the changed files from the new root, then record and resolve again using the new root's own `assets.py`.
-4. Ask the user once whether to merge each PR that passes the merge gate. Record the answer. Without approval, merge no PR.
-5. Build the queue as [Pick issues](#pick-issues) says. Show it to the user in order.
+2. Pick a run dir outside the target clone. Record the loaded plugin state with `python3 "<bmode directory>/scripts/assets.py" --cwd <clone> record --out <run dir>/manifest.json --project <session project dir> --watch <target AGENTS.md or CLAUDE.md> <home>/docs/standards.md` (pass only the rule files that exist). If `record` exits 1 with `superseded by:`, follow `bmode`'s `playbooks/autopilot-full.md` drift steps: re-read the changed files from the new root, then record again using the new root's own `assets.py`.
+3. Ask the user once whether to merge each PR that passes the merge gate. Record the answer. Without approval, merge no PR.
+4. Build the queue as [Pick issues](#pick-issues) says. Show it to the user in order.
 
 ## Pick issues
 
@@ -74,9 +73,11 @@ Merge a PR only when all of these are true:
 - The user approved merges for this queue.
 - Every required check passes on the head SHA the child returned.
 - Every finding from the child's reviews and the PR's reviews has a disposition, no escalation stop applies, and any fix pass that changed runtime behavior or test expectations has a fresh review, per `bmode`'s `playbooks/autopilot-full.md` steps 6 through 8. If a stop applies, leave the PR open and ask the user.
-- Right before the merge call, `python3 "<merge_gate.py path>" <PR URL> --manifest <run dir>/manifest.json --project <session project dir> > <run dir>/pr<N>-gate.log` exits 0, and the head commit it prints is the one the child returned. Keep the `.log` name, because the drift check scans the run dir and skips log files.
+- Right before the merge call, run from the target clone, `python3 "<bmode directory>/scripts/merge_gate.py" <PR URL> --manifest <run dir>/manifest.json --project <session project dir> > <run dir>/pr<N>-gate.log` exits 0, and the head commit it prints is the one the child returned. Keep the `.log` name, because the drift check scans the run dir and skips log files.
 
-If the gate exits 1, read what blocks the merge under `== Merge gate` in that file. For plugin drift, a changed watched file or a pinned path, follow the recovery steps in the file, resolve the command again from the new root when the loaded one was replaced, and rerun the gate. If the head moved, stop the queue and report. For anything else, go to [Fix a red PR](#fix-a-red-pr). If the gate exits 2, stop the queue and report.
+On exit 0, read the whole file, confirm the points it lists, and check the printed head. If it is not the head the child returned, don't merge. Stop the queue and report.
+
+If the gate exits 1, read what blocks the merge under `== Merge gate` in that file. For plugin drift, a changed watched file or a pinned path, follow the recovery steps in the file, use the new root as `<bmode directory>` when the loaded one was replaced, and rerun the gate. If the head moved, or the PR is a draft, merged or closed, stop the queue and report. For anything else, go to [Fix a red PR](#fix-a-red-pr). If the gate exits 2, stop the queue and report.
 
 Merge with squash and pin the merge to the head SHA. Under T3, call `pull_request_merge` with `repository`, `number`, `method: "squash"`, and `expectedHeadSha`. Otherwise, run the merge command that the gate prints.
 
@@ -84,9 +85,9 @@ Merge with squash and pin the merge to the head SHA. Under T3, call `pull_reques
 
 The coordinator owns the count of fix attempts, at most two per PR. A fix attempt is one fresh fix child. The child that opened the PR doesn't fix red checks itself.
 
-If the merge gate exits 1 and `<run dir>/pr<N>-gate.log` lists only `checks still running` as blocked, don't start a fix child. Wait as step 8 says and rerun the gate.
+If the merge gate exits 1 and `<run dir>/pr<N>-gate.log` lists only `checks still running` as blocked, don't start a fix child. Wait as step 8 says and rerun the gate. If GitHub `has not worked out yet` whether the PR merges cleanly, wait a few seconds and rerun the gate first.
 
-Start a fix child only for failed checks, a change request, or unresolved review threads. Give it the same brief plus the PR URL, the head SHA, the attempt number, and the path of the blockers file. The blockers file is `<run dir>/pr<N>-gate.log`, or the failed check names for a red check. After the fix child ends, go back to step 5 of the loop.
+Start a fix child only for failed checks, a merge conflict, a change request, or unresolved review threads. Give it the same brief plus the PR URL, the head SHA, the attempt number, and the path of the blockers file. The blockers file is `<run dir>/pr<N>-gate.log`, or the failed check names for a red check. After the fix child ends, go back to step 5 of the loop.
 
 ## Stop the queue
 

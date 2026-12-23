@@ -131,19 +131,23 @@ A shell helper can find the loaded bmode directory at run time with `bmode="$(py
 
 ## Merge gate
 
-Run one command right before a merge. It runs the review check, then the drift check, then reads the head commit again:
+Run one command right before a merge. It runs the review check, then the drift check, then reads the PR again and judges its newest state:
 
 ```sh
 python3 "<bmode directory>/scripts/merge_gate.py" <PR URL> --manifest run/manifest.json
 ```
 
-It prints every review on the head, every comment since the head commit and each unresolved thread. After those come the drift check, the verdict, and the points that a script can't judge: your approval, a recorded outcome for each finding, and whether every check you expect has started. The command never merges. It has these exit codes:
+It prints every review on the head, every comment since the head commit and each unresolved thread. After those come the drift check, the verdict, and the points that a script can't judge: your approval, a recorded outcome for each finding, and whether every check you expect has started. When GitHub still asks for an approving review, the gate adds that as a point to confirm. The command never merges. It has these exit codes:
 
 - `0`: both checks pass. It prints the head commit and a merge command locked to that commit.
-- `1`: something blocks the merge, such as an unresolved thread, a running check, plugin drift or a head that moved while the checks ran. It prints each blocker and what to do next, with the recovery steps for drift.
-- `2`: a check could not run, so the result is unknown. Don't merge.
+- `1`: something blocks the merge, such as an unresolved thread, a running check, a merge conflict, plugin drift or a head that moved while the checks ran. It also blocks while GitHub has not worked out whether the PR merges cleanly. It prints each blocker and what to do next, with the recovery steps for drift.
+- `2`: a check could not run, so the result is unknown. Don't merge. The message names the cause, such as a missing sign-in or a rate limit, and never repeats the text of a `gh` error. A PR with more comments since the head commit than one query returns (50) also gives `2`.
 
 `--manifest`, `--scan` and `--project` go to `assets.py check`. Without `--manifest`, the gate says which parts of the drift check it skipped. `--method merge` or `--method rebase` changes the merge command from the default squash. `--json` prints the result as JSON. If you save the output in the run folder, give the file a `.log` name, because the drift check skips log files and reports any other text file that holds a versioned plugin cache path.
+
+Each `gh` call stops after 60 seconds and the drift check after 120. To change a limit, set `BYTE_STACK_GH_TIMEOUT` or `BYTE_STACK_DRIFT_TIMEOUT` to a number of seconds.
+
+A repository can replace the review check with its own `.byte-stack/scripts/pr_review_status.py`. Run the gate from a folder in that repository. The gate then reads the PR with that copy and says so in its output. Start the copy from the bundled `pr_review_status.py`: the gate needs its `fetch`, `assess` and `render` functions, and every field that `assess` returns. If the copy does not load, or lacks one of these, the gate exits with `2`. After a byte-stack update, compare the copy with the new bundled file. The gate itself is always the bundled one.
 
 ## Host differences
 
