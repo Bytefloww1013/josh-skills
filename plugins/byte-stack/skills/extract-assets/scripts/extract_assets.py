@@ -1306,6 +1306,9 @@ def _check_target_folders(repo, kind, key):
             os.scandir(folder).close()  # needs read permission
         except (FileNotFoundError, NotADirectoryError):
             return
+        except OSError as error:
+            error.filename = str(folder)  # without the "/." of the search check
+            raise
         folder = folder / part
 
 

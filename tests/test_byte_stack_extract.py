@@ -2252,7 +2252,10 @@ class ExtractAssetsTests(unittest.TestCase):
         # Once the file limit is reached, it doesn't open the last one either.
         limited = json.loads(self.extract("inventory", "--max-files", "1").stdout)
         self.assertEqual(limited["summary"]["files_read"], 1)
-        self.assertEqual([d["message"] for d in limited["diagnostics"]], refused)
+        shadowed = "a repo file has this name: bundled references/briefs/"
+        self.assertEqual([d["message"] for d in limited["diagnostics"]], [shadowed, *refused])
+        # `resolve` finds the unopened file, so the bundled files of the folder with its name aren't listed.
+        self.assertEqual([e["key"] for e in limited["byte_stack"]["references"] if e["key"].startswith("briefs")], [])
 
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can use every folder")
     def test_write_refuses_a_batch_with_a_target_in_a_closed_folder(self):
@@ -2269,7 +2272,7 @@ class ExtractAssetsTests(unittest.TestCase):
                     approve = ("--approve", "playbooks/release-notes.md", "--approve", second["id"])
                     for args in (("--dry-run",), approve):
                         out = self.extract("write", "--stdin", *args, code=2, stdin_text=raw)
-                        self.assertIn("Permission denied", out.stderr)
+                        self.assertIn(f"Permission denied: '<repo>/.byte-stack/{folder}'", out.stderr)
                         self.assertEqual(out.stdout, "")
                     self.assertFalse((self.local / "playbooks").exists())
                     # A closed folder that no target is in gives only a warning.
