@@ -150,15 +150,16 @@ class ErosionScanTests(ScanTestCase):
         self.assertEqual(data["scope_check"]["files"], 0)
 
     def test_history_signals(self):
-        repo = make_repo(self.tmp / "repo", base={"src/é.py": "a = 0\n", "src/pair.py": "b = 0\n"}, change={"x.py": "x = 1\n"})
+        name = 'src/é".py'
+        repo = make_repo(self.tmp / "repo", base={name: "a = 0\n", "src/pair.py": "b = 0\n"}, change={"x.py": "x = 1\n"})
         for i in range(1, 5):
-            write(repo, {"src/é.py": f"a = {i}\n", "src/pair.py": f"b = {i}\n"})
+            write(repo, {name: f"a = {i}\n", "src/pair.py": f"b = {i}\n"})
             commit(repo, f"together {i}")
-        write(repo, {"src/é.py": "a = 9\n"})
+        write(repo, {name: "a = 9\n"})
         commit(repo, "alone")
         git(repo, "config", "color.ui", "always")
         data = self.scan("--repo", repo, "--base", "HEAD~1")["diff_scan"]
-        self.assertEqual(data["hotspots"], [{"file": "src/é.py", "commits": 6}])
+        self.assertEqual(data["hotspots"], [{"file": name, "commits": 6}])
         self.assertEqual([m["usually_changes_with"] for m in data["cochange_missing"]], ["src/pair.py"])
 
 
@@ -263,8 +264,8 @@ class DiffReaderTests(ScanTestCase):
         self.assertEqual(self.code_paths(self.scan("--repo", repo)), ["src/app.py", "src/\ufffd.py"])
 
     def test_changes_without_a_hunk(self):
-        repo = make_repo(self.tmp / "repo", base={"src/old name.py": "a\nb\nc\n", "src/gone.py": "x\n", "src/run.sh": "echo\n"},
-                         change={"src/old name.py": None, "src/new é.py": "a\nb\nc\n", "src/gone.py": None,
+        repo = make_repo(self.tmp / "repo", base={"src/a b/old.py": "a\nb\nc\n", "src/gone.py": "x\n", "src/run.sh": "echo\n"},
+                         change={"src/a b/old.py": None, "src/new é.py": "a\nb\nc\n", "src/gone.py": None,
                                  "src/empty.py": "", "src/logo.bin": b"\0\1\2"})
         git(repo, "update-index", "--chmod=+x", "src/run.sh")
         git(repo, "commit", "-m", "mode")
@@ -368,7 +369,7 @@ class DiffFileTests(ScanTestCase):
         head = b"diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
         good = b"diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -0,0 +1 @@\n+y = 1  # noqa\n"
         for label, hunk in (("cut short", b"@@ -1,2 +1,9 @@\n a\n+b\n"), ("too long", b"@@ -1 +1,2 @@\n a\n+b\n+c\n"),
-                            ("wrong side", b"@@ -1 +1,3 @@\n a\n-b\n+c\n")):
+                            ("wrong side", b"@@ -1 +1,3 @@\n a\n-b\n+c\n+d\n")):
             with self.subTest(label):
                 got = self.scan("--diff", "-", stdin=head + hunk + good)["diff_scan"]
                 self.assertEqual(len(got["unread"]), 1)
