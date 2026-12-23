@@ -497,6 +497,16 @@ class AdrTests(ScanTestCase):
                 self.assertEqual(self.match(label.format("src/**")), "match")
                 self.assertEqual(self.match(label.format("none")), "without scope")
 
+    def test_scope_on_the_next_line(self):
+        for label in ("Scope:\n{}", "**Scope:**\n{}", "Scope:\n\n  {}", "- **Scope:**\n  {}", "Scope:\n`{}`", "Scope:\nlib/**, {}"):
+            with self.subTest(label):
+                self.assertEqual(self.match(label.format("src/**")), "match")
+                self.assertEqual(self.match(label.format("billing/**")), "other files")
+        for text in ("Scope:\nAll code in src/** and lib/**", "**Scope:**\n**Owner:** src/**", "**Scope:**\n**Owner:**", "Scope:\n***",
+                     "Scope:\n\n* * *", "Scope:\nnone", "* Scope:\n* src/**", "Scope:\n## Context src/**"):
+            with self.subTest(text):
+                self.assertEqual(self.match(text), "without scope")
+
     def test_scope_that_starts_with_stars(self):
         for scope in ("Scope: **/*.sql", "**Scope:** **/*.sql", "**Scope: **/*.sql**", "Scope:**/*.sql"):
             with self.subTest(scope):

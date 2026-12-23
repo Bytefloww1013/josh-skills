@@ -2,8 +2,8 @@
 `adr_match` section. Internal module of erosion_scan.py, not a command.
 
 A doc's scope is read from either:
-  - a "Scope:" line of path globs (the ADR template in these skills), or a list
-    of globs below an empty "Scope:" line, or
+  - a "Scope:" line of path globs (the ADR template in these skills), or a line
+    or list of globs below an empty "Scope:" line, or
   - a YAML front-matter "sources:" list (as in repos whose docs declare the
     files they describe, e.g. `sources: [server/modules.ts, web/src/**]`).
 
@@ -28,6 +28,7 @@ DEFAULT_ADR_DIRS = ("docs/adr", "docs/decisions", "doc/adr", "adr")
 STATUS = re.compile(r"^\s*[-*]?\s*\**Status\**\s*:\s*\**\s*([A-Za-z ]+?)\b", re.I | re.M)
 SCOPE = re.compile(r"^([ \t]*)([-*+][ \t]+)?([*_]*)Scope([*_]*)[ \t]*:(.*)$", re.I | re.M)
 LIST_ITEM = re.compile(r"([ \t]*)[-*+][ \t]+(.+)")
+RULE_LINE = re.compile(r"\s*([-*_])(\s*\1){2,}\s*$")  # a Markdown horizontal rule such as `***`
 STATUS_HEAD = re.compile(r"^#+\s*Status\s*\n+\s*([A-Za-z]+)", re.I | re.M)
 FRONT = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
 RULE_TAG = re.compile(r"\[(judgment|enforced(?::[^\]]*)?)\]\s*$", re.I)
@@ -62,7 +63,7 @@ def opening(body):
 
 
 def scope_globs(body):
-    """The globs of the first "Scope:" line, or of the list below it when the line has no value."""
+    """The globs of the first "Scope:" line, or of the line or list below it when the line has no value."""
     m = SCOPE.search(body)
     if not m:
         return []
@@ -72,10 +73,16 @@ def scope_globs(body):
     if not value.strip():
         items = []
         for line in body[m.end():].split("\n"):
+            if RULE_LINE.match(line):
+                break
             item = LIST_ITEM.match(line)
             if item and (not bullet or len(item[1]) > len(indent)):
                 items.append(item[2])
             elif line.strip():
+                tokens = re.split(r"[,\s]+", line.strip(", \t\r"))
+                # Prose and a label such as `**Owner:**` are not globs.
+                if not item and not items and all(re.search(r"[/*]", t) and not t.rstrip("*_").endswith(":") for t in tokens):
+                    items = tokens
                 break
         value = " ".join(items)
     return [g for g in re.split(r"[,\s]+", value) if g and g.strip("`").lower() != "none"]
