@@ -611,10 +611,6 @@ def _normalize_title_or_trigger(text):
     return " ".join(text.split()).lower().rstrip(".:")
 
 
-def _extract_h1(text):
-    return next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), "")
-
-
 def _tokenize(text):
     return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower()) if w not in STOPWORDS}
 
@@ -623,82 +619,9 @@ def _catalog_tokens(kind, title, trigger):
     return _tokenize(f"{title} {trigger}") if kind in ("playbooks", "workflows") else (_tokenize(title) if kind == "references" else frozenset())
 
 
-def _inspect_markdown_head(text, path_label, bmode_assets):
-    """Parse frontmatter, trigger, and H1 title from a bounded Markdown head."""
-    if not text.strip():
-        raise ValueError(f"empty asset: {path_label}")
-    meta, body = bmode_assets.parse_frontmatter(text, path_label)
-    if not body.strip():
-        raise ValueError(f"empty asset: {path_label}")
-    fm_trigger = meta.get("use-when", "").strip()
-    body_trigger = next((line.removeprefix("Use when: ").strip() for line in body.splitlines() if line.startswith("Use when: ")), "")
-    if fm_trigger and body_trigger and fm_trigger != body_trigger:
-        raise ValueError(f"conflicting trigger descriptions: {path_label}")
-    return fm_trigger or body_trigger, _extract_h1(body)
-
-
-def read_bundled_catalog(bmode_assets, bmode_dir):
-    """Enumerate bundled bmode assets across all four kinds once."""
-    by_kind = {}
-    for kind in bmode_assets.KINDS:
-        entries, base = {}, bmode_dir / kind
-        if base.is_dir():
-            for path in sorted(base.rglob("*")):
-                rel = path.relative_to(base)
-                if any(p.startswith(".") or p == "__pycache__" for p in rel.parts) or path.is_dir() or (kind in ("playbooks", "workflows") and path.suffix != ".md"):
-                    continue
-                key, trigger = rel.as_posix(), bmode_assets.inspect_file(path, kind)
-                raw = path.read_bytes() if path.stat().st_size <= MAX_CONTENT_BYTES else None
-                sha = hashlib.sha256(raw).hexdigest() if raw is not None else None
-                title = _extract_h1(raw.decode("utf-8", errors="replace") if raw is not None else path.read_text(encoding="utf-8", errors="replace")) if path.suffix == ".md" else ""
-                entries[key] = {"origin": "bundled", "kind": kind, "key": key, "trigger": trigger, "title": title, "content_sha256": sha, "tokens": _catalog_tokens(kind, title, trigger)}
-        by_kind[kind] = entries
-    return by_kind
-
-
-def _walk_repo_kind_dir(r_base, kind, safety=None, on_excl=None, on_error=None):
-    """Yield (rel_posix, path, lstat) under .byte-stack/<kind>/ safely without following symlinks."""
-    def fail(err):
-        if on_error:
-            on_error(err)
-            return
-        raise err
-
-    def recurse(cur_dir):
-        try:
-            children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
-        except OSError as err:
-            fail(err)
-            return
-        for child in children:
-            rel_parts = child.relative_to(r_base).parts
-            rel_posix = "/".join(rel_parts)
-            if child.is_symlink():
-                fail(ValueError(f"symlink in asset path: {child}"))
-                continue
-            try:
-                st = child.lstat()
-            except OSError as err:
-                fail(err)
-                continue
-            is_dir = stat.S_ISDIR(st.st_mode)
-            excl = exclusion_reason(f"{rel_posix}/_" if is_dir else rel_posix, "100644", safety)
-            if excl is not None:
-                if on_excl:
-                    on_excl(f".byte-stack/{kind}/{rel_posix}", excl)
-                continue
-            if any(p.startswith(".") or p == "__pycache__" for p in rel_parts):
-                continue
-            if is_dir:
-                yield from recurse(child)
-            elif kind in ("playbooks", "workflows") and child.suffix != ".md":
-                continue
-            elif not stat.S_ISREG(st.st_mode):
-                fail(ValueError(f"expected regular file: {child}"))
-            else:
-                yield rel_posix, child, st
-
-    yield from recurse(r_base)
+def _excluded_asset(key, is_dir, safety=None):
+    """Return the reason to leave a .byte-stack/<kind>/ path unopened, or None."""
+    return exclusion_reason(f"{key}/_" if is_dir else key, "100644", safety)
 
 
 def _has_budget(budget):
@@ -713,132 +636,60 @@ def _has_budget(budget):
     return True
 
 
-def _resolve_repo_kind_dir(repo, kind, bmode_assets):
-    """Return .byte-stack/<kind> when present and a directory, or None if absent."""
-    cand_base = bmode_assets.checked(repo, [".byte-stack", kind])
-    if cand_base.exists() and not cand_base.is_dir():
-        raise ValueError(f"expected directory: {cand_base}")
-    return cand_base if cand_base.exists() else None
-
-
-def _read_catalog_markdown(kind, key, path, st, bundled, bmode_assets, budget, add_diag):
-    """Read a bounded Markdown catalog head and return (trigger, head_truncated), or None."""
-    head_truncated = False
-    try:
-        read_cap = min(CATALOG_HEAD_BYTES, budget["bytes_remaining"])
-        raw = _read_unbuffered(path, read_cap)
-        budget["files_read"] += 1
-        budget["bytes_remaining"] -= len(raw)
-        head_truncated = len(raw) < st.st_size
-        if head_truncated and read_cap < CATALOG_HEAD_BYTES:
-            budget["truncated"]["bytes"] = True
-        if b"\x00" in raw:
-            budget["bump"]("binary")
-            return None
-        parse_raw = _drop_unfinished_line(raw, head_truncated)
-        if head_truncated and not parse_raw:
-            budget["truncated"]["bytes"] = True
-            add_diag(kind, f"trigger not established within first {len(raw)} bytes: {path}")
-            return None
-        trigger, _ = _inspect_markdown_head(parse_raw.decode("utf-8"), path, bmode_assets)
-    except (OSError, ValueError) as err:
-        if head_truncated:
-            budget["truncated"]["bytes"] = True
-        msg = str(err)
-        add_diag(kind, msg if str(path) in msg else f"{msg}: {path}")
-        return None
-
-    if kind == "playbooks" and not trigger:
-        trigger = bundled[key]["trigger"] if key in bundled else ""
-    if kind == "playbooks" and not trigger:
-        if head_truncated:
-            budget["truncated"]["bytes"] = True
-        suffix = f" within first {len(raw)} bytes" if head_truncated else ""
-        add_diag(kind, f"missing 'Use when: ' description{suffix}: {path}")
-        return None
-    return trigger, head_truncated
-
-
-def _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budget, add_diag):
-    """Validate and inspect one repo .byte-stack/ file, returning its catalog record or None."""
-    try:
-        bmode_assets.validate_key(kind, key)
-    except ValueError as err:
-        add_diag(kind, err)
-        return None
+def _load_within_budget(path, markdown, budget):
+    """Load a repo asset for `catalog`: at most the head of a Markdown file, and nothing once the budget is spent."""
     if not _has_budget(budget):
         return None
-    if kind != "scripts" and path.suffix == ".md":
-        parsed = _read_catalog_markdown(kind, key, path, st, bundled, bmode_assets, budget, add_diag)
-        if parsed is None:
-            return None
-        trigger, head_truncated = parsed
-    else:
-        try:
-            with path.open("rb", buffering=0):
-                pass
-            budget["files_read"] += 1
-        except (OSError, ValueError) as err:
-            msg = str(err)
-            add_diag(kind, msg if str(path) in msg else f"{msg}: {path}")
-            return None
-        trigger, head_truncated = "", False
-    entry = {
-        "key": key, "origin": "repo", "overrides_bundled": key in bundled,
-        "repo_path": f".byte-stack/{kind}/{key}", "trigger": trigger,
-    }
-    if head_truncated:
-        entry["truncated"] = True
-    return entry
+    read_cap = min(CATALOG_HEAD_BYTES, budget["bytes_remaining"]) if markdown else 0
+    size = path.lstat().st_size if markdown else 0
+    raw = _read_unbuffered(path, read_cap)
+    budget["files_read"] += 1
+    budget["bytes_remaining"] -= len(raw)
+    head_truncated = len(raw) < size
+    if head_truncated and read_cap < CATALOG_HEAD_BYTES:
+        budget["truncated"]["bytes"] = True
+    if b"\x00" in raw:
+        budget["bump"]("binary")
+        return None
+    return raw, head_truncated
 
 
-def _collect_repo_kind_items(repo, kind, bundled, bmode_assets, safety, budget, note_excl, add_diag):
-    """Walk .byte-stack/<kind>/ and return {key: entry} for valid repo items."""
-    try:
-        r_base = _resolve_repo_kind_dir(repo, kind, bmode_assets)
-    except (OSError, ValueError) as err:
-        add_diag(kind, err)
-        return {}
-    if r_base is None:
-        return {}
-    repo_items = {}
-    for key, path, st in _walk_repo_kind_dir(
-        r_base, kind, safety=safety, on_excl=note_excl, on_error=lambda err, k=kind: add_diag(k, err)
-    ):
-        entry = _inspect_repo_catalog_entry(kind, key, path, st, bundled, bmode_assets, budget, add_diag)
-        if entry is not None:
-            repo_items[key] = entry
-    return repo_items
-
-
-def _merge_kind_catalog(bundled, repo_items):
-    """Combine bundled and repo catalog items for one asset kind in sorted key order."""
-    return [
-        repo_items[k] if k in repo_items else {
-            "key": bundled[k]["key"], "origin": "bundled", "overrides_bundled": False, "trigger": bundled[k]["trigger"],
-        }
-        for k in sorted(set(bundled) | set(repo_items))
-    ]
+def _inventory_entry(kind, key, entry, bundled):
+    in_repo = entry["source"] == "repo"
+    item = {"key": key, "origin": entry["source"], "overrides_bundled": in_repo and key in bundled, "trigger": entry["trigger"]}
+    if in_repo:
+        item["repo_path"] = f".byte-stack/{kind}/{key}"
+    if entry["truncated"]:
+        item["truncated"] = True
+    return item
 
 
 def collect_byte_stack_inventory(repo, bmode_dir, bmode_assets, safety, budget, excluded_paths):
     """Inspect bundled and repo .byte-stack catalogs with exclusions, shared budget, and strict checks."""
-    bundled_all, catalog_out, diagnostics = read_bundled_catalog(bmode_assets, bmode_dir), {}, []
+    catalog_out, diagnostics = {}, []
 
-    def add_diag(kind, message):
-        diagnostics.append({"kind": kind, "message": str(message), "scope": "byte_stack"})
-
-    def note_excl(repo_rel, reason):
-        if repo_rel not in excluded_paths:
-            excluded_paths.add(repo_rel)
-            budget["bump"](reason)
+    def load(path, markdown):
+        return _load_within_budget(path, markdown, budget)
 
     for kind in bmode_assets.KINDS:
-        bundled = bundled_all[kind]
-        repo_items = _collect_repo_kind_items(
-            repo, kind, bundled, bmode_assets, safety, budget, note_excl, add_diag
-        )
-        catalog_out[kind] = _merge_kind_catalog(bundled, repo_items)
+        def skip(key, is_dir, kind=kind):
+            reason, repo_rel = _excluded_asset(key, is_dir, safety), f".byte-stack/{kind}/{key}"
+            if reason is not None and repo_rel not in excluded_paths:
+                excluded_paths.add(repo_rel)
+                budget["bump"](reason)
+            return reason is not None
+
+        bundled, broken = bmode_assets.catalog(None, kind, bmode_dir)
+        entries, messages = bundled, []
+        try:
+            entries, broken = bmode_assets.catalog(repo, kind, bmode_dir, skip=skip, load=load)
+        except (OSError, ValueError) as err:
+            messages.append(str(err))
+        messages += [f"{item['reason']}: {item['name']}" for item in broken]
+        if any(item["truncated"] for item in broken):
+            budget["truncated"]["bytes"] = True
+        diagnostics += [{"kind": kind, "message": message, "scope": "byte_stack"} for message in messages]
+        catalog_out[kind] = [_inventory_entry(kind, key, entry, bundled) for key, entry in sorted(entries.items())]
 
     diagnostics.sort(key=lambda d: (d["scope"], d["kind"], d["message"]))
     return catalog_out, diagnostics
@@ -1184,48 +1035,25 @@ def validate_candidates_envelope(data, repo, tracked_map, bmode_assets, bmode_ca
     return errors
 
 
+def _dedupe_entry(kind, key, entry, bmode_assets):
+    path, title, trigger = entry["path"], entry["title"], entry["trigger"]
+    sha = bmode_assets.sha256_file(path) if path.stat().st_size <= MAX_CONTENT_BYTES else None
+    return {"origin": entry["source"], "kind": kind, "key": key, "trigger": trigger, "title": title, "content_sha256": sha, "tokens": _catalog_tokens(kind, title, trigger)}
+
+
 def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, safety):
     """Collect bundled entries, repo .byte-stack entries, and steering lines/tokens."""
-    bundled_by_kind = read_bundled_catalog(bmode_assets, bmode_dir)
-    catalog_entries = [entry for entries in bundled_by_kind.values() for entry in entries.values()]
-    skipped_catalog = []
-
+    bundled_by_kind, catalog_entries, broken_assets = {}, [], []
     for kind in bmode_assets.KINDS:
-        r_base = bmode_assets.checked(repo, [".byte-stack", kind])
-        if not r_base.exists():
-            continue
-        if not r_base.is_dir():
-            raise DiagnosticError(f"expected directory: {r_base}")
-        for key, path, st in _walk_repo_kind_dir(r_base, kind):
-            is_md = kind != "scripts" and path.suffix == ".md"
-            if is_md and st.st_size > CATALOG_HEAD_BYTES:
-                try:
-                    origin, _ = bmode_assets.resolve(repo, kind, key, bmode_dir)
-                except (OSError, ValueError, KeyError):
-                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
-                    continue
-                if origin != "repo":
-                    skipped_catalog.append(f".byte-stack/{kind}/{key}")
-                    continue
-            sha, trigger, title = None, "", ""
-            if st.st_size <= MAX_CONTENT_BYTES:
-                raw = path.read_bytes()
-                sha, head = hashlib.sha256(raw).hexdigest(), raw[:CATALOG_HEAD_BYTES]
-            else:
-                head = _read_unbuffered(path, CATALOG_HEAD_BYTES)
-            if is_md and b"\x00" not in head:
-                head_txt = head.decode("utf-8", errors="replace")
-                try:
-                    trigger, title = _inspect_markdown_head(head_txt, path, bmode_assets)
-                except ValueError:
-                    title = _extract_h1(head_txt)
-                if not trigger and st.st_size > CATALOG_HEAD_BYTES:
-                    try:
-                        trigger = bmode_assets.inspect_file(path, kind)
-                    except (OSError, ValueError):
-                        skipped_catalog.append(f".byte-stack/{kind}/{key}")
-                        continue
-            catalog_entries.append({"origin": "repo", "kind": kind, "key": key, "trigger": trigger, "title": title, "content_sha256": sha, "tokens": _catalog_tokens(kind, title, trigger)})
+        bundled, _ = bmode_assets.catalog(None, kind, bmode_dir)
+        entries, broken = bmode_assets.catalog(
+            repo, kind, bmode_dir, skip=lambda key, is_dir: _excluded_asset(key, is_dir) is not None
+        )
+        bundled_by_kind[kind] = bundled
+        in_repo = {key: entry for key, entry in entries.items() if entry["source"] == "repo"}
+        # A bundled asset stays a dedupe source when a repo file replaces it.
+        catalog_entries += [_dedupe_entry(kind, key, entry, bmode_assets) for group in (bundled, in_repo) for key, entry in group.items()]
+        broken_assets += broken
 
     steering_lines, steering_sources, skipped_steering = set(), [], []
     for rel_path, mode in sorted(tracked_map.items()):
@@ -1258,7 +1086,7 @@ def build_dedupe_context(repo, tracked_map, bmode_dir, bmode_assets, safety):
 
     return {
         "bundled": bundled_by_kind, "catalog_entries": catalog_entries,
-        "skipped_catalog": sorted(skipped_catalog),
+        "broken_assets": sorted(broken_assets, key=lambda item: item["name"]),
         "skipped_steering": sorted(skipped_steering),
         "steering_lines": steering_lines, "steering_sources": steering_sources,
     }
@@ -1271,7 +1099,7 @@ def _token_similarity(tokens_a, tokens_b):
     return shared, shared / len(tokens_a | tokens_b), shared / min(len(tokens_a), len(tokens_b))
 
 
-def evaluate_dedupe(candidate, exists, is_identical, rendered_bytes, rendered_text, ctx, ref_trigger=""):
+def evaluate_dedupe(candidate, exists, is_identical, rendered_bytes, ctx, ref_trigger="", ref_title=""):
     """Compute explicit dedupe verdict, reason, blocking flags, and scoped similar_to warnings."""
     kind, key, cid = candidate["kind"], candidate["key"], candidate["id"]
     flags, reasons = [], []
@@ -1295,10 +1123,7 @@ def evaluate_dedupe(candidate, exists, is_identical, rendered_bytes, rendered_te
         reasons.append(f"{matched_verbatim}/{len(cand_lines)} ({int(round(steering_ratio * 100))}%) of lines occur verbatim in steering files")
 
     cand_trigger = _normalize_title_or_trigger(candidate["payload"].get("use_when", "") if kind in ("playbooks", "workflows") else ref_trigger)
-    cand_title = (
-        _normalize_title_or_trigger(candidate["payload"].get("title", "")) if kind in ("playbooks", "workflows")
-        else (_normalize_title_or_trigger(_extract_h1(rendered_text)) if kind == "references" and rendered_text else "")
-    )
+    cand_title = _normalize_title_or_trigger(candidate["payload"].get("title", "") if kind in ("playbooks", "workflows") else ref_title)
     cand_sha = hashlib.sha256(rendered_bytes).hexdigest() if rendered_bytes is not None else None
 
     for entry in ctx["catalog_entries"]:
@@ -1394,7 +1219,7 @@ def _plan_candidate(cand, repo, bmode_assets, safety, capture_py, dedupe_ctx, up
             return 2, None, f"capture_playbook.py returned non-JSON: {err}"
 
         status, plan_code = cap_res["status"], proc.returncode
-        dedupe = evaluate_dedupe(cand, status != "create", status == "unchanged", None, None, dedupe_ctx)
+        dedupe = evaluate_dedupe(cand, status != "create", status == "unchanged", None, dedupe_ctx)
         diff, plan_reason = cap_res.get("diff", ""), cap_res.get("reason", "")
         will_write = status in ("create", "update", "force-overwrite") and plan_code == 0
         if status != "unchanged":
@@ -1421,8 +1246,8 @@ def _plan_candidate(cand, repo, bmode_assets, safety, capture_py, dedupe_ctx, up
     rendered = _normalize_lf(cand["content"])
     rendered_bytes = rendered.encode("utf-8")
     exists, is_identical = existing_bytes is not None, existing_bytes == rendered_bytes
-    ref_trigger = _inspect_markdown_head(rendered, key, bmode_assets)[0] if kind == "references" else ""
-    dedupe = evaluate_dedupe(cand, exists, is_identical, rendered_bytes, rendered, dedupe_ctx, ref_trigger)
+    ref_trigger, ref_title = bmode_assets.parse_markdown(rendered, key) if kind == "references" else ("", "")
+    dedupe = evaluate_dedupe(cand, exists, is_identical, rendered_bytes, dedupe_ctx, ref_trigger, ref_title)
     existing_norm = existing_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n") if exists else ""
     diff = _unified_diff(existing_norm, rendered, target_rel, exists)
     line_endings_only = exists and not is_identical and existing_norm == rendered
@@ -1448,7 +1273,7 @@ def _plan_candidate(cand, repo, bmode_assets, safety, capture_py, dedupe_ctx, up
         **base_plan, "content_sha256": hashlib.sha256(rendered_bytes).hexdigest(), "dedupe_flags": dedupe["dedupe_flags"],
         "diff": diff, "executable": cand.get("executable", False), "expected_bytes": existing_bytes, "parts": parts,
         "reason": plan_reason, "rendered": rendered, "similar_to": dedupe["similar_to"], "status": status,
-        "title": _extract_h1(rendered) if kind == "references" else "", "trigger": ref_trigger, "verdict": dedupe["verdict"],
+        "title": ref_title, "trigger": ref_trigger, "verdict": dedupe["verdict"],
         "verdict_reason": verdict_reason, "will_write": will_write,
     }, None
 
@@ -1578,7 +1403,7 @@ def cmd_write(args):
 
     exit_code = 3 if had_conflict else 0
     skipped_steering = dedupe_ctx["skipped_steering"]
-    skipped_catalog = dedupe_ctx["skipped_catalog"]
+    broken_assets = dedupe_ctx["broken_assets"]
     if args.json:
         payload = {
             "dry_run": args.dry_run, "results": results, "schema_version": SCHEMA_VERSION,
@@ -1586,8 +1411,8 @@ def cmd_write(args):
         }
         if skipped_steering:
             payload["skipped_steering_files"] = skipped_steering
-        if skipped_catalog:
-            payload["skipped_catalog_entries"] = skipped_catalog
+        if broken_assets:
+            payload["skipped_catalog_entries"] = [item["name"] for item in broken_assets]
         _emit(payload, sanitizer, as_json=True)
     else:
         clean_results, out_lines, prefix = _sanitize_value(results, sanitizer), [], ("dry-run " if args.dry_run else "")
@@ -1601,10 +1426,7 @@ def cmd_write(args):
             label = "skipped steering file" if len(skipped_steering) == 1 else "skipped steering files"
             safe_steering = [p.replace("\r", " ").replace("\n", " ") for p in skipped_steering]
             out_lines.append(f"warning: {label}: " + ", ".join(safe_steering))
-        if skipped_catalog:
-            label = "skipped catalog entry" if len(skipped_catalog) == 1 else "skipped catalog entries"
-            safe_catalog = [p.replace("\r", " ").replace("\n", " ") for p in skipped_catalog]
-            out_lines.append(f"warning: {label}: " + ", ".join(safe_catalog))
+        out_lines += [f"warning: skipped {item['name']}: {item['reason']}" for item in broken_assets]
         if out_lines:
             _emit("\n".join(out_lines), sanitizer)
     return exit_code

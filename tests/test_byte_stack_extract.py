@@ -2195,6 +2195,70 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertEqual(dup_out["results"][0]["verdict"], "duplicates-catalog")
         self.assertEqual(dup_out["results"][0]["status"], "conflict")
 
+    def test_broken_catalog_files_are_never_duplicates(self):
+        ref_dir = self.local / "references"
+        ref_dir.mkdir(parents=True)
+        existing = ref_dir / "existing.md"
+        raw = json.dumps(envelope(make_reference_candidate(key="fresh.md", content="# Release guide\n\nCheck the tags.\n")))
+        write = ("write", "--stdin", "--dry-run")
+
+        # Control: a good file with the same title is a duplicate.
+        existing.write_text("# Release guide\n\nOther text.\n", encoding="utf-8")
+        good = json.loads(self.extract(*write, "--json", code=3, stdin_text=raw).stdout)
+        self.assertEqual(good["results"][0]["verdict"], "duplicates-catalog")
+        self.assertNotIn("skipped_catalog_entries", good)
+
+        for broken in ("---\nkind: references\n# Release guide\n", '---\nuse-when: "a"\n---\n# Release guide\n\nUse when: b\n'):
+            with self.subTest(broken=broken):
+                existing.write_text(broken, encoding="utf-8")
+                self.assets("resolve", "references", "existing.md", code=2)
+                out = json.loads(self.extract(*write, "--json", stdin_text=raw).stdout)
+                self.assertEqual(out["results"][0]["verdict"], "new")
+                self.assertEqual(out["skipped_catalog_entries"], [".byte-stack/references/existing.md"])
+        text = self.extract(*write, stdin_text=raw).stdout
+        self.assertIn("warning: skipped .byte-stack/references/existing.md: conflicting trigger descriptions", text)
+
+        # The path of a broken file is still taken.
+        (ref_dir / "fresh.md").write_text("---\nnot closed\n", encoding="utf-8")
+        taken = json.loads(self.extract("write", "--stdin", "--approve", "references/fresh.md", "--json", code=3, stdin_text=raw).stdout)
+        self.assertEqual((taken["results"][0]["verdict"], taken["results"][0]["status"]), ("exists-differs", "conflict"))
+        self.assertEqual((ref_dir / "fresh.md").read_text(encoding="utf-8"), "---\nnot closed\n")
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can open a file without read permission")
+    def test_inventory_never_opens_the_files_it_refuses(self):
+        # Opening one of these files fails, so an attempt shows up as a "Permission denied" diagnostic.
+        ref_dir = self.local / "references"
+        names = ("locked.md", "credentials.md", "deploy.key", "notes.local.md", "vendor/guide.md")
+        for name in names:
+            path = ref_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Locked\n", encoding="utf-8")
+            path.chmod(0)
+        pipe = self.temp / "pipe"
+        os.mkfifo(pipe)
+        (ref_dir / "link.md").symlink_to(pipe)  # opening it would wait for a writer
+
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertEqual([d["message"] for d in data["diagnostics"]], [
+            "Permission denied: .byte-stack/references/locked.md",
+            "symlink in asset path: .byte-stack/references/link.md",
+        ])
+        self.assertEqual({k: data["exclusions"][k] for k in ("secret_file", "machine_local", "vendored_or_build")},
+                         {"secret_file": 2, "machine_local": 1, "vendored_or_build": 1})
+
+        # Once the file limit is reached, it doesn't open the last one either.
+        limited = json.loads(self.extract("inventory", "--max-files", "1").stdout)
+        self.assertEqual(limited["summary"]["files_read"], 1)
+        self.assertEqual([d["message"] for d in limited["diagnostics"]], ["symlink in asset path: .byte-stack/references/link.md"])
+
+    def test_inventory_leaves_out_a_bundled_key_that_a_broken_repo_file_hides(self):
+        override = self.local / "playbooks/investigation.md"
+        override.parent.mkdir(parents=True)
+        override.write_text("", encoding="utf-8")
+        data = json.loads(self.extract("inventory").stdout)
+        self.assertFalse(any(e["key"] == "investigation.md" for e in data["byte_stack"]["playbooks"]))
+        self.assertEqual([d["message"] for d in data["diagnostics"]], ["empty asset: .byte-stack/playbooks/investigation.md"])
+
     def test_write_reports_skipped_steering_files_in_text_and_json(self):
         cand = make_reference_candidate(key="steering-diag.md", content="# Steering diag\n\nNormal convention.\n")
         raw_cand = json.dumps(envelope(cand))
