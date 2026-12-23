@@ -1556,7 +1556,7 @@ class ReviewWordsTests(unittest.TestCase):
         passage = found[0]
         if "\n" not in passage:
             return {word.strip() for word in passage.split("|")}
-        return set(re.findall(r"^(?:- )?`?(\w+)`?: ", passage, re.MULTILINE))
+        return set(re.findall(r"^\s*(?:[-*] )?`?([\w-]+)`?: ", passage, re.MULTILINE))
 
     def test_review_loop_and_reviewer_brief_use_the_same_words(self):
         loop = BYTE_STACK_SKILLS / "review-loop/SKILL.md"
@@ -1581,6 +1581,11 @@ class ReviewWordsTests(unittest.TestCase):
             for name, found in others:
                 with self.subTest(kind=kind, file=name):
                     self.assertEqual(found, source[1])
+        agreed = re.findall(r"^`<verdict>` is the agreed ([^\n]+)$", loop.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual(len(agreed), 1, "expected one line that says what `<verdict>` is")
+        shipped = set(re.findall(r"`([^`]+)`", agreed[0]))
+        self.assertTrue(shipped, "the PR line names no verdict")
+        self.assertLessEqual(shipped, self.words(brief, r"^\*\*Verdict:\*\* ([^\n]+)$"))
 
 
 class PlaybookMetadataTests(unittest.TestCase):
