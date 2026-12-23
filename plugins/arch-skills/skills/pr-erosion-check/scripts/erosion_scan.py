@@ -20,6 +20,7 @@ Usage:
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -31,8 +32,17 @@ import _diff_signals
 import _scope
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        """Name the option, but not the value that argparse can put in its message."""
+        if not re.fullmatch(r"argument --[a-z-]+: (expected one argument|not allowed with argument --[a-z-]+)", message):
+            option = re.match(r"argument (--[a-z-]+): ", message)
+            message = f"{option[1]} takes no value" if option else "an argument is not an option of this command"
+        super().error(message)
+
+
 def build_parser():
-    ap = argparse.ArgumentParser(
+    ap = Parser(
         prog="erosion_scan.py",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -68,7 +78,7 @@ def read_input(option, name):
 def run(a):
     repo = Path(a.repo or ".").resolve()
     if not repo.is_dir():
-        raise _diff_reader.ScanError(f"repo directory not found: {a.repo}")
+        raise _diff_reader.ScanError("the --repo value is not a folder")
     body = _diff_reader.text_of(read_input("--body", a.body)) if a.body else ""
     unread = []
     saved = a.diff is not None
@@ -76,10 +86,12 @@ def run(a):
         branch = a.branch or ""
         files, unread = _diff_reader.read_saved(read_input("--diff", a.diff))
     else:
+        _diff_reader.run_git(repo, "rev-parse", "--git-dir", hint=(
+            "Check that the --repo folder is a Git repository. Run git status in it to see why Git can't open it"))
         branch = a.branch
         if branch is None:
             branch = _diff_reader.text_of(_diff_reader.run_git(repo, "branch", "--show-current")).strip()
-        files = _diff_reader.read_range(repo, f"{a.base}...HEAD")
+        files = _diff_reader.read_range(repo, a.base)
 
     paths = sorted({f["path"] for f in files})
     has_repo = bool(a.repo) or not saved  # the current folder may be another project than the one of a saved diff

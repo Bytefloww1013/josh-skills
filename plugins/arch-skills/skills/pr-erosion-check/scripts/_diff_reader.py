@@ -30,16 +30,15 @@ class ScanError(Exception):
         self.code = code
 
 
-def run_git(repo, *args):
-    """The stdout of a Git command as bytes."""
-    step = f"git {args[0]} {args[-1]}"
+def run_git(repo, *args, hint="Run it in the --repo folder to see why"):
+    """The stdout of a Git command as bytes. An error names the step, but not its arguments or Git's own message,
+    because both can hold what the user gave. The hint says what to check."""
     try:
         res = subprocess.run(["git", *GIT_CONFIG, "-C", str(repo), *args], capture_output=True)
     except OSError as exc:
-        raise ScanError(f"{step} failed to start: {exc}")
+        raise ScanError(f"Git did not start: {exc.strerror}. Check that git is installed and on PATH")
     if res.returncode != 0:
-        detail = res.stderr.decode("utf-8", errors="replace").strip()
-        raise ScanError(f"{step} exited with status {res.returncode}" + (f": {detail}" if detail else ""), res.returncode)
+        raise ScanError(f"git {args[0]} exited with status {res.returncode}. {hint}", res.returncode)
     return res.stdout
 
 
@@ -157,9 +156,11 @@ def parse_diff(data):
     return files, unread
 
 
-def read_range(repo, diff_range):
-    """The parsed files of a Git range. Fails when the parser and Git's own list of changed files disagree."""
-    files, unread = parse_diff(run_git(repo, "diff", *DIFF_OPTIONS, diff_range))
+def read_range(repo, base):
+    """The parsed files of <base>...HEAD. Fails when the parser and Git's own list of changed files disagree."""
+    diff_range = f"{base}...HEAD"
+    files, unread = parse_diff(run_git(repo, "diff", *DIFF_OPTIONS, diff_range, hint=(
+        "Check that the --base value names a commit that shares history with HEAD")))
     names = run_git(repo, "diff", *DIFF_OPTIONS, "--name-only", "-z", diff_range).split(b"\0")
     found = {f["path"] for f in files}
     lost = [name for name in map(text_of, names) if name and name not in found]

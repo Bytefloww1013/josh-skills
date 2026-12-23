@@ -162,13 +162,13 @@ def default_adr_dirs(repo):
     return list(found.values())
 
 
-def named_dir(repo, name):
+def named_dir(repo, option, name):
     """A folder given on the command line: relative to the repo, else to the current folder."""
     if (repo / name).is_dir():
         return name
     if Path(name).is_dir():
         return str(Path(name).resolve())
-    raise ScanError(f"no folder at {name}")
+    raise ScanError(f"no folder at the {option} value. Give a path in the --repo folder or in the current folder")
 
 
 def match_docs(repo, changed, adr_dirs, rules_dirs, has_repo):
@@ -176,8 +176,8 @@ def match_docs(repo, changed, adr_dirs, rules_dirs, has_repo):
     no_defaults = not adr_dirs and not has_repo
     if no_defaults and not rules_dirs:
         return {"skipped": "no --repo given", "matching": [], "without_scope": []}
-    adr_dirs = [named_dir(repo, d) for d in adr_dirs] or ([] if no_defaults else default_adr_dirs(repo))
-    rules_dirs = [named_dir(repo, d) for d in rules_dirs]
+    adr_dirs = [named_dir(repo, "--adr-dir", d) for d in adr_dirs] or ([] if no_defaults else default_adr_dirs(repo))
+    rules_dirs = [named_dir(repo, "--rules-dir", d) for d in rules_dirs]
     if not adr_dirs and not rules_dirs:
         return {"skipped": f"no ADR folder found (checked {', '.join(DEFAULT_ADR_DIRS)})", "matching": [], "without_scope": []}
     matches, unscoped = [], []

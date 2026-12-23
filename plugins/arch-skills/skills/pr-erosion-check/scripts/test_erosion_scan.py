@@ -89,6 +89,12 @@ class ScanTestCase(unittest.TestCase):
         for word in words:
             self.assertIn(word, stderr)
 
+    def assert_fails_without_the_value(self, res, *words):
+        """Error text can reach a public review, so it names the option and not what the user gave."""
+        self.assert_fails(res, *words)
+        self.assertNotIn("SECRET", res.stderr.decode())
+        self.assertNotIn("fatal:", res.stderr.decode())
+
     def code_paths(self, data):
         return sorted(p for area in data["scope_check"]["areas"].values() for p in area["code"])
 
@@ -137,12 +143,37 @@ class ErosionScanTests(ScanTestCase):
         repo = make_repo(self.tmp / "repo")
         for option in ("--adr-dir", "--rules-dir"):
             with self.subTest(option):
-                self.assert_fails(self.run_scan("--repo", repo, option, "does/not/exist"), "does/not/exist")
+                self.assert_fails_without_the_value(self.run_scan("--repo", repo, option, "does/not/SECRET"), option)
 
     def test_unknown_base_and_missing_body_exit_nonzero(self):
         repo = make_repo(self.tmp / "repo")
-        self.assert_fails(self.run_scan("--repo", repo, "--base", "nope"), "nope")
-        self.assert_fails(self.run_scan("--repo", repo, "--body", self.tmp / "nope.md"), "--body")
+        for args in ((), ("--branch", "x")):
+            self.assert_fails_without_the_value(self.run_scan("--repo", repo, "--base", "SECRET", *args), "--base")
+        self.assert_fails_without_the_value(self.run_scan("--repo", repo, "--body", self.tmp / "SECRET.md"), "--body")
+
+    def test_unusable_repo_names_the_option(self):
+        plain = self.tmp / "SECRET"
+        self.assert_fails_without_the_value(self.run_scan("--repo", plain), "--repo")
+        plain.mkdir()
+        for args in ((), ("--branch", "x")):
+            res = self.run_scan("--repo", plain, *args)
+            self.assert_fails_without_the_value(res, "--repo")
+            self.assertNotIn("--base", res.stderr.decode())
+
+    def test_usage_errors_do_not_print_the_value(self):
+        for args, words in ((("--nope=SECRET",), ()), (("SECRET",), ()), (("--b=SECRET",), ()), (("--json=SECRET",), ("--json",)),
+                            (("--issue",), ("--issue", "expected one argument")), (("--diff", "-", "--base", "SECRET"), ("--diff", "--base"))):
+            with self.subTest(args):
+                res = self.run_scan(*args)
+                self.assertEqual(res.returncode, 2)
+                self.assert_fails_without_the_value(res)
+                error = res.stderr.decode().split("error: ")[1]
+                for word in words:
+                    self.assertIn(word, error)
+
+    def test_missing_git_is_named(self):
+        res = self.run_scan("--repo", make_repo(self.tmp / "repo"), env={"PATH": str(self.tmp)})
+        self.assert_fails(res, "Git", "PATH")
 
     def test_empty_change_exits_zero(self):
         data = self.scan("--repo", make_repo(self.tmp / "repo"), "--base", "HEAD")
