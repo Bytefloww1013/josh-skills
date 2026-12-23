@@ -173,11 +173,8 @@ def build_synthetic_plugin(base: Path, *, source_mode: bool = False) -> tuple[Pa
             "        self.assertTrue(True)\n",
             encoding="utf-8",
         )
-        (repo / ".github/workflows").mkdir(parents=True)
-        (repo / ".github/workflows/byte-stack-release.yml").write_text(
-            "          test_sample\n",
-            encoding="utf-8",
-        )
+        (repo / "scripts").mkdir()
+        (repo / "scripts/verify.sh").write_text("echo tests/test_sample.py\n", encoding="utf-8")
         assert git_cmd(repo, "init", "-q").returncode == 0
         assert git_cmd(repo, "add", "-A").returncode == 0
         assert git_cmd(repo, "commit", "-qm", "init").returncode == 0
@@ -1571,35 +1568,35 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertFalse((plugin / "skills/alpha/references/orphan.md").exists())
         self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "applied")
 
-    def test_empty_workflow_and_unrunnable_tests_never_label_removed(self):
-        repo, plugin = build_synthetic_plugin(self.tmp / "nowf", source_mode=True)
-        wf = repo / ".github/workflows/byte-stack-release.yml"
-        orig_wf = wf.read_text(encoding="utf-8")
-        wf.write_text("name: empty\n", encoding="utf-8")
+    def test_empty_test_list_and_unrunnable_tests_never_label_removed(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "nolist", source_mode=True)
+        verify = repo / "scripts/verify.sh"
+        orig_verify = verify.read_text(encoding="utf-8")
+        verify.write_text("exit 0\n", encoding="utf-8")
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
-        self.assertEqual(git_cmd(repo, "commit", "-qm", "empty wf").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "empty test list").returncode, 0)
         script = plugin / "skills/audit/scripts/audit.py"
-        r1 = self.tmp / "nowf-plan"
+        r1 = self.tmp / "nolist-plan"
         res_plan = run_audit(script, "plan", "alpha", "--approve", "--out", str(r1))
         self.assertEqual(res_plan.returncode, 2)
         self.assertIn("tests could not run", res_plan.stderr)
 
-        # Restore workflow for plan, empty it before apply -> apply refuses.
-        wf.write_text(orig_wf, encoding="utf-8")
-        self.assertEqual(git_cmd(repo, "commit", "-qam", "restore wf").returncode, 0)
-        r2 = self.tmp / "nowf-apply"
+        # Restore the script for plan, empty it before apply -> apply refuses.
+        verify.write_text(orig_verify, encoding="utf-8")
+        self.assertEqual(git_cmd(repo, "commit", "-qam", "restore verify").returncode, 0)
+        r2 = self.tmp / "nolist-apply"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(r2)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(r2)).returncode, 0)
         (r2 / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
-        wf.write_text("name: empty\n", encoding="utf-8")
+        verify.write_text("exit 0\n", encoding="utf-8")
         res_apply = run_audit(script, "apply", str(r2))
         self.assertEqual(res_apply.returncode, 2)
         self.assertIn("tests could not run", res_apply.stderr)
 
-        # Empty workflow after apply -> settle treats as failure, reverts, and never labels removed.
-        wf.write_text(orig_wf, encoding="utf-8")
+        # Empty test list after apply -> settle treats as failure, reverts, and never labels removed.
+        verify.write_text(orig_verify, encoding="utf-8")
         self.assertEqual(run_audit(script, "apply", str(r2)).returncode, 0)
-        wf.write_text("name: empty\n", encoding="utf-8")
+        verify.write_text("exit 0\n", encoding="utf-8")
         res_settle = run_audit(script, "settle", str(r2))
         self.assertEqual(res_settle.returncode, 0, res_settle.stderr)
         adata = json.loads((r2 / "apply.json").read_text(encoding="utf-8"))
@@ -1612,8 +1609,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertFalse(any(f["removal_label"] == "removed" for f in fdata["findings"]))
 
         # Empty tests-before.log refuses apply, and emptying it after apply makes settle revert.
-        r3 = self.tmp / "nowf-empty-before"
-        wf.write_text(orig_wf, encoding="utf-8")
+        r3 = self.tmp / "nolist-empty-before"
+        verify.write_text(orig_verify, encoding="utf-8")
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(r3)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(r3)).returncode, 0)
         (r3 / "tests-before.log").write_text("", encoding="utf-8")
