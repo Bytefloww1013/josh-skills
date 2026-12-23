@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.8.4
+
+- Remove the shell half of the report gate. <!-- #219 -->
+
 ## 1.8.3
 
 - Find the worktree root when a Git hook sets GIT_DIR. <!-- #215 -->
