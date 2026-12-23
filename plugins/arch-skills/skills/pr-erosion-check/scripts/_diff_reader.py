@@ -9,15 +9,21 @@ import subprocess
 GIT_CONFIG = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false")
 DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
                 "--find-renames", "--submodule=short", "--ignore-submodules=none")
-HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
 ESCAPED = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 
 # The header lines of one file, as groups in the order in which Git prints them.
 HEADER = re.compile(rb"(old mode \d)|((?:new|new file|deleted file) mode \d)|((?:dis)?similarity index \d)|"
                     rb"((?:rename|copy) from )|((?:rename|copy) to )|(index [0-9a-f]+\.\.)")
+# Header lines that never come last in a file's part of the diff, each with what the next line must match.
+NEXT = tuple((re.compile(line), re.compile(after)) for line, after in (
+    (rb"diff --git |(?:old|new file|deleted file) mode \d|(?:dis)?similarity index \d|(?:rename|copy) from |index \S+ \d+$",
+     HEADER.pattern + rb"|--- |Binary files |GIT binary patch"),
+    (rb"--- ", rb"\+\+\+ "),
+    (rb"\+\+\+ ", HUNK.pattern)))
 # Lines after which `git log -p`, `git format-patch` and diff.submodule=log print text that is not part of a file's diff.
-NEW_TEXT = re.compile(rb"(From|commit) [0-9a-f]{40,64}( |$)|Submodule ")
+NEW_TEXT = re.compile(rb"From [0-9a-f]{40,64}( |$)|commit [0-9a-f]{4,64}( |$)|Submodule |(Interdiff|Range-diff)\b")
 MAIL_END = re.compile(rb"--\s*$|-{14}\d+\.\d")  # the signature, or the MIME boundary with Git's version
 
 BAD_HUNK = "the hunk at line {}, which is longer or shorter than its header says"
@@ -70,16 +76,22 @@ def header_path(names):
     return m[1] if m else None
 
 
+def next_header(line):
+    """What the line after this header line must match, or None when this one can be the last."""
+    return next((after for first, after in NEXT if first.match(line)), None)
+
+
 def parse_diff(data):
     """Parse the bytes of a `git diff`. Returns the files and a list of the parts that it could not read.
 
     The hunk lengths tell content from headers, so a deleted `-- x` (printed as `--- x`) stays content.
     """
     files, unread = [], []
-    cur, old_left, new_left, new_ln = None, 0, 0, 0
+    cur, old_left, new_left = None, 0, 0
+    old_ln, new_ln = 0, 0  # the place in the old and the new version of the current file
     hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
     step = 0  # the HEADER group of the current file's last header line
-    named = False  # the last line was `+++ x`, so a hunk header must follow
+    following = None  # what this line must match, after a header line that never comes last
     skip = False  # these lines are not part of a diff, or are already in unread
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
@@ -101,6 +113,7 @@ def parse_diff(data):
                     cur["removed"].append(text_of(raw[1:]))
                 old_left -= old
                 new_left -= new
+                old_ln += old
                 new_ln += new
                 continue
             unread.append(BAD_HUNK.format(hunk_ln))
@@ -108,23 +121,30 @@ def parse_diff(data):
             skip = True
 
         m = HUNK.match(raw)
-        if named and not m:
+        if following and not following.match(raw):
             unread.append(NO_HUNK.format(number - 1))
             skip = True
-        named = False
+        following = None
         content = mark in (b"+", b"-", b" ")
         if NEW_TEXT.match(raw):
             cur, skip = None, True
         elif raw.startswith(b"diff --git "):
             cur = {"path": header_path(raw[11:]), "line": number, "added": [], "removed": [], "deleted": False}
             files.append(cur)
-            hunk_ln, step, skip = 0, 0, False
+            old_ln, new_ln, hunk_ln, step, skip = 0, 0, 0, 0, False
+            following = next_header(raw)
         elif raw.startswith((b"diff --cc ", b"diff --combined ")):
             unread.append(f"the merge diff at line {number}")
             cur, skip = None, True
         elif cur and m:
-            old_left, new_ln, new_left = int(m[1] or 1), int(m[2]), int(m[3] or 1)
-            hunk_ln, skip = number, False
+            old_at, old_count, new_at, new_count = (int(n or 1) for n in m.groups())
+            old_at, new_at = old_at + (not old_count), new_at + (not new_count)  # a side without lines names the line before
+            if old_at < old_ln or new_at < new_ln:
+                unread.append(NO_FILE.format(number))  # hunks only go forward, so this one is from another file
+                cur, skip = None, True
+            else:
+                old_ln, old_left, new_ln, new_left = old_at, old_count, new_at, new_count
+                hunk_ln, skip = number, False
         elif cur and hunk_ln and raw.startswith(b"--- ") and lines[number:number + 1] and lines[number].startswith(b"+++ "):
             cur, skip = None, False  # the next file, without its `diff --git` line
         elif skip or mark in (b"", b"\\"):
@@ -143,19 +163,19 @@ def parse_diff(data):
                 unread.append(BAD_HUNK.format(hunk_ln) if content else NO_HUNK.format(number - 1))
             skip = True
         elif h:
-            step = h.lastindex
+            step, following = h.lastindex, next_header(raw)
             if raw.startswith(b"deleted"):
                 cur["deleted"] = True
             elif step == 5:
                 cur["path"] = unquote(raw.split(b" to ", 1)[1])
-        elif raw.startswith(b"+++ "):
-            named = True
-        elif (content or raw.startswith(b"@@")) and not raw.startswith(b"--- "):
+        elif raw.startswith((b"--- ", b"+++ ")):
+            following = next_header(raw)
+        elif content or raw.startswith(b"@@"):
             unread.append(NO_HUNK.format(number - 1))
             skip = True
     if old_left > 0 or new_left > 0:
         unread.append(BAD_HUNK.format(hunk_ln))
-    elif named:
+    elif following:
         unread.append(NO_HUNK.format(len(lines)))
     for f in files:
         if f["path"] is None:

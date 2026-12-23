@@ -154,6 +154,10 @@ class ErosionScanTests(ScanTestCase):
     def test_unusable_repo_names_the_option(self):
         plain = self.tmp / "SECRET"
         self.assert_fails_without_the_value(self.run_scan("--repo", plain), "--repo")
+        self.assert_fails_without_the_value(self.run_scan("--repo", "SECRET" * 50), "--repo")
+        repo = make_repo(self.tmp / "repo")
+        for option in ("--adr-dir", "--rules-dir"):
+            self.assert_fails_without_the_value(self.run_scan("--repo", repo, option, "SECRET" * 50), option)
         plain.mkdir()
         for args in ((), ("--branch", "x")):
             res = self.run_scan("--repo", plain, *args)
@@ -161,7 +165,8 @@ class ErosionScanTests(ScanTestCase):
             self.assertNotIn("--base", res.stderr.decode())
 
     def test_usage_errors_do_not_print_the_value(self):
-        for args, words in ((("--nope=SECRET",), ()), (("SECRET",), ()), (("--b=SECRET",), ()), (("--json=SECRET",), ("--json",)),
+        for args, words in ((("--nope=SECRET",), ()), (("SECRET",), ()), (("--a=SECRET",), ("not an option",)),
+                            (("--bas=SECRET",), ("not an option",)), (("--json=SECRET",), ("--json",)),
                             (("--issue",), ("--issue", "expected one argument")), (("--diff", "-", "--base", "SECRET"), ("--diff", "--base"))):
             with self.subTest(args):
                 res = self.run_scan(*args)
@@ -355,7 +360,10 @@ class DiffFileTests(ScanTestCase):
         for folder in (plain, new):
             write(folder, {"src/a.py": "x = JobFactory()\n"})
         git(new, "init")
-        for args, reason in (((), "no --repo given"), (("--repo", plain), "Git can't open a repository"), (("--repo", new), "no commits")):
+        unpacked = self.repo / "unpacked"  # a folder that the repository around it does not track
+        write(unpacked, {"src/a.py": "x = JobFactory()\n"})
+        for args, reason in (((), "no --repo given"), (("--repo", plain), "Git can't open a repository"), (("--repo", new), "no commits"),
+                             (("--repo", unpacked), "tracks no file")):
             with self.subTest(reason):
                 data = self.scan(*args, "--diff", "-", stdin=self.diff)["diff_scan"]
                 self.assertNotIn("hotspots", data)
@@ -484,6 +492,32 @@ class DiffFileTests(ScanTestCase):
                 self.assertEqual(self.code_paths(got), ["h.py" if hunk in (before, after) else "n.py"])
                 self.assertEqual(got["diff_scan"]["size"]["removed"], int(hunk in (before, after)))
 
+    def test_cut_file_header_is_reported(self):
+        good = b"diff --git a/y.py b/y.py\nindex 1..2 100644\n--- a/y.py\n+++ b/y.py\n@@ -1 +1,2 @@\n y\n+z\n"
+        names = b"diff --git a/x.py b/x.py\n"
+        for label, head in (("file line", names), ("old name", names + b"index 1..2 100644\n--- a/x.py\n"),
+                            ("index", names + b"index 1..2 100644\n"), ("new file", names + b"new file mode 100644\n"),
+                            ("deleted file", names + b"deleted file mode 100644\n"), ("old mode", names + b"old mode 100644\n"),
+                            ("rename", names + b"similarity index 90%\nrename from w.py\n")):
+            for after in (b"", good):
+                with self.subTest(label, last=not after):
+                    unread = self.unread(head + after)
+                    self.assertEqual(len(unread), 1)
+                    self.assertRegex(unread[0], rf"line {len(head.splitlines())}\b")
+
+        with self.subTest("the rest of one file and the start of the next one"):
+            unread = self.unread(names + b"index 1..2 100644\n--- a/x.py\n" + b"".join(good.splitlines(True)[2:]))
+            self.assertRegex(" ".join(unread), r"line 3\b")
+
+    def test_hunk_of_a_lost_file_is_reported(self):
+        first = b"diff --git a/x.py b/x.py\nindex 1..2 100644\n--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n a\n+b\n@@ -9 +10,2 @@\n c\n+d\n"
+        for label, hunk in (("changed file", b"@@ -3 +3,2 @@\n e\n+f\n"), ("new file", b"@@ -0,0 +1 @@\n+f\n"),
+                            ("deleted file", b"@@ -1 +0,0 @@\n-f\n")):
+            with self.subTest(label):
+                got = self.scan("--diff", "-", stdin=first + hunk)["diff_scan"]
+                self.assertEqual((got["size"]["added"], got["size"]["removed"]), (2, 0))
+                self.assertRegex(" ".join(got["unread"]), r"line 11\b")
+
     def test_real_git_output_has_no_unread_part(self):
         text = "a\nb\nc\n"
         repo = make_repo(self.tmp / "forms", base={"old.py": text, "run.sh": "x\n", "gone.py": "x\n", "z.py": text},
@@ -501,6 +535,16 @@ class DiffFileTests(ScanTestCase):
                      ["log", "-p", "main..HEAD"], ["format-patch", "--stdout", "main"], ["format-patch", "--stdout", "--no-signature", "main"],
                      ["format-patch", "--stdout", "--signature=- me\n+ you", "main"], ["format-patch", "--stdout", "--attach", "main"],
                      ["format-patch", "--stdout", "--submodule=log", "--cover-letter", "main"]):
+            with self.subTest(" ".join(args)):
+                self.assertEqual(self.unread(git(repo, *args)), [])
+        # Indented text right after a file without hunks.
+        git(repo, "mv", "new.py", "moved.py")
+        git(repo, "commit", "-m", quoted)
+        write(repo, {"z.py": "a\n"})
+        git(repo, "commit", "-a", "-m", quoted)
+        for args in (["log", "-p", "--reverse", "--abbrev-commit", "main..HEAD"], ["-c", "log.abbrevCommit=true", "log", "-p", "--reverse", "main..HEAD"],
+                     ["format-patch", "--stdout", "-1", "-v2", "--interdiff=HEAD~2", "HEAD~1"],
+                     ["format-patch", "--stdout", "-1", "-v2", "--range-diff=HEAD~2..HEAD~1", "HEAD~1"]):
             with self.subTest(" ".join(args)):
                 self.assertEqual(self.unread(git(repo, *args)), [])
 

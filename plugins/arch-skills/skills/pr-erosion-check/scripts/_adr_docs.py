@@ -157,16 +157,16 @@ def default_adr_dirs(repo):
     """Every default folder that exists. A folder that links to another one counts once."""
     found = {}
     for name in DEFAULT_ADR_DIRS:
-        if (repo / name).is_dir():
+        if os.path.isdir(repo / name):
             found.setdefault((repo / name).resolve(), name)
     return list(found.values())
 
 
 def named_dir(repo, option, name):
     """A folder given on the command line: relative to the repo, else to the current folder."""
-    if (repo / name).is_dir():
+    if os.path.isdir(repo / name):
         return name
-    if Path(name).is_dir():
+    if os.path.isdir(name):
         return str(Path(name).resolve())
     raise ScanError(f"no folder at the {option} value. Give a path in the --repo folder or in the current folder")
 

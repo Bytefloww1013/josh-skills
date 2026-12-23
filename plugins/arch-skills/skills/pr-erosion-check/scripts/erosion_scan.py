@@ -20,6 +20,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -44,6 +45,7 @@ class Parser(argparse.ArgumentParser):
 def build_parser():
     ap = Parser(
         prog="erosion_scan.py",
+        allow_abbrev=False,
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -77,7 +79,7 @@ def read_input(option, name):
 
 def run(a):
     repo = Path(a.repo or ".").resolve()
-    if not repo.is_dir():
+    if not os.path.isdir(repo):
         raise _diff_reader.ScanError("the --repo value is not a folder")
     body = _diff_reader.text_of(read_input("--body", a.body)) if a.body else ""
     unread = []
