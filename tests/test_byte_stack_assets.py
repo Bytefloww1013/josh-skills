@@ -11,15 +11,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
 INIT = SKILLS / "init/scripts/init.py"
 
 
-def without_git(env):
-    """A copy without the Git variables, so that a suite started by a Git hook does not write to that repo."""
-    return {name: value for name, value in env.items() if not name.startswith("GIT_")}
+def setUpModule():
+    """Drop the Git variables, so that a suite started by a Git hook does not write to that repo."""
+    clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    patcher = mock.patch.dict(os.environ, clean, clear=True)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class AssetTests(unittest.TestCase):
@@ -38,7 +42,7 @@ class AssetTests(unittest.TestCase):
         self.resolver = self.bundle / "scripts/assets.py"
 
     def run_command(self, args, cwd, code=0, env=None):
-        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env={**without_git(os.environ), **(env or {})})
+        result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env={**os.environ, **(env or {})})
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout if code == 0 else result.stderr
 
@@ -683,20 +687,19 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertIn("playbooks/shipping.md", json.loads(raw)["drifts"][0]["changed"])
 
     def test_source_checkout_commit_ignores_inherited_git_dir(self):
-        env = without_git(self.base_env)
         heads = {}
         for name in ("source", "other"):
             repo = self.temp / name
-            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                            "commit", "-qm", name, "--allow-empty"], check=True, env=env)
+                            "commit", "-qm", name, "--allow-empty"], check=True)
             heads[name] = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
-                                         check=True, capture_output=True, text=True, env=env).stdout.strip()
+                                         check=True, capture_output=True, text=True).stdout.strip()
         self.assertNotEqual(heads["source"], heads["other"])
         skill = self.temp / "source/plugins/byte-stack/skills/bmode"
         shutil.copytree(SKILLS / "bmode", skill)
         raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--json",
-                                 env={**env, "GIT_DIR": str(self.temp / "other/.git")})
+                                 env={**self.base_env, "GIT_DIR": str(self.temp / "other/.git")})
         loaded = json.loads(raw)["loaded"]
         self.assertTrue(loaded["source_checkout"])
         self.assertEqual(loaded["git_commit"], heads["source"])
