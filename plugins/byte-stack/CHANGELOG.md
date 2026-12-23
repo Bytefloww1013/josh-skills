@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.9.0
+
+- Add one merge gate command. <!-- #223 -->
+
 ## 1.8.5
 
 - Share one safe writer between capture and extract. <!-- #221 -->
