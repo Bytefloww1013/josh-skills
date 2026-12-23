@@ -612,7 +612,7 @@ long.write_text("# Review report: task\n\n## Summary\n\n" + "- line\n" * 13 + "\
 out, err = run("PreToolUse", "check-report", tool_name="Read", tool_input={"file_path": str(long)})
 check("report gate: a 13-line ## Summary is not a valid block: the Read is capped, not narrowed",
       hso(out).get("updatedInput") == {"file_path": str(long), "limit": 200} and not err, err or out)
-# A shell read of a report isn't inspected: the Bash cap limits it, whatever the command, and keeps the start of the report.
+# A shell read of a report isn't inspected: the Bash cap limits it when the command exits 0, and keeps the start of the report.
 full = runs / "full.md"
 full.write_text("\n".join([*body, *(f"more {n}" for n in range(1000))]) + "\n")
 for cmd in ("cat runs/task/full.md", "awk 1 runs/task/full.md"):

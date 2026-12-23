@@ -21,8 +21,9 @@ One script for every event (dispatches on hook_event_name):
   UserPromptSubmit, PostToolUse  the main transcript shows a compaction since the guard armed (SessionStart didn't run, before
                                  Claude Code 2.1.323): re-arm it (delete the state), and paste the handoff
   PostToolUse                    a Bash result over HANDOFF_OUTPUT_AT bytes (default 4096; 0 turns the cap off) is cut to its first
-                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput). It is the only limit on a shell
-                                 read of a report: no command is checked for one.
+                                 3/4 and last 1/4 with a truncated marker (updatedToolOutput). Claude Code runs this event only
+                                 after a command that exits 0, so the guard never cuts a failed command's output. The cap is its only
+                                 limit on a shell read of a report: no command is checked for one.
   PreToolUse                     a Read of a text file over READ_LINES lines gets limit READ_LINES (updatedInput). A whole-file
                                  Read of a report under a runs/ or reports/ folder with a valid ## Summary block (summary_block,
                                  as check-report.py) is narrowed to the block.

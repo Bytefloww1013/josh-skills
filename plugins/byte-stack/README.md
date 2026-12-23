@@ -143,10 +143,10 @@ The guard uses the supplied context limit (`CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `
 
 In every main-thread session the handoff guard limits what a tool call returns:
 
-- **Bash.** The guard cuts a result over `HANDOFF_OUTPUT_AT` bytes (default 4096) to its first 3 KB and last 1 KB.
+- **Bash.** When a command exits 0, the guard cuts a result over `HANDOFF_OUTPUT_AT` bytes (default 4096) to its first 3 KB and last 1 KB.
 - **Read.** The guard caps a Read at 200 lines. A Read of a whole report returns only the report's `## Summary` block, when the report is under `runs/` or `reports/` and the block is valid (at most 12 lines).
 
-The guard does not check Bash commands for report reads. A shell read of a report, such as `cat`, therefore returns up to the Bash cap. To read only the summary from a shell, run `check-report.py --summary`. `HANDOFF_OUTPUT_AT=0` turns off the Bash cap and the 200-line Read cap, and then nothing limits a shell read of a report. `HANDOFF_AT=0` turns off the whole guard. Like the rest of the automatic handoff this is Claude Code only.
+The guard does not check Bash commands for report reads. A shell read of a report, such as `cat`, returns up to the Bash cap when the command exits 0. Claude Code runs no `PostToolUse` hook for a failed command, so the guard does not cut the output of a command that exits non-zero. To read only the summary from a shell, run `check-report.py --summary`. `HANDOFF_OUTPUT_AT=0` turns off the Bash cap and the 200-line Read cap, and then nothing limits a shell read of a report. `HANDOFF_AT=0` turns off the whole guard. Like the rest of the automatic handoff this is Claude Code only.
 
 The pre-push review skill is `review-loop`. Delegation inherits the host default or honors a supported user or repo selection. Council review can use independent reviewers on the same provider.
 
