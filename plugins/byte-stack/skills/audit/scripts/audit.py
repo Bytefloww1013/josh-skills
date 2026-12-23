@@ -320,8 +320,8 @@ def detect_mode(plugin_root: Path) -> tuple[str, Optional[Path], str, str]:
     if plugin_root.name == "byte-stack" and plugin_root.parent.name == "plugins":
         repo_root = plugin_root.parents[1]
         routing_test = repo_root / "tests/test_byte_stack_routing.py"
-        workflow = repo_root / ".github/workflows/byte-stack-release.yml"
-        if routing_test.is_file() and workflow.is_file():
+        verify_script = repo_root / "scripts/verify.sh"
+        if routing_test.is_file() and verify_script.is_file():
             top = run_git(repo_root, "rev-parse", "--show-toplevel")
             if top.returncode == 0 and Path(top.stdout.strip()).resolve() == repo_root.resolve():
                 head_res = run_git(repo_root, "rev-parse", "--short", "HEAD")
@@ -1369,19 +1369,21 @@ def parse_collision_warnings(log_text: str) -> list[str]:
     return hits
 
 
-def parse_release_modules(workflow_path: Path) -> Optional[list[str]]:
-    if workflow_path.is_symlink() or not workflow_path.is_file():
-        return None
+def list_test_modules(repo_root: Path) -> Optional[list[str]]:
+    """The unittest modules that scripts/verify.sh runs in CI, or None when the script can't list them.
+
+    The base is HEAD because a source checkout may have no origin/main.
+    """
     try:
-        text = workflow_path.read_text(encoding="utf-8")
+        listing = subprocess.run(
+            ["bash", "scripts/verify.sh", "--ci", "--list", "--base", "HEAD"],
+            cwd=repo_root, capture_output=True, text=True,
+        )
     except OSError:
         return None
-    modules: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("test_") and re.fullmatch(r"test_[a-z0-9_]+", stripped):
-            modules.append(stripped)
-    return modules
+    if listing.returncode != 0:
+        return None
+    return re.findall(r"^tests/(test_[a-z0-9_]+)\.py$", listing.stdout, re.MULTILINE)
 
 
 def escape_cell(text: str) -> str:
@@ -1783,9 +1785,9 @@ def cmd_plan(argv: list[str]) -> int:
 
     mode, repo_root, head, cleanliness = detect_mode(plugin_root)
     if mode == "source" and repo_root is not None:
-        modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
+        modules = list_test_modules(repo_root)
         if not modules:
-            fail("tests could not run: release workflow unreadable or lists no test modules")
+            fail("tests could not run: scripts/verify.sh failed or lists no test modules")
 
     run_dir = validate_out_dir(out_raw)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -2081,9 +2083,9 @@ def cmd_apply(argv: list[str]) -> int:
     if git_operation_in_progress(repo_root):
         fail("a Git operation is in progress; finish or abort it first")
 
-    modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
+    modules = list_test_modules(repo_root)
     if not modules:
-        fail("tests could not run: release workflow unreadable or lists no test modules")
+        fail("tests could not run: scripts/verify.sh failed or lists no test modules")
 
     before_log = run_dir / "tests-before.log"
     if before_log.is_symlink() or not before_log.is_file():
@@ -2218,7 +2220,7 @@ def cmd_settle(argv: list[str]) -> int:
     changed_now = porcelain_paths(repo_root, "plugins/byte-stack")
     refactor_paths = sorted(p for p in changed_now if p not in patch_paths)
 
-    modules = parse_release_modules(repo_root / ".github/workflows/byte-stack-release.yml")
+    modules = list_test_modules(repo_root)
     before_text = before_log.read_text(encoding="utf-8", errors="replace")
     before_failed = set(parse_failed_modules(before_text))
     before_ran = bool(RAN_TESTS_RE.search(before_text))
@@ -2230,11 +2232,11 @@ def cmd_settle(argv: list[str]) -> int:
     passed_both: set[str] = set()
     if modules is None:
         tests_could_not_run = True
-        unrun_reason = "release workflow unreadable"
+        unrun_reason = "scripts/verify.sh failed"
         after_log.write_text(f"tests could not run: {unrun_reason}\n", encoding="utf-8")
     elif not modules:
         tests_could_not_run = True
-        unrun_reason = "release workflow lists no test modules"
+        unrun_reason = "scripts/verify.sh lists no test modules"
         after_log.write_text(f"tests could not run: {unrun_reason}\n", encoding="utf-8")
     elif not before_ran:
         tests_could_not_run = True

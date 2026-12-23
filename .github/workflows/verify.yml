@@ -1,0 +1,40 @@
+# Runs scripts/verify.sh on each pull request. The script holds the list of checks, and prints each check it leaves
+# out with the reason. GitHub checks out the merge of the PR into its base, and the full history brings origin/main,
+# which the script compares the PR with. The run uses no secret and passes no PR text to the shell.
+# GitHub starts no run for the bump PR that the release workflow opens, so that workflow runs the script itself.
+name: verify
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Set the git identity for test fixtures
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Install ripgrep
+        run: command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
+
+      - name: Run the checks
+        run: bash scripts/verify.sh --ci

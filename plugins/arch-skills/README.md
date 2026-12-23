@@ -69,15 +69,14 @@ To turn it off, delete `hooks/hooks.json` (Claude Code) or the root `hooks.json`
 
 ## Tests
 
-- PR reminder hook (Claude Code and Antigravity payloads, and the `if` rules in `hooks/hooks.json`): `python3 plugins/arch-skills/hooks/test_pre_pr_reminder.py`
-- PR reminder hook in a real Claude Code session (the tests match the `if` rules with `fnmatch`, not Claude's matcher): in a throwaway repo on a code branch, with a stub `scripts/pr-create.sh` that only echoes, run `claude -p --plugin-dir <josh-skills>/plugins/arch-skills --debug hooks --debug-file hooks.log --allowedTools Bash "Run: bash scripts/pr-create.sh --title t"`. `hooks.log` should show one `pre_pr_reminder.py --wrapper` line ending `provided additionalContext`. With `bash scripts/pr-create.sh --title t || gh pr create --title t`, both handlers run and only the one without `--wrapper` provides it.
-- Erosion scan scripts: `python3 plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py`
-- Shared reference copies: `plugins/arch-skills/check-copies.sh`
-- Antigravity install smoke test (isolated `HOME` and config; requires `agy` on `PATH`, exits `2` when missing): `python3 tests/test_antigravity_plugin_install.py`
-- Distribution and Codex install check (isolated `HOME`, `CODEX_HOME`, and `CLAUDE_CONFIG_DIR`; runs the Codex install when `codex` is on `PATH` and `claude plugin validate` when `claude` is): `python3 -m unittest tests/test_arch_skills_distribution.py`
+Run `bash scripts/verify.sh` from the source checkout. It runs every arch-skills and byte-stack check. The distribution test installs the plugin in Codex when `codex` is on `PATH`, and runs `claude plugin validate` when `claude` is. The Antigravity install test needs `agy` on `PATH`. The install tests use an isolated `HOME`.
+
+One check stays manual: the PR reminder hook in a real Claude Code session. The tests match the `if` rules in `hooks/hooks.json` with `fnmatch`, not with Claude's matcher. In a throwaway repo on a code branch, with a stub `scripts/pr-create.sh` that only echoes, run `claude -p --plugin-dir <josh-skills>/plugins/arch-skills --debug hooks --debug-file hooks.log --allowedTools Bash "Run: bash scripts/pr-create.sh --title t"`. `hooks.log` should show one `pre_pr_reminder.py --wrapper` line ending `provided additionalContext`. With `bash scripts/pr-create.sh --title t || gh pr create --title t`, both handlers run and only the one without `--wrapper` provides it.
 
 ## Editing
 
 Edit the skills here, in `skills/<name>/`. There is no build step.
+
+When you change `hooks.json` or a file in `hooks/` or `skills/`, set a higher version in the three `plugin.json` files (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`). `scripts/verify.sh` fails if the version is not higher than the one on `main`. GitHub does not rerun the checks of an open pull request when `main` moves, so run them again before you merge one. A change to test files (`test_*.py`) alone needs no new version.
 
 Each skill carries its own copy of the reference files and scripts it shares with the others, so it works when installed alone. `severity.md`, `fitness-functions.md` and `project-bphs-connect.md` are in all four review skills, and other files in two or three. `state-machine-audit` and `user-flow-mapper` share no files. When you change a shared file, change every copy, then run `plugins/arch-skills/check-copies.sh`. It names each file whose copies differ and exits 1 if any do.
