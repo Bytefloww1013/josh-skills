@@ -526,20 +526,33 @@ class DiffFileTests(ScanTestCase):
                 self.assertEqual((got["size"]["added"], got["size"]["removed"]), (2, 0))
                 self.assertRegex(" ".join(got["unread"]), r"line 11\b")
 
+    def test_hunk_that_only_looks_repeated_is_reported(self):
+        first = b"diff --git a/x.py b/x.py\nindex 1..2 100644\n--- a/x.py\n+++ b/x.py\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n"
+        for label, hunk in (("other text", b"@@ -2,3 +2,3 @@\n x\n y\n-p\n+q\n"), ("an added line", b"@@ -3 +2,3 @@\n+c\n d\n+q\n"),
+                            ("the old side starts again", b"@@ -1 +4,2 @@\n e\n+f\n")):
+            with self.subTest(label):
+                got = self.scan("--diff", "-", stdin=first + hunk)["diff_scan"]
+                self.assertEqual((got["size"]["added"], got["size"]["removed"]), (1, 1))
+                self.assertRegex(" ".join(got["unread"]), r"line 10\b")
+
     def test_real_git_output_of_special_options_is_read(self):
         code = [f"{line}\n" for i in range(3) for line in (f"# note {i}", f"def f{i}():", f"    a{i}()", f"    b{i}()", f"    c{i}()")]
         text = [f"line {i}\n" for i in range(60)]
         body = "def f():\n    # why\n    -- q\n    x = 1\n# c\n# a\ndef f():\n"
+        middle = "class H:\n    a()\n    b()\n    pass\n# a\nx = 1\n"
         repo = make_repo(self.tmp / "special", base={
+            "start.py": f"# b\n# c\n{middle}    pass\n    pass\n\n    pass\nclass H:\n\n    # why\n    x = 1\n    b()\n    # why\n",
             "f.py": "".join(code[1:]), "old.txt": "".join(text), "big.txt": "".join(text),
             "blank.py": "# a\n" + body + "\n    a()\n    if x:\n# a\n# c\ndef f():\n"})
         git(repo, "mv", "old.txt", "new.txt")
-        write(repo, {"f.py": "".join(line for line in code[1:] if line not in ("    c0()\n", "    b2()\n")),
+        write(repo, {"start.py": f"# c\n{middle}\n    pass\n    pass\n    pass\nclass H:\n    # why\n    x = 1\n    b()\n",
+                     "f.py": "".join(line for line in code[1:] if line not in ("    c0()\n", "    b2()\n")),
                      "new.txt": "".join(text[:-1]) + "line  59\n\n", "big.txt": "".join(f"other {i}\n" for i in range(60)),
                      "blank.py": body + "    a()\n\n    if x:\n# a\n# c\n"})
         git(repo, "commit", "-a", "-m", "change")
         renamed = ["old.txt", "new.txt"]
         for args, names, size in ((["-W"], ["f.py"], (0, 2)), (["-W", "--ignore-blank-lines"], ["blank.py"], (1, 2)),
+                                  (["-W", "--ignore-blank-lines"], ["start.py"], (0, 4)),
                                   (["-w", "--ignore-blank-lines", "-M"], renamed, (0, 0)),
                                   (["-I^", "-M"], renamed, (0, 0)), (["-B", "-D"], ["big.txt"], (60, 0))):
             with self.subTest(" ".join(args)):

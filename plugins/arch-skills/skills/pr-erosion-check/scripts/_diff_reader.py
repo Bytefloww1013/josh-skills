@@ -90,6 +90,7 @@ def parse_diff(data):
     cur, old_left, new_left = None, 0, 0
     old_ln, new_ln = 0, 0  # the place in the old and the new version of the current file
     new_side = []  # the text of the lines of the last hunk that are in the new version
+    old_from = 0  # where the last hunk starts in the old version
     hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
     step = 0  # the HEADER group of the current file's last header line
     following = None  # what this line must match, after a header line that never comes last
@@ -146,12 +147,14 @@ def parse_diff(data):
             again = lines[number:number + max(new_ln - new_at, 0)]
             repeats = again and [line[1:] for line in again] == new_side[-len(again):] and not any(
                 line[:1] in (b"+", b"-") for line in again)
-            if (old_at < old_ln or new_at < new_ln) and not repeats:
+            # When Git ignores blank lines, the old number alone can be too small: such a hunk starts inside the last one.
+            inside = new_at >= new_ln and old_at > old_from
+            if (old_at < old_ln or new_at < new_ln) and not (repeats or inside):
                 unread.append(NO_FILE.format(number))  # this one is from another file
                 cur, skip = None, True
             else:
                 old_ln, old_left, new_ln, new_left = old_at, old_count, new_at, new_count
-                hunk_ln, new_side, skip = number, [], False
+                old_from, hunk_ln, new_side, skip = old_at, number, [], False
         elif cur and hunk_ln and raw.startswith(b"--- ") and lines[number:number + 1] and lines[number].startswith(b"+++ "):
             cur, skip = None, False  # the next file, without its `diff --git` line
         elif skip or mark in (b"", b"\\"):
