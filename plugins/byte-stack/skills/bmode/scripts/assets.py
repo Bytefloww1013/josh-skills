@@ -409,8 +409,8 @@ def catalog(cwd, kind, owner=SKILL, *, skip=None, load=None):
     the repo, or a bundled key), truncated flag and the original error. A broken repo file also hides the bundled
     asset it replaces, because `resolve` fails for that key. A file that load cut off hides nothing, because the rest of
     it can be good. A repo file with the name of a bundled folder hides the assets of that folder, even when load leaves
-    the file out. Those assets get one record with a key that ends in "/", unless the file is broken and has its own
-    record. With cwd None, only the bundled assets are listed.
+    the file out. Those assets get one record with a key that ends in "/". If load raises, the file's own record stands
+    for them instead. With cwd None, only the bundled assets are listed.
 
     skip and load apply to repo files only. skip(key, is_dir) returns true for a path to leave out unopened.
     load(path, markdown) returns (content, truncated), or None to leave the file out. It never gets a file with a name
