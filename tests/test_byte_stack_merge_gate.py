@@ -427,7 +427,7 @@ def assess(pr):
         result = self.gate(code=1, cwd=self.repo)
         self.assertIn("- blocked: the review check does not report this PR as clear", result.stdout)
         self.assertEqual(self.next(cwd=self.repo), [
-            "Run the repo's own .byte-stack/scripts/pr_review_status.py by itself to find the rule that fails.",
+            "Read the repo's own .byte-stack/scripts/pr_review_status.py to find the rule that fails.",
             "Run the merge gate again."])
         self.assertNotIn("gh pr merge", result.stdout)
 

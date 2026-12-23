@@ -176,7 +176,7 @@ def run_gate(args, check):
         steps = ["Follow the recovery steps under the drift check."] if stale else []
         steps += next_steps(review, "the merge gate")
         if unclear:
-            steps.insert(-1, "Run the repo's own .byte-stack/scripts/pr_review_status.py by itself to find the rule that fails.")
+            steps.insert(-1, "Read the repo's own .byte-stack/scripts/pr_review_status.py to find the rule that fails.")
     seen = review["checks"]
     confirm = [
         "The user approved this merge.",
