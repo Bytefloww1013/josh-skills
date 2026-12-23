@@ -113,7 +113,8 @@ If a question is open, also send it with the facts you found, and ask for a
 verdict on everything the earlier round could not judge. A question stays open
 until a reviewer that has the facts returns a valid verdict.
 After a missing verdict, or an invalid one with no findings, send that round's
-request again instead. If it was round 1, ask for the full review.
+request again instead, with any open question and its facts. If it was round 1,
+ask for the full review.
 Mark each old id `resolved` or `still open: <reason>`.
 
 ## 5. Stop and ship
