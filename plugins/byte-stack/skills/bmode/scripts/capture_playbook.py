@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 """Deterministically validate, diff, and scaffold repo-owned .byte-stack/ playbooks and workflows."""
 import argparse
-import contextlib
 import difflib
-import errno
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
-import tempfile
 
 HERE = Path(__file__).resolve().parent
 # The trusted resolver is part of this installed skill, even under python3 -I.
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
+from asset_safety import SECRET_PATTERNS, TargetChangedError, check_regular, has_local_path, write_asset
 from assets import checked, checkout, inspect_file, parse_frontmatter, validate_key
 
 SCHEMA_VERSION = 1
@@ -58,41 +50,6 @@ LIST_SPECS = {
     "verification": (1, 10, 3, 240),
     "guardrails": (0, 10, 3, 240),
 }
-LOCAL_PATH_PATTERNS = (
-    re.compile(r"/home/[A-Za-z0-9._-]+/"),
-    re.compile(r"/Users/[A-Za-z0-9._-]+/"),
-    re.compile(r"[A-Za-z]:\\Users\\"),
-)
-WEB_URL_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9+./\\-])"
-    r"[Hh][Tt][Tt][Pp][Ss]?://"
-    r"(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*"
-    r"|\[(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}|[0-9A-Fa-f:]*::[0-9A-Fa-f:]*)\])"
-    r"(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?"
-    r"(?:/[A-Za-z0-9._~-]+)*/?"
-    r"(?=$|[\s)'\"`\]}>,;|&?#])"
-)
-_HOME_SEGMENT_RE = re.compile(r"/(?:home|Users)/[^/\\]")
-_WIN_HOME_RE = re.compile(r"[A-Za-z]:\\Users\\(?:[^\s/\\'\"`<>|;,)\]}]+(?:\\[^\s'\"`<>|;,)\]}]*)?)?")
-_NON_REL_HOME_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|(?<![\w.])-[A-Za-z]/|(?<![\w.])(?<!:/)(?<!<repo>)(?<!<bmode>)(?<!<cwd>)(?:/|[?#]))"
-    r"[^\s'\"`<>|;,)\]}]+"
-)
-SECRET_PATTERNS = (
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-)
-
-
-def has_local_path(text, *, allow_relative=False):
-    """True for a Windows home path or a non-web-URL path with a home/<name> or Users/<name> segment."""
-    masked = WEB_URL_PATTERN.sub(" ", text)
-    if not allow_relative and any(pat.search(masked) for pat in LOCAL_PATH_PATTERNS):
-        return True
-    return bool(_WIN_HOME_RE.search(masked)) or any(_HOME_SEGMENT_RE.search(m.group()) for m in _NON_REL_HOME_RE.finditer(masked))
 
 
 def _check_safety_patterns(label, text, errors):
@@ -451,82 +408,6 @@ def plan_write(existing_text, rendered, *, target_label, update, force):
     }
 
 
-_UNSET = object()
-LOCK_UNSUPPORTED_ERRNOS = frozenset(
-    code for name in ("ENOSYS", "EOPNOTSUPP", "ENOTSUP", "EINVAL", "ENOLCK", "EBADF")
-    for code in (getattr(errno, name, None),) if code is not None
-)
-
-
-class TargetChangedError(Exception):
-    """Raised when the target file changed between preflight and the locked write."""
-
-    def __init__(self, current_text):
-        super().__init__("target modified concurrently after preflight")
-        self.current_text = current_text
-
-
-@contextlib.contextmanager
-def _dir_lock(directory):
-    """Hold an advisory flock on a target's parent directory without creating a sidecar file."""
-    if fcntl is None:
-        yield
-        return
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(str(directory), flags)
-    except OSError as err:
-        raise OSError(err.errno, "cannot lock the target directory") from None
-    try:
-        locked = False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            locked = True
-        except OSError as err:
-            if err.errno not in LOCK_UNSUPPORTED_ERRNOS:
-                raise OSError(err.errno, "cannot lock the target directory") from None
-        try:
-            yield
-        finally:
-            if locked:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-
-
-def apply_write(repo, parts, kind, rendered, *, expected_text=_UNSET):
-    """Atomically write rendered content under an advisory parent-directory lock."""
-    target = checked(repo, [".byte-stack", kind, *parts])
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target = checked(repo, [".byte-stack", kind, *parts])
-    with _dir_lock(target.parent):
-        target = checked(repo, [".byte-stack", kind, *parts])
-        _check_existing_path_is_regular(target)
-        if expected_text is not _UNSET:
-            current_text = target.read_text(encoding="utf-8") if target.exists() else None
-            if current_text != expected_text:
-                raise TargetChangedError(current_text)
-        existing_mode = stat.S_IMODE(target.lstat().st_mode) if target.exists() else None
-        fd, tmp_name = tempfile.mkstemp(prefix=".capture-", suffix=".tmp", dir=target.parent)
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(rendered)
-            if existing_mode is not None:
-                mode = existing_mode
-            else:
-                umask = os.umask(0)
-                os.umask(umask)
-                mode = 0o666 & ~umask
-            os.chmod(tmp_path, mode)
-            os.replace(tmp_path, target)
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
-        inspect_file(target, kind)
-    return target
-
-
 def _infer_expected_from_path(path, explicit_kind):
     parts = path.parts
     if ".byte-stack" in parts:
@@ -543,11 +424,8 @@ def _infer_expected_from_path(path, explicit_kind):
     return None, None
 
 
-def _check_existing_path_is_regular(path):
-    if path.is_symlink():
-        raise ValueError(f"symlink in asset path: {path}")
-    if path.exists() and not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError(f"expected regular file: {path}")
+def _to_lf(raw):
+    return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
 def cmd_write(args):
@@ -576,8 +454,9 @@ def cmd_write(args):
             raise ValueError("Run capture inside a Git worktree.")
         parts = validate_key(kind, key)
         target = checked(repo, [".byte-stack", kind, *parts])
-        _check_existing_path_is_regular(target)
-        existing_text = target.read_text(encoding="utf-8") if target.exists() else None
+        check_regular(target)
+        existing = target.read_bytes() if target.exists() else None
+        existing_text = None if existing is None else _to_lf(existing).decode("utf-8")
     except (OSError, ValueError) as err:
         print(str(err), file=sys.stderr)
         return 2
@@ -599,9 +478,13 @@ def cmd_write(args):
 
     if not args.dry_run and plan["write"]:
         try:
-            apply_write(repo, parts, kind, rendered, expected_text=existing_text)
+            write_asset(
+                repo, [".byte-stack", kind, *parts], rendered.encode("utf-8"), existing,
+                lambda staged: inspect_file(staged, kind),
+            )
         except TargetChangedError as err:
-            if err.current_text == rendered:
+            current = None if err.current is None else _to_lf(err.current)
+            if current == rendered.encode("utf-8"):
                 plan = {
                     "status": "unchanged",
                     "exit_code": 0,
@@ -612,9 +495,9 @@ def cmd_write(args):
             else:
                 fresh_diff = "".join(
                     difflib.unified_diff(
-                        (err.current_text or "").splitlines(keepends=True),
+                        (current or b"").decode("utf-8", errors="replace").splitlines(keepends=True),
                         rendered.splitlines(keepends=True),
-                        fromfile="/dev/null" if err.current_text is None else f"a/{target_rel}",
+                        fromfile="/dev/null" if current is None else f"a/{target_rel}",
                         tofile=f"b/{target_rel}",
                     )
                 )
@@ -660,7 +543,7 @@ def cmd_validate(args):
                 raise ValueError(f"symlink in asset path: {path}")
         if not path.exists():
             raise ValueError(f"missing file: {path}")
-        _check_existing_path_is_regular(path)
+        check_regular(path)
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as err:
         print(str(err), file=sys.stderr)

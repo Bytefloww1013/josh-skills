@@ -3,7 +3,6 @@ import ast
 import json
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import sys
@@ -752,7 +751,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertTrue((ROOT / "docs/adr/byte-stack-extract.md").is_file())
 
         # Python 3.9 syntax check via ast.parse(..., feature_version=(3, 9)).
-        for py_file in (SKILLS / "extract-assets/scripts/extract_assets.py", Path(__file__).resolve()):
+        for py_file in (SKILLS / "extract-assets/scripts/extract_assets.py", SKILLS / "bmode/scripts/asset_safety.py", Path(__file__).resolve()):
             ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file), feature_version=(3, 9))
 
         # A8: if SKILL.md advertises argument-hint, its body defines both arguments.
@@ -1537,11 +1536,9 @@ class ExtractAssetsTests(unittest.TestCase):
         link_helper = (
             "import errno, os, runpy, sys\n"
             "from pathlib import Path\n"
-            "from types import SimpleNamespace\n"
             "from unittest.mock import patch\n"
             "cli, repo, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
             "m = runpy.run_path(str(cli))\n"
-            "g = m['cmd_write'].__globals__\n"
             "target = repo / '.byte-stack/references/link-fb.md'\n"
             "def no_link(src, dst, *a, **kw):\n"
             "    if mode == 'file':\n"
@@ -1549,8 +1546,7 @@ class ExtractAssetsTests(unittest.TestCase):
             "    elif mode == 'symlink':\n"
             "        target.symlink_to(repo / 'Makefile')\n"
             "    raise OSError(errno.EOPNOTSUPP, 'no hard links', str(dst))\n"
-            "fake_os = SimpleNamespace(**{**vars(os), 'link': no_link})\n"
-            "with patch.dict(g, {'os': fake_os}):\n"
+            "with patch('os.link', no_link):\n"
             "    sys.exit(m['cmd_write'](m['build_parser']().parse_args(sys.argv[4:])))\n"
         )
         fb_cand = make_reference_candidate(key="link-fb.md")
@@ -1562,7 +1558,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(r6_ok.stdout)["results"][0]["status"], "create")
         self.assertEqual(fb_target.read_text(encoding="utf-8"), fb_cand["content"])
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         r6_file = self.run_command(
@@ -1572,7 +1568,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(r6_file.stdout)["results"][0]["status"], "conflict")
         self.assertEqual(fb_target.read_text(encoding="utf-8"), "# Intervening human file\n")
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         r6_sym = self.run_command(
@@ -1582,7 +1578,7 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertIn("symlink", r6_sym.stderr.lower())
         self.assertTrue(fb_target.is_symlink())
-        self.assertEqual(list(fb_target.parent.glob(".extract-*")), [])
+        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
         fb_target.unlink()
 
         # R7: late identical capture write reports unchanged and written=False.
@@ -1596,7 +1592,7 @@ class ExtractAssetsTests(unittest.TestCase):
             "orig = g['_run_capture_subprocess']\n"
             "def interleave(exe, cargs, stdin_text=None):\n"
             "    if cargs[0] == 'write' and '--dry-run' not in cargs:\n"
-            "        _, _, cap, _ = g['load_bmode'](None)\n"
+            "        cap = g['load_bmode'](None)[2]\n"
             "        payload = json.loads(stdin_text)\n"
             "        t = repo / '.byte-stack' / payload['kind'] / payload['key']\n"
             "        t.parent.mkdir(parents=True, exist_ok=True)\n"
@@ -1883,7 +1879,7 @@ class ExtractAssetsTests(unittest.TestCase):
         out = self.extract("write", "--stdin", "--dry-run", "--json", code=3, stdin_text=json.dumps(envelope(ref("graph-one.md", "Graph one"))))
         self.assertIn("duplicates-catalog", json.loads(out.stdout)["results"][0]["dedupe_flags"])
 
-    def test_web_url_home_path_guard_hostile_neighbours_and_older_bmode(self):
+    def test_web_url_home_path_guard_hostile_neighbours(self):
         # Benign web URLs with home-like segments work identically in inventory, printed output, and write across all 4 kinds.
         benign_urls = (
             "https://example.test/home/docs/",
@@ -2017,57 +2013,34 @@ class ExtractAssetsTests(unittest.TestCase):
                 self.assertIn("secret", out.stdout + out.stderr)
                 self.assertNotIn(secret_tok, out.stdout + out.stderr)
 
-        # 5) Shared pattern and errno parity between extract_assets.py and capture_playbook.py.
-        extract_mod = runpy.run_path(str(self.extract_script))
-        capture_mod = runpy.run_path(str(self.bmode_dir / "scripts/capture_playbook.py"))
-        self.assertEqual(extract_mod["_WEB_URL_RE"].pattern, capture_mod["WEB_URL_PATTERN"].pattern)
-        self.assertEqual(extract_mod["_NON_REL_HOME_RE"].pattern, capture_mod["_NON_REL_HOME_RE"].pattern)
-        self.assertEqual(extract_mod["_HOME_SEGMENT_RE"].pattern, capture_mod["_HOME_SEGMENT_RE"].pattern)
-        self.assertEqual(extract_mod["_WIN_HOME_RE"].pattern, capture_mod["_WIN_HOME_RE"].pattern)
-        self.assertEqual(
-            [p.pattern for p in extract_mod["_LOCAL_PATH_PATTERNS"]],
-            [p.pattern for p in capture_mod["LOCAL_PATH_PATTERNS"]],
-        )
-        self.assertEqual(extract_mod["LOCK_UNSUPPORTED_ERRNOS"], capture_mod["LOCK_UNSUPPORTED_ERRNOS"])
+    def test_unusable_bmode_folder_reports_missing_bmode(self):
+        # The redaction rules live in bmode, so this message must be safe without them.
+        no_module = self.temp / "home/alice/bmode"
+        shutil.copytree(self.bmode_dir, no_module)
+        (no_module / "scripts/asset_safety.py").unlink()
+        broken = self.temp / "home/alice/broken"
+        shutil.copytree(self.bmode_dir, broken)
+        (broken / "scripts/asset_safety.py").write_text("import no_such_module\n", encoding="utf-8")
+        cut_off = self.temp / "home/alice/cut-off"
+        shutil.copytree(self.bmode_dir, cut_off)
+        (cut_off / "scripts/asset_safety.py").write_text("def broken(:\n", encoding="utf-8")
+        loop = self.temp / "home/alice/loop"
+        loop.symlink_to(loop)
+        raw = json.dumps(envelope(make_reference_candidate()))
+        for bmode in (no_module, broken, cut_off, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
+            for args in (["inventory"], ["write", "--stdin", "--dry-run", "--json"]):
+                with self.subTest(bmode=bmode.name[:20], command=args[0]):
+                    out = self.extract("--bmode", bmode, *args, code=2, stdin_text=raw)
+                    self.assertEqual(out.stdout, "")
+                    self.assertEqual(
+                        out.stderr,
+                        "missing bmode skill directory (expected SKILL.md, scripts/assets.py, "
+                        "and scripts/capture_playbook.py); install byte-stack or pass --bmode DIR\n",
+                    )
 
-        # 6) Older installed bmode without new capture_playbook constants/helpers still works cleanly (no AttributeError).
-        old_bmode = self.temp / "old-bmode"
-        shutil.copytree(self.bmode_dir, old_bmode)
-        old_cap_path = old_bmode / "scripts/capture_playbook.py"
-        old_src = old_cap_path.read_text(encoding="utf-8")
-        # Strip any new WEB_URL_PATTERN / has_local_path additions so old_cap behaves like pre-#31 bmode.
-        old_src += (
-            "\nfor _name in ('WEB_URL_PATTERN', 'has_local_path'):\n"
-            "    globals().pop(_name, None)\n"
-            "def _check_safety_patterns(label, text, errors):\n"
-            "    for pat in LOCAL_PATH_PATTERNS:\n"
-            "        if pat.search(text):\n"
-            "            errors.append(f'{label} must not contain a machine-local home path')\n"
-            "            break\n"
-            "    for pat in SECRET_PATTERNS:\n"
-            "        if pat.search(text):\n"
-            "            errors.append(f'{label} appears to contain a secret or credential')\n"
-            "            break\n"
-        )
-        old_cap_path.write_text(old_src, encoding="utf-8")
-        old_inv = self.extract("--bmode", str(old_bmode), "inventory")
-        self.assertNotIn("Traceback", old_inv.stderr)
-        self.assertIn("https://example.test/home/docs/", old_inv.stdout)
-        self.assertNotIn("/home/alice", old_inv.stdout)
-        # Normal playbook and web-URL reference both succeed against older bmode without crashing.
-        ok_pb = make_playbook_candidate(key="old-bmode-pb.md", title="Old bmode test", use_when="Verify compatibility with older bmode.")
-        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_pb)))
-        ok_ref = make_reference_candidate(key="old-bmode-ref.md", content="# Docs\n\nSee https://example.test/home/docs/.\n")
-        self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", stdin_text=json.dumps(envelope(ok_ref)))
-        # Bare home path is still rejected on playbooks against older bmode, and web-URL playbook fails cleanly (exit 1, no traceback).
-        bare_pb = make_playbook_candidate(key="old-bare.md", steps=["Check /home/fixture locally"])
-        bare_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(bare_pb)))
-        self.assertNotIn("Traceback", bare_out.stderr)
-        self.assertIn("machine-local", bare_out.stdout)
-        url_pb = make_playbook_candidate(key="old-url.md", steps=["Read https://example.test/home/docs/ first"])
-        url_out = self.extract("--bmode", str(old_bmode), "write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(url_pb)))
-        self.assertNotIn("Traceback", url_out.stderr)
-        self.assertIn("machine-local", url_out.stdout)
+        # The default sibling folder takes the same path.
+        (self.bmode_dir / "scripts/asset_safety.py").unlink()
+        self.assertIn("missing bmode", self.extract("inventory", code=2).stderr)
 
     def test_force_write_serializes_concurrent_writers_without_sidecar(self):
         try:
