@@ -199,10 +199,15 @@ def _claim_and_replace(staged, target, mode):
         fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     except FileExistsError:
         raise _appeared(target) from None
-    claim = os.fstat(fd)
-    if os.name == "nt":  # Windows can't replace an open file
+    pin = None
+    try:
+        claim = os.fstat(fd)
+        # An O_PATH descriptor keeps the claim's inode number taken and does not open the file.
+        if hasattr(os, "O_PATH"):
+            with contextlib.suppress(OSError):  # only a safeguard; the check below reports a missing claim
+                pin = os.open(str(target), os.O_PATH | os.O_NOFOLLOW)
+    finally:
         os.close(fd)
-        fd = None
     try:
         check_regular(target)
         try:
@@ -219,9 +224,8 @@ def _claim_and_replace(staged, target, mode):
                 target.unlink()
         raise
     finally:
-        # The claim stays open until here, so that no other file can get its inode number.
-        if fd is not None:
-            os.close(fd)
+        if pin is not None:
+            os.close(pin)
 
 
 def _appeared(target):

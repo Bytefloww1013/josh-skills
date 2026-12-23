@@ -50,14 +50,26 @@ def late_replace(src, dst, *a, **kw):
     if links.endswith('fail'):
         raise OSError(errno.EIO, 'replace failed')
     return real_replace(src, dst, *a, **kw)
+# 'claimed-busy': a mount that can't read a file while a descriptor is open for writing it.
+busy = set()
+real_close, real_read = os.close, Path.read_bytes
+def late_close(fd):
+    busy.discard(fd)
+    real_close(fd)
+def late_read(self):
+    if busy and str(self) == str(target):
+        raise FileNotFoundError(errno.ENOENT, 'open for writing')
+    return real_read(self)
 real_open = os.open
 def late_open(path, flags, *a, **kw):
     fd = real_open(path, flags, *a, **kw)
-    if links.startswith('claimed') and str(path) == str(target):
+    if links.startswith('claimed') and str(path) == str(target) and flags & os.O_CREAT:
         if action in ('symlink', 'dir', 'delete', 'empty'):
             target.unlink()
         if action != 'delete':
             actions[action]()
+    if links == 'claimed-busy' and str(path) == str(target) and flags & os.O_WRONLY:
+        busy.add(fd)
     return fd
 def plain_no_link(src, dst, *a, **kw):
     raise OSError(errno.EPERM, 'no hard links')
@@ -67,6 +79,8 @@ if links == 'no':
     patches.append(patch('os.link', no_link))
 elif links != 'yes':
     patches += [patch('os.link', plain_no_link), patch('os.open', late_open), patch('os.replace', late_replace)]
+if links == 'claimed-busy':
+    patches += [patch('os.close', late_close), patch('pathlib.Path.read_bytes', late_read)]
 for p in patches:
     p.start()
 sys.argv = [str(cli), *sys.argv[5:]]
@@ -299,6 +313,10 @@ class CapturePlaybookTests(unittest.TestCase):
             target.unlink()
             copy.unlink()
 
+        with self.subTest("the claim is closed before the content is read"):
+            self.late_write("none", links="claimed-busy")
+            self.assertIn(b"Release notes", target.read_bytes())
+            target.unlink()
         with self.subTest("the last step fails"):
             self.late_write("none", code=2, links="fail")
             self.assertEqual(list(folder.iterdir()), [])
