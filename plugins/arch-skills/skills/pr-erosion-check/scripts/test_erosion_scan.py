@@ -373,6 +373,14 @@ class DiffFileTests(ScanTestCase):
                 self.assertEqual("repo_references" in data["skipped"], not args)
                 self.assertRegex(self.text(*args, "--diff", "-", stdin=self.diff), rf"(?m)^Skipped: .*hotspots.*{reason}")
 
+    def test_history_without_a_work_tree_is_read(self):
+        for option in ("--bare", "--no-checkout"):
+            with self.subTest(option):
+                clone = self.tmp / option
+                git(self.repo, "clone", option, str(self.repo), str(clone))
+                got = self.scan("--repo", clone, "--diff", "-", stdin=self.diff)["diff_scan"]
+                self.assertNotIn("hotspots", got.get("skipped", {}))
+
     def test_without_repo_no_tree_is_searched_for_references(self):
         data = self.scan("--diff", "-", stdin=self.diff)
         self.assertIn("repo_references", data["diff_scan"]["skipped"])
@@ -517,6 +525,22 @@ class DiffFileTests(ScanTestCase):
                 got = self.scan("--diff", "-", stdin=first + hunk)["diff_scan"]
                 self.assertEqual((got["size"]["added"], got["size"]["removed"]), (2, 0))
                 self.assertRegex(" ".join(got["unread"]), r"line 11\b")
+
+    def test_real_git_output_of_special_options_is_read(self):
+        code = [f"{line}\n" for i in range(3) for line in (f"# note {i}", f"def f{i}():", f"    a{i}()", f"    b{i}()", f"    c{i}()")]
+        text = [f"line {i}\n" for i in range(60)]
+        repo = make_repo(self.tmp / "special", base={"f.py": "".join(code[1:]), "old.txt": "".join(text), "big.txt": "".join(text)})
+        git(repo, "mv", "old.txt", "new.txt")
+        write(repo, {"f.py": "".join(line for line in code[1:] if line not in ("    c0()\n", "    b2()\n")),
+                     "new.txt": "".join(text[:-1]) + "line  59\n\n", "big.txt": "".join(f"other {i}\n" for i in range(60))})
+        git(repo, "commit", "-a", "-m", "change")
+        renamed = ["old.txt", "new.txt"]
+        for args, names, size in ((["-W"], ["f.py"], (0, 2)), (["-w", "--ignore-blank-lines", "-M"], renamed, (0, 0)),
+                                  (["-I^", "-M"], renamed, (0, 0)), (["-B", "-D"], ["big.txt"], (60, 0))):
+            with self.subTest(" ".join(args)):
+                got = self.scan("--diff", "-", stdin=git(repo, "diff", *args, "main...HEAD", "--", *names))["diff_scan"]
+                self.assertEqual((got["size"]["added"], got["size"]["removed"]), size)
+                self.assertNotIn("unread", got)
 
     def test_real_git_output_has_no_unread_part(self):
         text = "a\nb\nc\n"

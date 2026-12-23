@@ -73,7 +73,10 @@ def history_gap(repo):
             run_git(repo, "rev-parse", *args)
         except ScanError:
             return reason
-    return None if run_git(repo, "ls-files", "-z", "--", ".") else "Git tracks no file in the --repo folder"
+    subfolder = run_git(repo, "rev-parse", "--show-prefix").strip()
+    if subfolder and not run_git(repo, "ls-files", "-z", "--", "."):
+        return "Git tracks no file in the --repo folder"
+    return None
 
 
 def history(repo, max_files=50):

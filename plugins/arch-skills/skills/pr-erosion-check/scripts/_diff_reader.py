@@ -9,7 +9,7 @@ import subprocess
 GIT_CONFIG = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false")
 DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
                 "--find-renames", "--submodule=short", "--ignore-submodules=none")
-HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(rb"@@ -(\d+|\?)(?:,(\d+|\?))? \+(\d+)(?:,(\d+))? @@")  # `-?,?` with -B -D: the old lines are left out
 ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
 ESCAPED = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 
@@ -89,6 +89,7 @@ def parse_diff(data):
     files, unread = [], []
     cur, old_left, new_left = None, 0, 0
     old_ln, new_ln = 0, 0  # the place in the old and the new version of the current file
+    old_side = []  # the lines of the last hunk that are in the old version
     hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
     step = 0  # the HEADER group of the current file's last header line
     following = None  # what this line must match, after a header line that never comes last
@@ -115,6 +116,7 @@ def parse_diff(data):
                 new_left -= new
                 old_ln += old
                 new_ln += new
+                old_side += [lines[number - 1]] if old else []
                 continue
             unread.append(BAD_HUNK.format(hunk_ln))
             old_left = new_left = 0
@@ -137,14 +139,17 @@ def parse_diff(data):
             unread.append(f"the merge diff at line {number}")
             cur, skip = None, True
         elif cur and m:
-            old_at, old_count, new_at, new_count = (int(n or 1) for n in m.groups())
+            old_at, old_count, new_at, new_count = (0 if n == b"?" else int(n or 1) for n in m.groups())
             old_at, new_at = old_at + (not old_count), new_at + (not new_count)  # a side without lines names the line before
-            if old_at < old_ln or new_at < new_ln:
-                unread.append(NO_FILE.format(number))  # hunks only go forward, so this one is from another file
+            back = max(old_ln - old_at, new_ln - new_at)
+            # `git diff -W` can start a hunk with the last lines of the one before it. Any other hunk only goes forward.
+            repeats = back == old_ln - old_at == new_ln - new_at and lines[number:number + back] == old_side[-back:]
+            if back > 0 and not repeats:
+                unread.append(NO_FILE.format(number))  # this one is from another file
                 cur, skip = None, True
             else:
                 old_ln, old_left, new_ln, new_left = old_at, old_count, new_at, new_count
-                hunk_ln, skip = number, False
+                hunk_ln, old_side, skip = number, [], False
         elif cur and hunk_ln and raw.startswith(b"--- ") and lines[number:number + 1] and lines[number].startswith(b"+++ "):
             cur, skip = None, False  # the next file, without its `diff --git` line
         elif skip or mark in (b"", b"\\"):
@@ -163,7 +168,9 @@ def parse_diff(data):
                 unread.append(BAD_HUNK.format(hunk_ln) if content else NO_HUNK.format(number - 1))
             skip = True
         elif h:
-            step, following = h.lastindex, next_header(raw)
+            # An option such as -w can hide every change in a renamed file, which then ends at its index line.
+            following = None if step == 5 else next_header(raw)
+            step = h.lastindex
             if raw.startswith(b"deleted"):
                 cur["deleted"] = True
             elif step == 5:
