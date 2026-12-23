@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -349,6 +351,14 @@ class AuditBriefTemplateTests(unittest.TestCase):
         self.assertNotIn("NO_VALUE", res.stderr)
         self.assertNotIn("PLACEHOLDER", res.stderr)
         self.assertFalse((self.run_dir / "refute-brief.md").exists())
+
+    def test_a_value_that_is_not_text_stops_the_audit(self):
+        # No command passes such a value today, so this calls the function.
+        audit = load_audit_module()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as stopped:
+            audit.fill_template("{{A}}", {"A": None})
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertEqual(stderr.getvalue(), "template placeholder left unfilled\n")
 
 
 class AuditInvocationAndStaticTests(unittest.TestCase):
