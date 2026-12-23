@@ -317,22 +317,36 @@ class AuditBriefTemplateTests(unittest.TestCase):
         self.assertIn(f"`{run_dir / 'findings-1.json'}`", brief)
         self.assertEqual(brief.count("  - `skills/alpha/SKILL.md` ("), 1)
 
-    def add_unfilled_placeholder(self, template_name: str) -> None:
+    def add_unfilled_placeholder(self, template_name: str, placeholder: str = "{{NO_VALUE}}") -> None:
         with (self.plugin / "skills/audit/references" / template_name).open("a", encoding="utf-8") as template:
-            template.write("\n{{NO_VALUE}}\n")
+            template.write(f"\n{placeholder}\n")
 
     def test_reviewer_template_placeholder_without_a_value_stops_the_audit(self):
         self.add_unfilled_placeholder("reviewer.md")
         res = run_audit(self.script, "plan", "alpha", "--out", str(self.run_dir))
         self.assertEqual(res.returncode, 2)
-        self.assertIn("template placeholder left unfilled: NO_VALUE", res.stderr)
+        self.assertIn("template placeholder left unfilled", res.stderr)
+        self.assertNotIn("NO_VALUE", res.stderr)
         self.assertFalse((self.run_dir / "brief-1.md").exists())
+
+    def test_a_misspelled_template_placeholder_stops_the_audit(self):
+        template = self.plugin / "skills/audit/references/reviewer.md"
+        original = template.read_text(encoding="utf-8")
+        for placeholder in ("{{NO_VALUE_2}}", "{{no_value}}", "{{ GROUP }}"):
+            with self.subTest(placeholder=placeholder):
+                template.write_text(original, encoding="utf-8")
+                self.add_unfilled_placeholder("reviewer.md", placeholder)
+                run_dir = Path(tempfile.mkdtemp(dir=self.tmp)) / "run"
+                res = run_audit(self.script, "plan", "alpha", "--out", str(run_dir))
+                self.assertEqual(res.returncode, 2)
+                self.assertFalse((run_dir / "brief-1.md").exists())
 
     def test_refuter_template_placeholder_without_a_value_stops_the_audit(self):
         self.add_unfilled_placeholder("refuter.md")
         res = self.report_with_finding("A quote with {{PLACEHOLDER}}.")
         self.assertEqual(res.returncode, 2)
-        self.assertIn("template placeholder left unfilled: NO_VALUE", res.stderr)
+        self.assertIn("template placeholder left unfilled", res.stderr)
+        self.assertNotIn("NO_VALUE", res.stderr)
         self.assertNotIn("PLACEHOLDER", res.stderr)
         self.assertFalse((self.run_dir / "refute-brief.md").exists())
 

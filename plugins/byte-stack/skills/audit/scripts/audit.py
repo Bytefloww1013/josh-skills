@@ -55,7 +55,7 @@ TEST_FAIL_RE = re.compile(
 )
 UNITTEST_SECTION_RE = re.compile(r"^=== (test_[a-z0-9_]+) \(exit ([1-9][0-9]*)\) ===$")
 COLLISION_WARN_RE = re.compile(r"(?i).*collision.*|.*similarity.*")
-TOKEN_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
+TOKEN_RE = re.compile(r"\{\{([^{}\n]+)\}\}")
 
 MANIFEST_CANDIDATES = (
     ".claude-plugin/plugin.json",
@@ -1058,9 +1058,9 @@ def pack_groups(units: list[tuple[str, list[dict[str, Any]]]]) -> list[list[dict
 
 
 def fill_template(template: str, values: dict[str, str]) -> str:
-    missing = sorted(set(TOKEN_RE.findall(template)) - values.keys())
-    if missing:
-        fail(f"template placeholder left unfilled: {', '.join(missing)}")
+    # Only the template is checked: a value may quote placeholder text. re.sub would write None as an empty string.
+    if not all(isinstance(values.get(name), str) for name in TOKEN_RE.findall(template)):
+        fail("template placeholder left unfilled")
     return TOKEN_RE.sub(lambda match: values[match.group(1)], template)
 
 
