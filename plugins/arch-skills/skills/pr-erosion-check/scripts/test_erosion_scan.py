@@ -376,6 +376,70 @@ class DiffFileTests(ScanTestCase):
                 self.assertEqual([s["file"] for s in got["signals"]["suppress"]], ["y.py"])
                 self.assertRegex(self.text("--diff", "-", stdin=head + hunk + good), r"(?m)^Not read: .*line 4")
 
+    def unread(self, data):
+        return self.scan("--diff", "-", stdin=data)["diff_scan"].get("unread", [])
+
+    def test_lost_or_cut_hunk_header_is_reported(self):
+        head = b"diff --git a/x.py b/x.py\nindex 1..2 100644\n--- a/x.py\n+++ b/x.py\n"
+        good = b"diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -0,0 +1 @@\n+y = 1  # noqa\n"
+        first = b"@@ -1 +1,2 @@\n a\n+b\n"
+        for label, body, line in (("lost", b" a\n+b\n", 4), ("cut", b"@@ -1 +1,\n a\n+b\n", 4), ("lost, content like a header", b"--- note\n", 4),
+                                  ("lost with the names", None, 2), ("nothing left", b"", 4),
+                                  ("second one cut", first + b"@@ -9 +10\n-c\n", 7)):
+            with self.subTest(label):
+                data = (head[:head.index(b"---")] + b" a\n+b\n" if body is None else head + body) + good
+                got = self.scan("--diff", "-", stdin=data)["diff_scan"]
+                self.assertEqual(len(got["unread"]), 1)
+                self.assertRegex(got["unread"][0], rf"line {line}\b")
+                self.assertEqual([s["file"] for s in got["signals"]["suppress"]], ["y.py"])
+        self.assertEqual(len(self.unread(head)), 1)  # cut off at the end of the input
+
+    def test_hunk_without_its_file_line_is_reported(self):
+        whole = b"diff --git a/x.py b/x.py\nindex 1..2 100644\n--- a/x.py\n+++ b/x.py\n@@ -1 +1,2 @@\n a\n+b\n"
+        orphan = b"@@ -1 +1,2 @@\n a\n+c  # noqa\n@@ -9 +10,2 @@\n d\n+e\n"
+        names = b"--- a/y.py\n+++ b/y.py\n"
+        for label, data in (("first file", orphan + whole), ("later file", whole + names + orphan),
+                            ("later file with its index line", whole + b"index 3..4 100644\n" + names + orphan)):
+            with self.subTest(label):
+                got = self.scan("--diff", "-", stdin=data)["diff_scan"]
+                self.assertEqual((got["size"]["files"], got["size"]["added"]), (1, 1))
+                self.assertNotIn("suppress", got["signals"])
+                line = data[:data.index(orphan)].count(b"\n") + 1
+                self.assertRegex(" ".join(got["unread"]), rf"line {line}\b")
+
+    def test_real_git_output_has_no_unread_part(self):
+        text = "a\nb\nc\n"
+        repo = make_repo(self.tmp / "forms", base={"old.py": text, "run.sh": "x\n", "gone.py": "x\n", "z.py": text},
+                         change={"old.py": None, "new.py": text, "gone.py": None, "logo.bin": bytes(range(256)), "empty.py": ""})
+        quoted = "quote a hunk\n\n--- a/z.py\n+++ b/z.py\n@@ -1 +1,2 @@\n a\n+b\n@@ cut\n\n- a list\n"
+        git(repo, "update-index", "--chmod=+x", "run.sh")
+        git(repo, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",vendored")
+        git(repo, "commit", "-m", quoted)
+        git(repo, "update-index", "--cacheinfo", "160000," + "2" * 40 + ",vendored")
+        git(repo, "commit", "-m", quoted)
+        write(repo, {"run.sh": "y\n", "z.py": "a\nb"})
+        git(repo, "commit", "-a", "-m", quoted)
+        for args in (["diff", "main...HEAD"], ["diff", "--binary", "main...HEAD"], ["diff", "--submodule=log", "main...HEAD"],
+                     ["diff", "--submodule=diff", "main...HEAD"], ["diff", "-U0", "main...HEAD"], ["diff", "--patch-with-stat", "main...HEAD"],
+                     ["log", "-p", "main..HEAD"], ["format-patch", "--stdout", "main"], ["format-patch", "--stdout", "--no-signature", "main"],
+                     ["format-patch", "--stdout", "--signature=- me\n+ you", "main"], ["format-patch", "--stdout", "--attach", "main"],
+                     ["format-patch", "--stdout", "--submodule=log", "--cover-letter", "main"]):
+            with self.subTest(" ".join(args)):
+                self.assertEqual(self.unread(git(repo, *args)), [])
+
+    def test_message_of_the_next_patch_is_not_content(self):
+        repo = make_repo(self.tmp / "series", change={"a.py": "x = 1\n"})
+        write(repo, {"b.py": "y = 1\ny = 2\n"})
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "second\n\n@@ -1 +1,2 @@\n x\n+TODO in a message")
+        for option in ("--signature=x", "--no-signature"):
+            with self.subTest(option):
+                got = self.scan("--diff", "-", stdin=git(repo, "format-patch", "--stdout", option, "main"))["diff_scan"]
+                self.assertEqual((got["size"]["added"], got["signals"]), (3, {}))
+        from_line = b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n From " + b"1" * 40 + b" x\n+b\n"
+        got = self.scan("--diff", "-", stdin=from_line)["diff_scan"]
+        self.assertEqual((got["size"]["added"], got.get("unread")), (1, None))
+
     def test_unknown_file_name_form_is_reported(self):
         data = git(self.repo, "diff", "--src-prefix=old/", "--dst-prefix=new/", "main...HEAD", "--", "src/app.py")
         self.assertEqual(self.scan("--diff", "-", stdin=data)["diff_scan"]["unread"], ["the file name at line 1"])

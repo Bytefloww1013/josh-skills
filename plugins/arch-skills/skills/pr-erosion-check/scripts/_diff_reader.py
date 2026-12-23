@@ -13,7 +13,13 @@ HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
 ESCAPED = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
 
+# Lines after which `git log -p`, `git format-patch` and diff.submodule=log print text that is not part of a file's diff.
+NEW_TEXT = re.compile(rb"(From|commit) [0-9a-f]{40,64}( |$)|Submodule ")
+MAIL_END = re.compile(rb"--\s*$|-{14}\d+\.\d")  # the signature, or the MIME boundary with Git's version
+
 BAD_HUNK = "the hunk at line {}, which is longer or shorter than its header says"
+NO_HUNK = "the lines after line {}, which have no complete '@@ -1 +1 @@' line"
+NO_FILE = "the hunks from line {}, which have no 'diff --git' line"
 
 
 class ScanError(Exception):
@@ -68,8 +74,10 @@ def parse_diff(data):
     The hunk lengths tell content from headers, so a deleted `-- x` (printed as `--- x`) stays content.
     """
     files, unread = [], []
-    cur, old_left, new_left, new_ln, hunk_ln = None, 0, 0, 0, 0
-    header = after_hunk = False
+    cur, old_left, new_left, new_ln = None, 0, 0, 0
+    hunk_ln = 0  # the line of the current file's last hunk header, 0 before the first one
+    named = False  # the last line was `+++ x`, so a hunk header must follow
+    skip = False  # these lines are not part of a diff, or are already in unread
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     lines = data.split(b"\n")
@@ -91,32 +99,56 @@ def parse_diff(data):
                 old_left -= old
                 new_left -= new
                 new_ln += new
-                after_hunk = True
                 continue
             unread.append(BAD_HUNK.format(hunk_ln))
             old_left = new_left = 0
-        elif after_hunk and mark in (b"+", b"-", b" ") and raw.rstrip() != b"--":  # "--" starts a mail signature
-            unread.append(BAD_HUNK.format(hunk_ln))
-        after_hunk = after_hunk and mark == b"\\"
+            skip = True
 
-        if raw.startswith(b"diff --git "):
+        m = HUNK.match(raw)
+        if named and not m:
+            unread.append(NO_HUNK.format(number - 1))
+            skip = True
+        named = False
+        content = mark in (b"+", b"-", b" ")
+        if NEW_TEXT.match(raw):
+            cur, skip = None, True
+        elif raw.startswith(b"diff --git "):
             cur = {"path": header_path(raw[11:]), "line": number, "added": [], "removed": [], "deleted": False}
             files.append(cur)
-            header = True
+            hunk_ln, skip = 0, False
         elif raw.startswith((b"diff --cc ", b"diff --combined ")):
             unread.append(f"the merge diff at line {number}")
-            cur, header = None, False
-        elif cur is None:
-            continue
-        elif m := HUNK.match(raw):
+            cur, skip = None, True
+        elif cur and m:
             old_left, new_ln, new_left = int(m[1] or 1), int(m[2]), int(m[3] or 1)
-            hunk_ln, header = number, False
-        elif header and raw.startswith(b"deleted file mode"):
+            hunk_ln, skip = number, False
+        elif cur and hunk_ln and raw.startswith(b"--- ") and lines[number:number + 1] and lines[number].startswith(b"+++ "):
+            cur, skip = None, False  # the next file, without its `diff --git` line
+        elif skip or mark in (b"", b"\\"):
+            continue
+        elif MAIL_END.match(raw):
+            skip = True
+        elif cur is None:
+            if m:
+                unread.append(NO_FILE.format(number))
+                skip = True
+        elif hunk_ln:
+            if content or raw.startswith(b"@@"):
+                unread.append(BAD_HUNK.format(hunk_ln) if content else NO_HUNK.format(number - 1))
+            skip = True
+        elif raw.startswith(b"deleted file mode"):
             cur["deleted"] = True
-        elif header and raw.startswith((b"rename to ", b"copy to ")):
+        elif raw.startswith((b"rename to ", b"copy to ")):
             cur["path"] = unquote(raw.split(b" to ", 1)[1])
+        elif raw.startswith(b"+++ "):
+            named = True
+        elif (content or raw.startswith(b"@@")) and not raw.startswith(b"--- "):
+            unread.append(NO_HUNK.format(number - 1))
+            skip = True
     if old_left > 0 or new_left > 0:
         unread.append(BAD_HUNK.format(hunk_ln))
+    elif named:
+        unread.append(NO_HUNK.format(len(lines)))
     for f in files:
         if f["path"] is None:
             unread.append(f"the file name at line {f['line']}")
