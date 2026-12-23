@@ -15,7 +15,7 @@ Claude loads a skill by itself when the task fits its description. You can also 
 
 ## Install
 
-Keep the `version` field identical in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, and `.codex-plugin/plugin.json`. The scripts need Python 3 (standard library only). `pr-erosion-check` uses `git` and, for PRs, `gh`.
+Keep the `version` field identical in `.claude-plugin/plugin.json`, `.antigravity-plugin/plugin.json`, and `.codex-plugin/plugin.json`. The scripts need Python 3.9 or later (standard library only). `pr-erosion-check` uses `git` and, for PRs, `gh`.
 
 ### Claude Code
 

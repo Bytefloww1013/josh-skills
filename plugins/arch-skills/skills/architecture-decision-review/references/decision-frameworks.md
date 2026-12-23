@@ -65,7 +65,7 @@ Michael Nygard, "Documenting Architecture Decisions" (2011), extended with fitne
 
 MADR (Markdown Architectural Decision Records, adr.github.io/madr) is a compatible, widely used variant; its "Confirmation" section plays the same role as "Fitness functions" here. If the repo already uses MADR, keep its headings and add a Scope line.
 
-If the repo already has ADRs in its own format, use that format and keep the same content: the path globs go in its scope field (for example YAML front matter `sources: [...]`), fitness functions in its enforcement field (for example `enforced-by: [...]`) or text, and "Revisit when" in its reopen section (for example "What would reopen it"). `adr_match.py` reads either a `Scope:` line or `sources:` front matter.
+If the repo already has ADRs in its own format, use that format and keep the same content: the path globs go in its scope field (for example YAML front matter `sources: [...]`), fitness functions in its enforcement field (for example `enforced-by: [...]`) or text, and "Revisit when" in its reopen section (for example "What would reopen it"). `erosion_scan.py` reads either a `Scope:` line or `sources:` front matter.
 
 ## Rules for ADRs that agents will read
 

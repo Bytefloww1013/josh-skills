@@ -39,7 +39,21 @@ Run `erosion_scan.py --help` the first time. Run it from this skill's folder or 
 python3 scripts/erosion_scan.py --repo <repo-root> --base <base> [--branch <head>] [--issue <n>] [--body <body-file>] [--adr-dir docs/adr] [--rules-dir docs/directives] [--area ...]
 ```
 
-This runs `diff_scan.py` (size, tests, swallow, suppress, bypass, abstraction, clones, nesting, hotspots, co-change), `scope_check.py` and `adr_match.py` in one pass; each of the three scripts can still be run alone (e.g. on a pasted diff).
+For a pasted diff, or a PR whose branch is not checked out, replace `--base <base>` with the saved diff:
+
+```
+python3 scripts/erosion_scan.py --diff /tmp/pr.diff --repo <repo-root> --branch <head> [--issue <n>] [--body <body-file>] [--adr-dir docs/adr] [--rules-dir docs/directives] [--area ...]
+```
+
+`--diff -` reads stdin. Leave out `--repo` if you don't have the repo.
+
+The output has three sections:
+
+- `diff_scan`: size, tests, swallow, suppress, todo, bypass, abstraction, clones, nesting, hotspots and co-change.
+- `scope_check`: the linked issues and the areas that the change touches.
+- `adr_match`: the ADRs and rule docs that govern the changed files.
+
+If the scan exits nonzero, it prints no result. Fix the cause that the error names and run it again.
 
 If imports changed, compare the module graph (TypeScript, JavaScript and Python are parsed; path aliases come from `package.json` and tsconfig):
 
@@ -50,7 +64,7 @@ python3 scripts/coupling_metrics.py --root <repo> [--module ...] --skip-tests --
 git worktree remove /tmp/base
 ```
 
-Read `new_cycle_edges` before `new_cycles`: it names the edge that closed a cycle. Without `--repo` (no git history), hotspots, co-change and reference counts are skipped; say so under "Not checked".
+Read `new_cycle_edges` before `new_cycles`: it names the edge that closed a cycle. A scan with `--diff` skips hotspots and co-change, because they need git history. Without `--repo` it also skips the reference counts. Copy what the `Skipped:` and `Not read:` lines name into "Not checked".
 
 ## Step 3. Pick the depth and the lenses
 
@@ -64,7 +78,7 @@ Read only the references the scan output calls for.
 | `bypass`, new edges, new cycle edges, SDP violations, `clones`, `nesting`, hotspots, co-change | `references/erosion-vectors.md` |
 | A new or changed call, schema, message, table use or shared value between modules | `references/connascence.md` |
 | Changes to migrations, schema files, OpenAPI/proto/GraphQL schemas, event payloads, public types | `references/contracts-evolution.md` |
-| An ADR or a `[judgment]` rule in scope | its text as printed by `adr_match.py` |
+| An ADR or a `[judgment]` rule in scope | its text as printed under `adr_match` |
 | Rating anything | `references/severity.md` |
 | Writing the "Prevent" line for a finding | `references/fitness-functions.md` |
 
@@ -85,7 +99,7 @@ Then do the checks no script can do. Spend effort here; this is where the real f
 1. **Duplication of existing code.** For each new function or constant, search the repo for its core expression and for synonyms of its name. A second copy of a business rule is a finding even at two lines.
 2. **New cross-boundary connascence.** For each new call, import, payload, table use or shared value between modules, write one connascence row. Anything stronger than Name or Type across the boundary is a finding.
 3. **Contract changes.** Removed or renamed fields, narrowed types, changed meaning under the same name, destructive migrations without expand and contract.
-4. **ADR invariants and judgment rules.** For each in-scope accepted ADR and each `[judgment]` rule printed by `adr_match.py`, check the diff against it.
+4. **ADR invariants and judgment rules.** For each in-scope accepted ADR and each `[judgment]` rule printed under `adr_match`, check the diff against it.
 5. **Test intent.** When a test changed in the same PR as the code it tests, compare each changed assertion with its base version and ask: would the new test still fail on the old bug? Also look in the source changes for special-casing of test inputs or fixture values.
 6. **Scope against the issue.** For each code area scope_check lists, find the sentence in a linked issue or the PR body that needs it. Supporting edits (its tests, docs it makes stale, a public export it uses, a regenerated registry) count as needed. An area with no such sentence, or two linked issues that share no feature, is a scope finding (pattern 4 in `ai-antipatterns.md`). If there is no linked issue, ask for one under Gaps.
 
@@ -158,6 +172,6 @@ Coding agents should run this before saying a task is done.
 - Lockfiles, generated code (`*.gen.ts`, snapshots, migration meta files) and vendored files are excluded from counts. Do not review them line by line.
 - A port with one adapter in front of a vendor or I/O is not speculative abstraction.
 - Imports between files inside one module are not boundary bypasses. The boundary is the module's public entry as seen from outside.
-- `diff_scan.py` cannot see multi-line catch blocks whose body is more than two lines; read broad catches it lists with a note.
+- The scan cannot see multi-line catch blocks whose body is more than two lines; read broad catches it lists with a note.
 - If the PR description says a test was intentionally changed, check the reason against the code; still report it if the reason does not hold.
 - A spec gap (the code does not do what the issue asks) is not erosion. Say "spec not reviewed" or hand it to a spec review, such as the repo's own code-review skill.

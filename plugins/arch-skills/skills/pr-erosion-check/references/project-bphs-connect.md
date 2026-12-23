@@ -26,12 +26,10 @@ Written from the repo at release 6.1.5 (November 2026). Where this file and the 
 ## Script flags for this repo
 
 ```
-AREAS="--area kernel=server --area kernel=web/src --area kernel=shared --area 'foundation/*' --area 'modules/*'"
+AREAS=(--area kernel=server --area kernel=web/src --area kernel=shared --area 'foundation/*' --area 'modules/*')
 python3 scripts/coupling_metrics.py --root . --module kernel=server --module kernel=web/src --module kernel=shared \
   --module 'foundation/*' --module 'modules/*' --skip-tests --exclude 'scripts/*' --exclude 'docs/*' --json
-python3 scripts/diff_scan.py /tmp/pr.diff --repo . $AREAS
-git diff --name-only origin/main...HEAD | python3 scripts/scope_check.py - --branch "$(git branch --show-current)" --body tmp/pr-body.md $AREAS
-git diff --name-only origin/main...HEAD | python3 scripts/adr_match.py --adr-dir docs/adr --rules-dir docs/directives -
+python3 scripts/erosion_scan.py --repo . --base origin/main --body tmp/pr-body.md --adr-dir docs/adr --rules-dir docs/directives "${AREAS[@]}"
 ```
 
 The coupling script reads the aliases from `package.json` and the tsconfig files by itself and leaves the `*.gen.ts` registries out.
@@ -53,15 +51,15 @@ The coupling script reads the aliases from `package.json` and the tsconfig files
 
 ## Decision records and rules
 
-- ADRs are in `docs/adr/`. Format: front matter with `description`, `sources` (the files the decision governs) and `enforced-by`; a `# Title`; a `Status: accepted (issue #N).` line; the decision in the opening paragraphs; `## Considered Options`; the evidence; `## What would reopen it`. `adr_match.py` reads this format.
-- Rules are in `docs/directives/`. Each rule ends in `[judgment]` (a reviewer checks it) or `[enforced: <script>]` (a script checks it). Review only the `[judgment]` rules that `adr_match.py --rules-dir docs/directives` prints for the changed files.
+- ADRs are in `docs/adr/`. Format: front matter with `description`, `sources` (the files the decision governs) and `enforced-by`; a `# Title`; a `Status: accepted (issue #N).` line; the decision in the opening paragraphs; `## Considered Options`; the evidence; `## What would reopen it`. `erosion_scan.py` reads this format.
+- Rules are in `docs/directives/`. Each rule ends in `[judgment]` (a reviewer checks it) or `[enforced: <script>]` (a script checks it). Review only the `[judgment]` rules that `erosion_scan.py --rules-dir docs/directives` prints for the changed files.
 - When architecture-decision-review writes a decision record here, write it in the repo's ADR format, not the template in `decision-frameworks.md`. Map: Scope globs go in `sources`; fitness functions go in `enforced-by` (scripts) and in the text; "Revisit when" becomes `## What would reopen it`. Keep the status `proposed` until the owner accepts it.
 - Feature plans follow `docs/directives/plans.md`; docs follow `docs/directives/writing-docs.md` (plain words, one idea per sentence).
 
 ## Issues, branches and PR scope
 
 - One GitHub issue per PR is the norm; a few related issues sometimes share one. The branch name carries the issue: `feature/build-issue30-docs-context-system`.
-- The PR body is drafted in `tmp/pr-body.md` (ignored by git). Pass it to `scope_check.py --body`.
+- The PR body is drafted in `tmp/pr-body.md` (ignored by git). Pass it to `erosion_scan.py --body`.
 - Scope is judged per area. A change in `modules/<a>` for an issue about `modules/<b>` needs a sentence in the issue or PR body that explains it. Kernel changes need the same.
 - A change to the docs system itself (the `scripts/docs*` checks, the directives, the doc header) goes in its own PR (`git-and-prs.md`, judgment rule). Treat a mix as a scope finding.
 - There is no size limit. CI scope goes by paths, never by size.
