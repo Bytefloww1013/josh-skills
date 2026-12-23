@@ -3,8 +3,9 @@
 
 Usage: python3 scripts/check_arch_skills_version.py <base commit>
 
-scripts/verify.sh runs this when the change touches an arch-skills hook or skill. The base is the tip of the base
-branch, not the merge base: two pull requests that both take the same next number then can't both pass.
+scripts/verify.sh runs this when the change touches the hooks.json, a hook or a skill of arch-skills. The base is
+the tip of the base branch, not the merge base, so a run that starts after another pull request took the same number
+fails. GitHub does not start that run by itself: run the checks again before you merge.
 """
 import json
 from pathlib import Path
@@ -57,8 +58,8 @@ def main():
         sys.exit(f"The arch-skills manifests hold different versions:\n{found}\n{ADVICE}")
     if current[0] <= base:
         sys.exit(
-            f"The change touches an arch-skills hook or skill, but the arch-skills version is {show(current[0])} "
-            f"and the base branch already has {show(base)}.\n{ADVICE}"
+            "The change touches the hooks.json, a hook or a skill of arch-skills, but "
+            f"the arch-skills version is {show(current[0])} and the base branch already has {show(base)}.\n{ADVICE}"
         )
     print(f"arch-skills {show(current[0])} is higher than {show(base)} on the base branch.")
 

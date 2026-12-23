@@ -1568,6 +1568,15 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertFalse((plugin / "skills/alpha/references/orphan.md").exists())
         self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "applied")
 
+    def test_plan_lists_the_tests_in_a_checkout_without_origin_main(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "noorigin", source_mode=True)
+        shutil.copyfile(ROOT / "scripts/verify.sh", repo / "scripts/verify.sh")
+        self.assertEqual(git_cmd(repo, "commit", "-qam", "use the real script").returncode, 0)
+        self.assertNotEqual(git_cmd(repo, "rev-parse", "--verify", "origin/main").returncode, 0)
+        script = plugin / "skills/audit/scripts/audit.py"
+        res = run_audit(script, "plan", "alpha", "--approve", "--out", str(self.tmp / "noorigin-plan"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_empty_test_list_and_unrunnable_tests_never_label_removed(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "nolist", source_mode=True)
         verify = repo / "scripts/verify.sh"

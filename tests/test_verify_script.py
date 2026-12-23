@@ -108,6 +108,18 @@ class RunTests(RepoCase):
             self.assert_result(output, "ok", check)
         self.assertIn("0 skipped", output)
 
+    def test_a_killed_check_fails_alone_and_every_check_gets_a_line(self):
+        self.write("tests/test_aaa_killed.py", "import os, signal\nos.kill(os.getppid(), signal.SIGKILL)\n")
+        for number in range(12):
+            self.write(f"tests/test_later_{number}.py", PASSING_TEST)
+        self.commit()
+        code, output = self.verify("--ci")
+        self.assertEqual(code, 1, output)
+        self.assert_result(output, "FAIL", "tests/test_aaa_killed.py")
+        for number in range(12):
+            self.assert_result(output, "ok", f"tests/test_later_{number}.py")
+        self.assertIn("verify: 1 of ", output)
+
     def test_antigravity_is_skipped_without_agy(self):
         path = [d for d in os.environ["PATH"].split(os.pathsep) if not os.access(os.path.join(d, "agy"), os.X_OK)]
         bin_dir = self.repo.parent / "bin"  # the tools that shared a folder with agy
@@ -202,6 +214,14 @@ class ArchSkillsVersionTests(RepoCase):
         self.git("mv", "plugins/arch-skills/hooks/hook.py", "plugins/arch-skills/hook.py")
         self.commit()
         self.assertEqual(self.version_check()[0], 1)
+
+    def test_the_antigravity_hook_file_needs_a_new_version(self):
+        self.write("plugins/arch-skills/hooks.json", "{}\n")
+        self.commit()
+        self.assertEqual(self.version_check()[0], 1)
+        self.set_version("0.10.0")
+        self.commit()
+        self.assertEqual(self.version_check()[0], 0)
 
     def test_a_change_to_test_files_alone_needs_no_version(self):
         self.write("plugins/arch-skills/hooks/test_pre_pr_reminder.py", "# changed\n")

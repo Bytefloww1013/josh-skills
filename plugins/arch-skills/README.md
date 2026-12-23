@@ -77,6 +77,6 @@ One check stays manual: the PR reminder hook in a real Claude Code session. The 
 
 Edit the skills here, in `skills/<name>/`. There is no build step.
 
-When you change a file in `hooks/` or `skills/`, set a higher version in the three `plugin.json` files (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`). `scripts/verify.sh` fails if the version is not higher than the one on `main`. A change to test files (`test_*.py`) alone needs no new version.
+When you change `hooks.json` or a file in `hooks/` or `skills/`, set a higher version in the three `plugin.json` files (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`). `scripts/verify.sh` fails if the version is not higher than the one on `main`. GitHub does not rerun the checks of an open pull request when `main` moves, so run them again before you merge one. A change to test files (`test_*.py`) alone needs no new version.
 
 Each skill carries its own copy of the reference files and scripts it shares with the others, so it works when installed alone. `severity.md`, `fitness-functions.md` and `project-bphs-connect.md` are in all four review skills, and other files in two or three. `state-machine-audit` and `user-flow-mapper` share no files. When you change a shared file, change every copy, then run `plugins/arch-skills/check-copies.sh`. It names each file whose copies differ and exits 1 if any do.

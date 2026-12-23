@@ -1370,10 +1370,14 @@ def parse_collision_warnings(log_text: str) -> list[str]:
 
 
 def list_test_modules(repo_root: Path) -> Optional[list[str]]:
-    """The unittest modules that scripts/verify.sh runs in CI, or None when the script can't list them."""
+    """The unittest modules that scripts/verify.sh runs in CI, or None when the script can't list them.
+
+    The base is HEAD because a source checkout may have no origin/main.
+    """
     try:
         listing = subprocess.run(
-            ["bash", "scripts/verify.sh", "--ci", "--list"], cwd=repo_root, capture_output=True, text=True
+            ["bash", "scripts/verify.sh", "--ci", "--list", "--base", "HEAD"],
+            cwd=repo_root, capture_output=True, text=True,
         )
     except OSError:
         return None

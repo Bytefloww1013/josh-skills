@@ -50,9 +50,10 @@ changed() {
 
 check_arch_skills_version() {
   local files
-  files=$(changed plugins/arch-skills/hooks plugins/arch-skills/skills ':(exclude,glob)**/test_*.py') || return 1
+  files=$(changed plugins/arch-skills/hooks.json plugins/arch-skills/hooks plugins/arch-skills/skills \
+    ':(exclude,glob)**/test_*.py') || return 1
   if [ -z "$files" ]; then
-    echo "The change touches no arch-skills hook or skill."
+    echo "The change touches no hooks.json, hook or skill of arch-skills."
     return 0
   fi
   python3 -B "$VERIFY_VERSION_CHECK" "$VERIFY_BASE_SHA"
@@ -68,7 +69,8 @@ run_check() {
   esac
 }
 
-# Runs one check, prints its result line and records a pass. A check that is killed records nothing, so it fails.
+# Runs one check, prints its result line and records both. A check that is killed records nothing, so it fails, and
+# the end of this file prints its line.
 report_check() {
   local file=$VERIFY_TMP/${1//\//_} start=$SECONDS result=FAIL
   if run_check "$1" >"$file.log" 2>&1 </dev/null; then
@@ -76,14 +78,16 @@ report_check() {
     : >"$file.ok"
   fi
   printf '%-4s  %s  %ss\n' "$result" "$1" "$((SECONDS - start))"
+  : >"$file.line"
 }
 
 run_all() { # <jobs> <check>...
   local jobs=$1
   shift
   # xargs keeps the checks in the foreground, so Ctrl-C stops them too. Its exit code is not used: the loop at the
-  # end of this file looks for the record of each check.
-  printf '%s\0' "$@" | xargs -0 -n 1 -P "$jobs" bash -c 'report_check "$1"' _ || true
+  # end of this file looks for the record of each check. The subshell takes the signal when a check kills its parent:
+  # xargs starts no further check after a command that a signal ended.
+  printf '%s\0' "$@" | xargs -0 -n 1 -P "$jobs" bash -c '(report_check "$1"); true' _ || true
 }
 
 ci=false
@@ -176,6 +180,7 @@ run_all "$((cores < MAX_JOBS ? cores : MAX_JOBS))" ${slow[@]+"${slow[@]}"} "${to
 
 failed=()
 for check in ${slow[@]+"${slow[@]}"} "${together[@]}" ${alone[@]+"${alone[@]}"}; do
+  [ -e "$VERIFY_TMP/${check//\//_}.line" ] || printf 'FAIL  %s  it was killed or did not start\n' "$check"
   [ -e "$VERIFY_TMP/${check//\//_}.ok" ] || failed+=("$check")
 done
 for check in ${failed[@]+"${failed[@]}"}; do
