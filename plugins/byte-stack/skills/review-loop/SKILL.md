@@ -15,14 +15,15 @@ of scope creep and don't be scared to push back.
 ## Budget
 
 - Default: 3 rounds total. Round 1 is full. Later rounds check only
-  changed instructions and code, open findings, and open questions.
+  changed instructions and code, open findings, and open questions, except
+  after a missing verdict or an invalid one with no findings (section 4).
 - Extend to 5 only for security, permissions, auth, data loss, or
   state/concurrency, while a Critical or High finding stays open with evidence.
   Or when the user asks.
 - Stop early on `PASS`, or on `PASS_WITH_CHANGES` once each finding is fixed or
-  declined, if the behavior is unchanged since review. Declined Medium, Low or
-  Nit findings and edits that leave behavior unchanged need no new round on
-  their own.
+  declined, if no question is open and the behavior is unchanged since review.
+  Declined Medium, Low or Nit findings and edits that leave behavior unchanged
+  need no new round on their own.
 - One reviewer only. The reviewer must not start subagents or reviewers.
 - Keep a ledger: id, severity, outcome, usage if returned. Never guess it.
 
@@ -108,8 +109,11 @@ Use a fresh `delegate_task` in T3, or start a fresh native review. Send the roun
 the ledger (`fixed:` / `disagree:` / `declined:` + evidence), the same base
 diff, and the change since last round. Ask the reviewer to review only open findings and
 instructions or code changed since the last round.
-If the last reply had questions, also send them with the facts you found, and
-ask for a verdict on everything that round could not judge.
+If a question is open, also send it with the facts you found, and ask for a
+verdict on everything the earlier round could not judge. A question stays open
+until a reviewer that has the facts returns a valid verdict.
+After a missing verdict, or an invalid one with no findings, send that round's
+request again instead. If it was round 1, ask for the full review.
 Mark each old id `resolved` or `still open: <reason>`.
 
 ## 5. Stop and ship
