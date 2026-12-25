@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check-report.py checks the principle-* slugs an implementor report cites under ## 4. Principles."""
+"""check-report.py checks an implementor report's principle-* slugs under ## 4. Principles and its Memory line."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +15,7 @@ HEAD = """# Implementor report: fixture
 ## Summary
 
 - Done.
+- **Memory:** tools unavailable
 
 ## 1. Files changed
 
@@ -52,8 +53,8 @@ class ReportPrincipleTests(unittest.TestCase):
     def install(self, name):
         shutil.copytree(SKILLS / name, self.skills / name)
 
-    def check(self, principles, code, tail=TAIL):
-        self.report.write_text(HEAD + principles + tail, encoding="utf-8")
+    def check(self, principles, code, tail=TAIL, head=HEAD):
+        self.report.write_text(head + principles + tail, encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-I", self.skills / "bmode/references/briefs/check-report.py", "implementor", self.report],
             cwd=self.temp, capture_output=True, text=True)
@@ -88,6 +89,28 @@ class ReportPrincipleTests(unittest.TestCase):
         for principles in ("- principle-laziness-protocol: small diff.\n", "- principle-foo: invented.\n", "None.\n"):
             with self.subTest(principles=principles):
                 self.assertEqual(self.check(principles, 0).splitlines(), ["PASS"])
+
+    def test_the_summary_says_what_memory_search_was_made(self):
+        line = "- **Memory:** tools unavailable\n"
+        for new, problem in (
+                ('- **Memory:** searched "upload retry" in app: #12, #40\n', None),
+                ('- **Memory:** searched "upload retry" in app: no match\n', None),
+                ("", "- no **Memory:** line in ## Summary: say what was searched, or that the tools are unavailable"),
+                ("- **Memory:**\n", "- the **Memory:** line in ## Summary is not filled in"),
+                ("- **Memory:** <searched ...>\n", "- the **Memory:** line in ## Summary is not filled in")):
+            with self.subTest(line=new):
+                output = self.check("None.\n", 1 if problem else 0, head=HEAD.replace(line, new))
+                self.assertEqual(output.splitlines(), [problem, "FAIL"] if problem else ["PASS"])
+
+    def test_a_memory_line_outside_the_summary_does_not_count(self):
+        line = "- **Memory:** tools unavailable\n"
+        self.assertIn("no **Memory:** line", self.check("None.\n", 1, TAIL + line, HEAD.replace(line, "")))
+
+    def test_a_repo_brief_without_the_line_does_not_need_it(self):
+        brief = self.skills / "bmode/references/briefs/implementor.md"
+        brief.write_text("".join(row for row in brief.read_text(encoding="utf-8").splitlines(True) if "**Memory:**" not in row),
+                         encoding="utf-8")
+        self.assertEqual(self.check("None.\n", 0, head=HEAD.replace("- **Memory:** tools unavailable\n", "")).splitlines(), ["PASS"])
 
 
 if __name__ == "__main__":

@@ -451,7 +451,7 @@ class AssetTests(unittest.TestCase):
         brief = (SKILLS / "bmode/references/briefs/reviewer.md").read_text(encoding="utf-8")
         rules = brief.split("## Reviewer rules", 1)[1].split("\n## ", 1)[0]
         numbers = [int(line.split(".", 1)[0]) for line in rules.splitlines() if line[:1].isdigit()]
-        self.assertEqual(numbers, list(range(1, 7)))
+        self.assertEqual(numbers, list(range(1, 8)))
         standards = ("CODING_STANDARDS.md", "AGENTS.md", "docs/standards.md")
         self.assertEqual([rules.index(name) for name in standards], sorted(rules.index(name) for name in standards))
         self.assertNotIn("file.ts", brief)

@@ -309,6 +309,7 @@ def _scout_report_text() -> str:
         "- **Status:** COMPLETE\n"
         "- **Answered:** 1 of 1 questions\n"
         "- **Key places:** `src/app.py:12`\n"
+        "- **Memory:** tools unavailable\n"
         "- **Next:** Start in `src/app.py:12`.\n\n"
         "## 1. Answers\n\n"
         "1. The entrypoint lives in `src/app.py:12` and returns zero on success.\n\n"
