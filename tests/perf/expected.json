@@ -16,10 +16,10 @@
       "stdout_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431"
     },
     "brief_check_summary": {
-      "stdout_sha256": "22340f97c97775f833537b5faa40418aad258dcd033e74b27fc51c84a3970c38"
+      "stdout_sha256": "a474e49f6886b8fbd533e06bb141dd0e3b5799a24c0fd91142fd6e63c0c0b91d"
     },
     "brief_fill_scout": {
-      "stdout_sha256": "e0253fdd76f3244399a6eb62fe477dd14e0097518f634c15c0909c3df26549be"
+      "stdout_sha256": "7d9acf4800d98d812a1f68641843de686f401eb6075c35e0c38efba3ee4d7457"
     },
     "capture_schema": {
       "stdout_sha256": "ffbd9c99a361c7c1e4149cb25ce74623b4986b4b95c162c742c840ef289547a7"
@@ -88,6 +88,6 @@
       "stdout_sha256": "3faea0e4bd7dd56e0c67730d092b54d4f5c98ad2751b909bc8294c27bf1d999c"
     }
   },
-  "fixture_digest": "70fcc319dd7e076f2a4f7678043ea67e1736150ddca83fc485f7c5b86bd0a9a1",
+  "fixture_digest": "aa4a45d094c7a6a25345c3a459d845ff283da4437b1449e050063e49a6164bb0",
   "schema_version": 1
 }

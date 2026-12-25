@@ -17,7 +17,9 @@ block (up to the next `## ` heading) 1 to 12 lines from its first non-blank line
 blank lines between them included. When the template's report has a `Principles` heading (the
 implementor's), each `principle-*` slug cited under it must name a skill installed beside bmode; a
 section with no slug, such as `None.`, passes. A selective install with no `principle-*` skill beside
-bmode has nothing to check against, so it skips this check. Prints one line per problem, then PASS
+bmode has nothing to check against, so it skips this check. When the template's `## Summary` has a
+`**Memory:**` line (the scout's and implementor's), the report's block needs one too, in one of the
+three forms the template gives. Prints one line per problem, then PASS
 or FAIL. Exit 0 on PASS, 1 on FAIL.
 
 --summary prints only the report's `## Summary` block (heading included): what a coordinator reads
@@ -42,6 +44,9 @@ ROLES = sorted(f.stem for f in HERE.glob("*.md") if f.name != "shared-rules.md")
 SKILLS = HERE.parents[2]  # the skills directory this bmode is installed in, wherever the host keeps it
 SLUG = re.compile(r"(?<![\w-])principle-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])")
 PLACE = re.compile(r"[\w./-]+\.\w+:\d+")
+MEMORY = re.compile(r"^[ \t]*[-*] \*\*Memory:\*\*[ \t]*(.*)$", re.M)
+MEMORY_VALUE = re.compile(r'searched "[^"]+" in [^:]+: .*\w.*|tools unavailable\b.*|search failed: .*\w.*', re.I)
+MEMORY_UNFILLED = re.compile(r"<(query|project|ids used, or no match|reason)>")
 SUMMARY_MAX = 12  # lines in a ## Summary block, from its first non-blank line to its last
 NO_SUMMARY = "no ## Summary block"
 
@@ -85,7 +90,9 @@ def spec(role):
     if field is None:
         sys.exit(f"{role}: template report needs a Status or Verdict line")
     label, values = field.groups()
-    return headings, label, [v.strip() for v in values.split("|")]
+    summary = re.search(r"^## Summary\n(.*?)(?=^## |\Z)", block[1], re.M | re.S)
+    wants_memory = summary is not None and MEMORY.search(summary[1]) is not None
+    return headings, label, [v.strip() for v in values.split("|")], wants_memory
 
 
 def verdicts(report):
@@ -119,6 +126,17 @@ def principle_problems(report, title):
             for slug in dict.fromkeys(SLUG.findall(section.group(1))) if slug not in installed]
 
 
+def memory_problems(summary):
+    """Problems with the Memory line in the report's Summary block."""
+    line = MEMORY.search(summary)
+    value = re.sub(r"^`(.*)`$", r"\1", line[1].strip()) if line else ""
+    if MEMORY_VALUE.fullmatch(value) and not MEMORY_UNFILLED.search(value):
+        return []
+    return [('no **Memory:** line in ## Summary' if line is None else 'the **Memory:** line in ## Summary has no valid answer')
+            + '; write one line: searched "<query>" in <project>: <ids used, or no match>, or tools unavailable, '
+              'or search failed: <reason>']
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--summary":
         lines = pathlib.Path(sys.argv[2]).read_text().splitlines()
@@ -129,7 +147,7 @@ def main():
         print(__doc__.strip())
         sys.exit(0 if sys.argv[1:2] in (["-h"], ["--help"]) else 2)
     role, report = sys.argv[1], pathlib.Path(sys.argv[2]).read_text()
-    headings, label, allowed = spec(role)
+    headings, label, allowed, wants_memory = spec(role)
     problems = []
 
     for h in headings:
@@ -138,6 +156,8 @@ def main():
             block = summary_block(report.splitlines())
             if isinstance(block, str):
                 problems.append(f"missing heading: ## {h}" if block == NO_SUMMARY else block)
+            elif wants_memory:
+                problems += memory_problems("\n".join(report.splitlines()[block[0]:block[1]]))
         elif not re.search(rf"^## {re.escape(title)}", report, re.M):
             problems.append(f"missing heading: ## {h}")
         elif re.fullmatch(r"(\d+\. )?Principles", title):
