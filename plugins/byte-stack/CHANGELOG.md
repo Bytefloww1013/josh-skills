@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.0
+
+- Add a claude-mem search step to the delegate briefs. <!-- #233 -->
+
 ## 1.9.2
 
 - Read the asset catalog in one place and report broken files. <!-- #228 -->
