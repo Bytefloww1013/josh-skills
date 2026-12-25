@@ -95,6 +95,8 @@ class ReportPrincipleTests(unittest.TestCase):
                 ('searched "upload retry" in app: #12, #40', True),
                 ('searched "upload retry" in app: no match; searched "upload" in hub: #7', True),
                 ("search failed: the worker did not answer", True),
+                ("Tools unavailable (claude-mem is not installed)", True),
+                ('`searched "Map<K,V> cache" in app: #12 (old -> new path)`', True),
                 ("", False), ("-", False), ("none", False), ("TODO", False), ("skipped", False),
                 ('searched "upload retry" in app:', False),
                 ('searched "<query>" in <project>: ids used, or no match', False),
@@ -110,6 +112,7 @@ class ReportPrincipleTests(unittest.TestCase):
             with self.subTest(role=role):
                 rules, report = (briefs / f"{role}.md").read_text(encoding="utf-8").split("\n## Report\n")
                 self.assertIn("\n2. **Memory first.**", rules)
+                self.assertIn("not a worktree folder's name", rules)
                 self.assertIn("Always pass `project`", rules)
                 self.assertIn("\n- **Memory:** ", report.split("\n## Summary\n", 1)[1].split("\n## ", 1)[0])
         self.assertIn("**Memory is a claim.**", (briefs / "reviewer.md").read_text(encoding="utf-8").split("\n## Report\n")[0])

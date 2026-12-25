@@ -45,7 +45,8 @@ SKILLS = HERE.parents[2]  # the skills directory this bmode is installed in, whe
 SLUG = re.compile(r"(?<![\w-])principle-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])")
 PLACE = re.compile(r"[\w./-]+\.\w+:\d+")
 MEMORY = re.compile(r"^[ \t]*[-*] \*\*Memory:\*\*[ \t]*(.*)$", re.M)
-MEMORY_VALUE = re.compile(r'searched "[^"<>]+" in [^:<>]+: [^<>]*\w[^<>]*|tools unavailable\.?|search failed: [^<>]*\w[^<>]*')
+MEMORY_VALUE = re.compile(r'searched "[^"]+" in [^:]+: .*\w.*|tools unavailable\b.*|search failed: .*\w.*', re.I)
+MEMORY_UNFILLED = re.compile(r"<(query|project|ids used, or no match|reason)>")
 SUMMARY_MAX = 12  # lines in a ## Summary block, from its first non-blank line to its last
 NO_SUMMARY = "no ## Summary block"
 
@@ -128,7 +129,8 @@ def principle_problems(report, title):
 def memory_problems(summary):
     """Problems with the Memory line in the report's Summary block."""
     line = MEMORY.search(summary)
-    if line and MEMORY_VALUE.fullmatch(line[1].strip()):
+    value = re.sub(r"^`(.*)`$", r"\1", line[1].strip()) if line else ""
+    if MEMORY_VALUE.fullmatch(value) and not MEMORY_UNFILLED.search(value):
         return []
     return [('no **Memory:** line in ## Summary' if line is None else 'the **Memory:** line in ## Summary has no valid answer')
             + '; write one line: searched "<query>" in <project>: <ids used, or no match>, or tools unavailable, '
