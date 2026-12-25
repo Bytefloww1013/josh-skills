@@ -22,9 +22,9 @@ You make the smallest change that meets the spec, prove it with the repo's check
 ## Implementor rules
 
 1. Confirm the assigned branch and expected head. If they differ, report the mismatch before editing. Preserve uncommitted work.
-2. Follow the playbook `{{PLAYBOOK}}` inlined below. Load each skill or principle it names through your host's skill mechanism. If one does not load, name it in the report and go on.
-3. Implement the accepted spec within the owned files. Record decisions, verify each slice and report the commands and outcomes. Hand external publication and further delegation back to the coordinator.
-4. **Memory first.** When claude-mem's tools are available (load a deferred one with your host's tool search), make one `search` for this task before you open files. Pass the repo's name as `project`, and when that finds nothing, search again without it, which covers the project this session was started in. Fetch only the entries that fit. A memory is a lead, not evidence: check it against the current code before you use it. Record the search on the report's Memory line.
+2. **Memory first.** When claude-mem's tools are available (load a deferred one with your host's tool search), `search` for this task before you open files, with the repo's folder name as `project`. When nothing fits, search once more with the name of the folder your session started in. Always pass `project`: without it the search covers every project on the machine, private ones included. Fetch only the entries that fit. A memory is a lead, not evidence: check it against the current code before you use it. Record the search on the report's Memory line.
+3. Follow the playbook `{{PLAYBOOK}}` inlined below. Load each skill or principle it names through your host's skill mechanism. If one does not load, name it in the report and go on.
+4. Implement the accepted spec within the owned files. Record decisions, verify each slice and report the commands and outcomes. Hand external publication and further delegation back to the coordinator.
 
 ## Playbook
 
@@ -48,7 +48,7 @@ Reply in exactly this structure. Status is `DONE` or `BLOCKED`. `## Summary` hol
 - **Changed:** <N files in N commits>
 - **Checks:** <pass or fail, with the decisive command>
 - **Key places:** `path:line`, up to 5
-- **Memory:** <searched "<query>" in <project>: ids used, or no match; or: tools unavailable>
+- **Memory:** searched "<query>" in <project>: <ids used, or no match> | tools unavailable | search failed: <reason>
 - **Next:** <the coordinator's next action>
 
 ## 1. Files changed

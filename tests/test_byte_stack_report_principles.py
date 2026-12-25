@@ -91,25 +91,39 @@ class ReportPrincipleTests(unittest.TestCase):
                 self.assertEqual(self.check(principles, 0).splitlines(), ["PASS"])
 
     def test_the_summary_says_what_memory_search_was_made(self):
-        line = "- **Memory:** tools unavailable\n"
-        for new, problem in (
-                ('- **Memory:** searched "upload retry" in app: #12, #40\n', None),
-                ('- **Memory:** searched "upload retry" in app: no match\n', None),
-                ("", "- no **Memory:** line in ## Summary: say what was searched, or that the tools are unavailable"),
-                ("- **Memory:**\n", "- the **Memory:** line in ## Summary is not filled in"),
-                ("- **Memory:** <searched ...>\n", "- the **Memory:** line in ## Summary is not filled in")):
-            with self.subTest(line=new):
-                output = self.check("None.\n", 1 if problem else 0, head=HEAD.replace(line, new))
-                self.assertEqual(output.splitlines(), [problem, "FAIL"] if problem else ["PASS"])
+        for value, valid in (
+                ('searched "upload retry" in app: #12, #40', True),
+                ('searched "upload retry" in app: no match; searched "upload" in hub: #7', True),
+                ("search failed: the worker did not answer", True),
+                ("", False), ("-", False), ("none", False), ("TODO", False), ("skipped", False),
+                ('searched "upload retry" in app:', False),
+                ('searched "<query>" in <project>: ids used, or no match', False),
+                ('searched "<query>" in <project>: <ids used, or no match> | tools unavailable | search failed: <reason>', False)):
+            with self.subTest(value=value):
+                output = self.check("None.\n", 0 if valid else 1, head=HEAD.replace("tools unavailable", value))
+                self.assertEqual(output.splitlines()[-1], "PASS" if valid else "FAIL")
+                self.assertEqual("the **Memory:** line in ## Summary has no valid answer" in output, not valid)
+
+    def test_scout_and_implementor_briefs_ask_for_the_search_and_the_line(self):
+        briefs = SKILLS / "bmode/references/briefs"
+        for role in ("scout", "implementor"):
+            with self.subTest(role=role):
+                rules, report = (briefs / f"{role}.md").read_text(encoding="utf-8").split("\n## Report\n")
+                self.assertIn("\n2. **Memory first.**", rules)
+                self.assertIn("Always pass `project`", rules)
+                self.assertIn("\n- **Memory:** ", report.split("\n## Summary\n", 1)[1].split("\n## ", 1)[0])
+        self.assertIn("**Memory is a claim.**", (briefs / "reviewer.md").read_text(encoding="utf-8").split("\n## Report\n")[0])
 
     def test_a_memory_line_outside_the_summary_does_not_count(self):
         line = "- **Memory:** tools unavailable\n"
         self.assertIn("no **Memory:** line", self.check("None.\n", 1, TAIL + line, HEAD.replace(line, "")))
 
-    def test_a_repo_brief_without_the_line_does_not_need_it(self):
+    def test_a_brief_without_the_line_in_its_summary_does_not_need_it(self):
         brief = self.skills / "bmode/references/briefs/implementor.md"
-        brief.write_text("".join(row for row in brief.read_text(encoding="utf-8").splitlines(True) if "**Memory:**" not in row),
-                         encoding="utf-8")
+        rows = brief.read_text(encoding="utf-8").splitlines(True)
+        memory = next(row for row in rows if "**Memory:**" in row)
+        text = "".join(row for row in rows if row != memory)
+        brief.write_text(text.replace("## 7. Blockers and risks\n", "## 7. Blockers and risks\n\n" + memory), encoding="utf-8")
         self.assertEqual(self.check("None.\n", 0, head=HEAD.replace("- **Memory:** tools unavailable\n", "")).splitlines(), ["PASS"])
 
 
