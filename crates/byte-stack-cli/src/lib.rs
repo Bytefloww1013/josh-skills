@@ -92,6 +92,7 @@ pub fn run(context: &Context, args: Vec<OsString>) -> Outcome {
 }
 
 /// Runs the tool that this process was started for, and writes its output.
+#[must_use = "return the process exit code from main"]
 pub fn main() -> ExitCode {
     let outcome = match Context::from_process() {
         Ok(context) => run(&context, std::env::args_os().skip(1).collect()),

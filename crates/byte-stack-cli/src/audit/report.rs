@@ -132,11 +132,12 @@ pub(super) fn write(plugin: &Plugin, folder: &Path) -> Done {
     brief_refuter(plugin, folder, &judged, &refuted)?;
     findings.extend(judged);
 
-    let applied = if folder.join("apply.json").symlink_metadata().is_ok() {
-        Some(require(folder, "apply.json", Applied::parse)?)
-    } else {
-        None
-    };
+    let applied = folder
+        .join("apply.json")
+        .symlink_metadata()
+        .is_ok()
+        .then(|| require(folder, "apply.json", Applied::parse))
+        .transpose()?;
     add_patches(folder, &mut findings, applied.is_some())?;
     for finding in &mut findings {
         let outcome = applied
