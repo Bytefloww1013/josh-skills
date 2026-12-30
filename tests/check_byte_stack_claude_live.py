@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+# Git sets these for its own hooks, where they would point the Git calls below at another repository.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+    os.environ.pop(_name, None)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
