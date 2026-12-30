@@ -16,6 +16,10 @@ import sys
 import tempfile
 import unittest
 
+# Git sets these for its own hooks, where they would point the Git calls below at another repository.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+    os.environ.pop(_name, None)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_byte_stack_pr_review_status import HEAD, check_run, contexts, pull_request, thread
 
