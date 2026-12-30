@@ -56,6 +56,8 @@ class RepoCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+            os.environ.pop(name, None)  # in a Git hook, the setup would commit to the repository that they name
         temp = tempfile.TemporaryDirectory(prefix="verify script ")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name) / "repo"
