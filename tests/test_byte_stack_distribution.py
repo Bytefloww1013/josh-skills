@@ -279,6 +279,28 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual([line.split("  ")[1] for line in out.splitlines()],
                                  ["Zeta/byte-stack", "alpha/byte-stack", "linux-x86_64/byte-stack"])
 
+    @unittest.skipUnless((platform.system(), platform.machine()) == ("Linux", "x86_64"),
+                         "needs the staged Linux x86_64 program")
+    def test_the_launcher_runs_the_plugin_program_without_system_folders_on_path(self):
+        plugin = self.temp / "byte-stack"
+        shutil.copytree(PLUGIN, plugin)
+        empty = self.temp / "empty"
+        empty.mkdir()
+        runs = self.temp / "runs"
+        (runs / "one").mkdir(parents=True)
+        self.env = {name: value for name, value in self.env.items() if not name.startswith("BYTE_STACK_")}
+        shell = shutil.which("sh")
+        for skill in ("bmode", "extract-assets"):
+            launch = plugin / "skills" / skill / "bin/launch.sh"
+            link = self.temp / f"{skill}.sh"
+            link.symlink_to(launch)
+            for script in (launch, link):
+                for path in ("", str(empty)):
+                    with self.subTest(script=script.name, skill=skill, path=path):
+                        self.env["PATH"] = path
+                        # run-dir-usage needs no other program, so only the launcher can fail here.
+                        self.assertIn("in 1 run dirs", self.command(shell, script, "byte-stack", "run-dir-usage", str(runs)))
+
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI unavailable")
     def test_codex_install(self):
         self.command("codex", "plugin", "marketplace", "add", str(ROOT))

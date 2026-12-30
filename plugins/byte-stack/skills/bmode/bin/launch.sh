@@ -27,11 +27,17 @@ case $tool in
 esac
 shift
 
+# Runs a system command. PATH can be empty or lack the system folders, so they come after it.
+system() (
+	PATH=${PATH:+$PATH:}/usr/bin:/bin
+	"$@"
+)
+
 # This file can be a symlink. The limit ends a loop of links.
 self=$0
 links=0
 while [ -L "$self" ] && [ "$links" -lt 40 ]; do
-	target=$(readlink "$self") || break
+	target=$(system readlink "$self") || break
 	case $target in
 		/*) self=$target ;;
 		*)
@@ -89,12 +95,12 @@ try() {
 
 find_program() {
 	if [ -n "$bmode" ]; then
-		case $(uname -s 2>/dev/null) in
+		case $(system uname -s 2>/dev/null) in
 			Linux) os=linux ;;
 			Darwin) os=darwin ;;
 			*) os= ;;
 		esac
-		case $(uname -m 2>/dev/null) in
+		case $(system uname -m 2>/dev/null) in
 			x86_64 | amd64) arch=x86_64 ;;
 			aarch64 | arm64) arch=aarch64 ;;
 			*) arch= ;;
