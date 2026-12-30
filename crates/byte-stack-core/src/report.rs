@@ -246,8 +246,8 @@ fn section(report: &[&str], is_heading: impl Fn(&str) -> bool) -> Option<String>
 
 /// Lists what is wrong with a report.
 ///
-/// `role` is the template's name. `installed` holds the names of the `principle-*` skills beside bmode; when it is empty,
-/// as in a selective install, the principles are not checked. For the `claims-refuter` role, add the result of
+/// `role` is the template's name. `installed` holds the names of the `principle-*` cards that bmode bundles; when it is empty,
+/// as in a copy without that folder, the principles are not checked. For the `claims-refuter` role, add the result of
 /// [`refuter_problems`](crate::claims::refuter_problems).
 ///
 /// Each problem is fixed text with words from the template or a `principle-*` name. It never repeats the report.
@@ -331,7 +331,7 @@ fn principle_problems(text: &str, title: &str, installed: &BTreeSet<String>) -> 
         .map(|span| &text[span])
         .filter(|slug| seen.insert(*slug) && !installed.contains(*slug))
         .map(|slug| {
-            format!("## {title}: unknown principle {slug}, no such skill is installed beside bmode")
+            format!("## {title}: unknown principle {slug}, bmode has no such principle card")
         })
         .collect()
 }

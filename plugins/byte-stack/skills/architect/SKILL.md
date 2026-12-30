@@ -1,7 +1,7 @@
 ---
 name: architect
-description: "Build two structurally different architectural plans for an idea or piece of work, review both with the arch-skills plugin, and pick the better one as the plan to build. Use for /architect, 'architect this', 'design this', or non-trivial work where jumping to code would lock in the wrong shape."
-
+description: "Build two structurally different architectural plans for a piece of work, review both, and pick the better one to build. Manual only (/architect)."
+disable-model-invocation: true
 ---
 
 # Architect
@@ -43,7 +43,7 @@ Skip steps 1 and 2 only when the work is greenfield, with no surrounding system 
 
 ## Phase 2: Frame two directions
 
-The two plans must differ in their whole shape, not in details inside one shape. This is the **exhaust-the-design-space** principle skill made concrete.
+The two plans must differ in their whole shape, not in details inside one shape. A second shape shows what the first one gives up.
 
 1. Name the load-bearing question the design turns on: where the state lives, which module owns the rule, what the public surface is, sync or async, one module or several.
 2. Write two directions that answer it differently. Each direction is one or two sentences that commit to an answer, for example "A: one `Billing` module owns invoices and exposes three operations" and "B: invoices stay in `Orders`; a pure `pricing` library computes totals".
@@ -110,10 +110,10 @@ Run this phase only when the invoker asked you to build, or when a calling skill
 
 **Implement against the plan.** `final-plan.md` is the contract.
 
-- Write the caller's usage first, then fill the sketched types and signatures with code. The scaffold can land as its own commit first, per the "scaffold first" mode of the **foundational-thinking** principle skill. Planned, scoped breakage while you fill it in is fine, per the **outcome-oriented-execution** principle skill.
+- Write the caller's usage first, then fill the sketched types and signatures with code. The scaffold can land as its own commit first, per the "scaffold first" mode of the `principle-foundational-thinking` reference card. If bmode is installed, `byte-stack assets resolve references principles/<name>` finds each card named here. Planned, scoped breakage while you fill it in is fine, per the `principle-outcome-oriented-execution` reference card.
 - Treat a deviation from the plan as a signal to report, not friction to absorb. When a function needs a parameter the plan didn't anticipate, decide whether the plan was wrong, the requirement was missed, or the implementation is overreaching, and say which in the reply.
 
-**Scrap when the architecture is wrong.** When implementation keeps producing friction the plan can't absorb, throw the plan out. Don't bolt fixes onto a wrong design, per the **redesign-from-first-principles** and **fix-root-causes** principle skills.
+**Scrap when the architecture is wrong.** When implementation keeps producing friction the plan can't absorb, throw the plan out. Don't bolt fixes onto a wrong design, per the `principle-redesign-from-first-principles` and `principle-fix-root-causes` reference cards.
 
 The signal is a pattern, not one instance. These are the tells:
 
@@ -130,5 +130,5 @@ When you scrap:
 
 1. Run the **how** skill over what has been built, and add what it found to `brief.md` as constraints.
 2. Redesign as if those constraints had been there on day one, per redesign-from-first-principles.
-3. Subtract before adding, per the **subtract-before-you-add** principle skill. The new plan starts smaller than the old one.
+3. Subtract before adding, per the `principle-subtract-before-you-add` reference card. The new plan starts smaller than the old one.
 4. Return to Phase 2. Keep the losing plan from the last round in view: it may now be the stronger direction.

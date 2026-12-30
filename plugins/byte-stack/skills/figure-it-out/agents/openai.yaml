@@ -1,0 +1,7 @@
+interface:
+  display_name: "Figure It Out"
+  short_description: "Design and run a playbook for a large task"
+  default_prompt: "Use $figure-it-out to plan and run this large task."
+
+policy:
+  allow_implicit_invocation: false

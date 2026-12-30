@@ -49,9 +49,6 @@ class ReportPrincipleTests(unittest.TestCase):
         shutil.copytree(SKILLS / "bmode", self.skills / "bmode")
         self.report = self.temp / "report.md"
 
-    def install(self, name):
-        shutil.copytree(SKILLS / name, self.skills / name)
-
     def check(self, principles, code, tail=TAIL, head=HEAD):
         self.report.write_text(head + principles + tail, encoding="utf-8")
         result = subprocess.run(
@@ -60,18 +57,15 @@ class ReportPrincipleTests(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
 
-    def test_full_install_accepts_installed_slugs_and_none(self):
-        self.install("principle-laziness-protocol")
-        self.install("principle-boundary-discipline")
+    def test_bundled_slugs_and_none_are_accepted(self):
         for principles in (
                 "- principle-laziness-protocol: kept the diff to one function.\n",
-                "- `byte-stack:principle-boundary-discipline`: parsed args once; principle-laziness-protocol.\n",
+                "- `principle-boundary-discipline`: parsed args once; principle-laziness-protocol.\n",
                 "None.\n"):
             with self.subTest(principles=principles):
                 self.assertEqual(self.check(principles, 0).splitlines(), ["PASS"])
 
-    def test_full_install_rejects_unknown_slugs_and_names_them_with_the_section(self):
-        self.install("principle-laziness-protocol")
+    def test_unknown_slugs_are_rejected_with_the_name_of_the_section(self):
         output = self.check("- principle-laziness-protocol: small diff.\n- principle-foo: invented.\n"
                             "- principle-laziness: truncated.\n", 1)
         self.assertIn("## 4. Principles: unknown principle principle-foo,", output)
@@ -80,11 +74,21 @@ class ReportPrincipleTests(unittest.TestCase):
         self.assertEqual(output.splitlines()[-1], "FAIL")
 
     def test_slugs_outside_the_principles_section_are_not_checked(self):
-        self.install("principle-laziness-protocol")
         tail = TAIL.replace("- none", "- principle-foo is named in a risk")
         self.assertEqual(self.check("None.\n", 0, tail).splitlines(), ["PASS"])
 
-    def test_selective_install_without_principle_skills_skips_the_check(self):
+    def test_only_a_markdown_card_makes_a_principle_known(self):
+        cards = self.skills / "bmode/references/principles"
+        (cards / "principle-notes.txt").write_text("x\n", encoding="utf-8")
+        (cards / "principle-folder.md").mkdir()
+        (self.skills / "principle-old/").mkdir()
+        (self.skills / "principle-old/SKILL.md").write_text("# Old\n", encoding="utf-8")
+        output = self.check("- principle-notes, principle-folder and principle-old.\n", 1)
+        for name in ("principle-notes", "principle-folder", "principle-old"):
+            self.assertIn(f"unknown principle {name},", output)
+
+    def test_a_copy_without_principle_cards_skips_the_check(self):
+        shutil.rmtree(self.skills / "bmode/references/principles")
         for principles in ("- principle-laziness-protocol: small diff.\n", "- principle-foo: invented.\n", "None.\n"):
             with self.subTest(principles=principles):
                 self.assertEqual(self.check(principles, 0).splitlines(), ["PASS"])

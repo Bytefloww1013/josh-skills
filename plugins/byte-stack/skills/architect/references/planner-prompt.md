@@ -17,19 +17,19 @@ Don't read the other planner's output, even if you can reach it.
 
 ## Discipline
 
-The reviewers judge plans on these points, so apply each one:
+The reviewers judge plans on these points, so apply each one. The rules stand on their own. If bmode is installed, `byte-stack assets resolve references principles/<name>` finds the reference card that a rule names.
 
 - **Caller's usage first.** Write the README-style usage and two or three real call sites before the types, then derive the type sketch from them. When the two disagree, change the sketch to fit the usage, not the reverse.
 - **Data structures first.** Get the core types right and the code becomes obvious. Trace each main access pattern through the proposed structure. If the answer is "we'll add a map, index or cache later", the structure is wrong.
 - **Interface depth.** Compare the capability hidden behind the public surface with the size of that surface. Prefer a small, simple interface that pulls complexity into the module, even when the implementation becomes less simple. Keep transport and wire types off the public API: parse into domain types behind the interface.
-- **One owner per piece of state.** When two actors might both write, ask what happens. If the answer isn't "nothing", give each actor its own state and merge at the read boundary, per the **separate-before-serializing-shared-state** principle skill.
+- **One owner per piece of state.** When two actors might both write, ask what happens. If the answer isn't "nothing", give each actor its own state and merge at the read boundary, per the `principle-separate-before-serializing-shared-state` reference card.
 - **Boundary crossings named.** List every place where data or calls cross a module, service or process boundary, with what crosses. Only names and types should cross. Say why if anything stronger does (shared meaning of values, call order, a shared algorithm).
 - **Visible boundaries in the sketch.** Use `not implemented` errors for bodies, `// TODO` pseudocode for tricky logic, and doc comments that state intent and invariants. A reader should trace data from input to output through the types and signatures alone.
-- **Invariants in types.** Prefer types that are hard to misuse over runtime checks, and runtime checks over prose comments, per the **encode-lessons-in-structure** principle skill.
-- **Validate at the boundary.** Parse outside data once at the edge and trust the types inside, per the **boundary-discipline** principle skill. Keep business logic in pure functions and the shell thin.
+- **Invariants in types.** Prefer types that are hard to misuse over runtime checks, and runtime checks over prose comments.
+- **Validate at the boundary.** Parse outside data once at the edge and trust the types inside, per the `principle-boundary-discipline` reference card. Keep business logic in pure functions and the shell thin.
 - **One source of truth per invariant.** Derive rather than sync.
-- **Idempotent transitions.** Say what happens when an operation runs twice or crashes halfway, per the **make-operations-idempotent** principle skill.
-- **Short call chains.** If tracing a flow needs more than three files, flatten it, per the **laziness-protocol** and **minimize-reader-load** principle skills.
+- **Idempotent transitions.** Say what happens when an operation runs twice or crashes halfway, per the `principle-make-operations-idempotent` reference card.
+- **Short call chains.** If tracing a flow needs more than three files, flatten it, per the `principle-laziness-protocol` and `principle-minimize-reader-load` reference cards.
 - **No invented numbers.** Use only the quality goals in `brief.md`. Write `TBD (owner: ...)` for anything else.
 
 ## Report

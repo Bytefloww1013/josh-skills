@@ -78,8 +78,8 @@ impl World {
             "---\nname: how\n---\n# How\n\nHow text.\n",
         );
         self.0.write(
-            &format!("{root}/skills/principle-a/SKILL.md"),
-            "---\nname: a\n---\n# A\n\nRule text.\n",
+            &format!("{root}/skills/bmode/references/principles/principle-a.md"),
+            "---\nuse-when: Now.\n---\n# A\n\nRule text.\n",
         );
         let skill = format!("{root}/skills/bmode");
         self.0.write(&format!("{skill}/SKILL.md"), "# bmode\n");
@@ -321,6 +321,50 @@ fn a_playbook_expands_to_its_skills() {
     playbook("../how");
     expand("p").unwrap_err();
     assert!(expand("absent").unwrap().is_none());
+}
+
+#[test]
+fn a_principle_is_a_reference_card_that_a_repo_can_override() {
+    let world = World::new();
+    let bmode = world.install(".claude", OLD, "rule");
+    world.register_version(OLD);
+    let owner = Owner::new(&bmode, &bmode);
+    let repo = world.at("repo");
+    let expand = |names: &str| {
+        world.0.write(
+            "repo/.byte-stack/playbooks/p.md",
+            format!("---\nuse-when: Now.\nprinciples: {names}\n---\n# P\n"),
+        );
+        expand_playbook(&world.hosts(), &repo, "p", &owner, &repo).map(Option::unwrap)
+    };
+    let bundled = bmode.join("references/principles/principle-a.md");
+
+    // Only the card counts: a skill folder of the same name is not a principle.
+    world.0.write(
+        &format!("home/.claude/{}/skills/principle-b/SKILL.md", pin(OLD)),
+        "# B\n\nSkill text.\n",
+    );
+    let expansion = expand("principle-a, byte-stack:principle-a, principle-b, other:principle-a");
+    let expansion = expansion.unwrap();
+    let paths: Vec<_> = expansion.skills.iter().map(|it| it.path.clone()).collect();
+    assert_eq!(paths, [Some(bundled.clone()), Some(bundled), None, None]);
+    let text = expansion.inline(u64::MAX).unwrap();
+    assert!(text.contains("Rule text.") && !text.contains("use-when: Now.\n---\n# A"));
+    assert!(!text.contains("Skill text."));
+
+    let card = world.0.write(
+        "repo/.byte-stack/references/principles/principle-a.md",
+        "# A\n\nRepo rule.\n",
+    );
+    let expansion = expand("principle-a").unwrap();
+    assert_eq!(expansion.skills[0].path.as_deref(), Some(card.as_path()));
+    let text = expansion.inline(u64::MAX).unwrap();
+    assert!(text.contains("Repo rule.") && !text.contains("Rule text."));
+
+    // A broken override is an error. The bundled card never hides it.
+    fs::remove_file(&card).unwrap();
+    symlink(world.at("repo/x"), &card).unwrap();
+    expand("principle-a").unwrap_err();
 }
 
 #[test]

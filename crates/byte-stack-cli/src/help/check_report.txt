@@ -9,8 +9,8 @@ or FAIL. It looks for:
 - a `path:line` place, for a scout, for every reviewer verdict including PASS, for an implementor that is DONE, and for a
   gen-issue-decider that is COMPLETE
 - a `## Summary` block of 1 to 12 lines outside a code fence, with a `**Memory:**` line when the template has one
-- the name of an installed skill for each `principle-*` that the Principles section names, when bmode has such skills
-  beside it
+- the name of a card in bmode's `references/principles` for each `principle-*` that the Principles section names, when
+  that folder has cards
 - a complete JSON verdict list, for docs-review-refuter and claims-refuter
 
 --summary prints only the report's `## Summary` block, with its heading.

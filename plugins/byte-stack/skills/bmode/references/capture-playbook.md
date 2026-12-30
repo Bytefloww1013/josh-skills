@@ -13,7 +13,7 @@ Skip capture silently if ANY hard disqualifier holds:
 
 Prompt only when ALL three criteria hold:
 1. **Repo-specific choreography:** Concrete local commands, paths, build/test/release steps, or ordering constraints absent from bundled playbooks.
-2. **Repeatable class:** Likely to recur in this repository, came from a second-time correction (`principle-encode-lessons-in-structure`), or was designed as an uncovered workflow via `figure-it-out`.
+2. **Repeatable class:** Likely to recur in this repository, came from a second-time correction (see `correct`), or was designed as an uncovered workflow via `figure-it-out`.
 3. **Verified:** At least one concrete verification check ran and passed in this session.
 
 Prompt with one line after the task result:
