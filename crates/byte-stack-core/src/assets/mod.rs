@@ -31,4 +31,4 @@ pub use markdown::{
     parse_skill_list, validate_key,
 };
 pub use pins::{PinHit, PinMatch, PinScan, byte_stack_pins, find_pinned_cache_matches, scan_paths};
-pub use scalar::{Scalar, parse_scalar};
+pub use scalar::{BadScalar, Scalar, parse_scalar};

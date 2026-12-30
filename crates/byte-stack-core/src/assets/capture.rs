@@ -6,7 +6,6 @@ use std::ops::Range;
 use serde_json::{Map, Value};
 
 use super::markdown::{Frontmatter, Kind, parse_frontmatter, validate_key};
-use super::scalar::{Scalar, parse_scalar};
 use crate::fs_safe::sha256_hex;
 use crate::json::{Style, dumps};
 use crate::rx::{is_line_break, is_space, lines, lines_keep_ends, rx, strip};
@@ -252,17 +251,21 @@ fn check_key(problems: &mut Problems, label: &str, kind: Option<Kind>, key: &str
 
 /// Writes a value so that [`parse_frontmatter`] reads the same text back.
 fn frontmatter_value(value: &str) -> String {
-    let is_plain = !value.is_empty()
-        && !value.starts_with(['-', '?'])
-        && parse_scalar(value) == Some(Scalar::Plain(value));
-    if is_plain {
-        return value.to_owned();
+    let quote = value.is_empty()
+        || value != strip(value)
+        || value.contains(": ")
+        || value.contains(" #")
+        || value.ends_with(':')
+        || value.starts_with(|ch| "\"'[{>|!&*?-%@#".contains(ch));
+    if quote {
+        let style = Style {
+            unicode: true,
+            ..Style::default()
+        };
+        dumps(&Value::from(value), style)
+    } else {
+        value.to_owned()
     }
-    let style = Style {
-        unicode: true,
-        ..Style::default()
-    };
-    dumps(&Value::from(value), style)
 }
 
 /// Splits off the `content-sha256` line. Returns the rest of the text, and the line's value.

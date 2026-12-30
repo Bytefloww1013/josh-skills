@@ -9,8 +9,10 @@ use crate::rx::strip;
 pub enum Scalar<'t> {
     /// Text without quotes. It is empty when the line holds no value.
     Plain(&'t str),
-    /// Text in single or double quotes.
+    /// Text in single quotes, or in double quotes with nothing that JSON lacks.
     Quoted(String),
+    /// Text in double quotes with a tab or an escape that YAML has and JSON lacks, such as `\x41`.
+    YamlQuoted(String),
 }
 
 impl Scalar<'_> {
@@ -19,28 +21,42 @@ impl Scalar<'_> {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Plain(text) => text,
-            Self::Quoted(text) => text,
+            Self::Quoted(text) | Self::YamlQuoted(text) => text,
         }
     }
 }
 
+/// Why a value is not a scalar on one line. Each reader decides what it does with such a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadScalar {
+    /// A value without quotes that YAML refuses or reads as something else: a list, a map, a block text, an anchor, an
+    /// alias, a tag, or a text with `: ` in it.
+    NotPlain,
+    /// A quoted text without its end, with a bad escape or with text after it.
+    Broken,
+}
+
 /// Reads one value and the comment after it.
 ///
-/// `None` means that the value is not a scalar on one line: a quoted text without its end, with a bad escape or with
-/// text after it, a list, a map, a block text, an anchor, an alias or a tag, or a plain text that YAML refuses.
-#[must_use]
-pub fn parse_scalar(value: &str) -> Option<Scalar<'_>> {
+/// # Errors
+///
+/// Returns a [`BadScalar`] for a value that is not a scalar on one line.
+pub fn parse_scalar(value: &str) -> Result<Scalar<'_>, BadScalar> {
     let value = strip(value);
-    let (text, rest) = if let Some(rest) = value.strip_prefix('"') {
-        double_quoted(rest)?
-    } else if let Some(rest) = value.strip_prefix('\'') {
-        single_quoted(rest)?
-    } else {
-        return plain(value).map(Scalar::Plain);
+    if let Some(rest) = value.strip_prefix('"') {
+        return double_quoted(rest).ok_or(BadScalar::Broken);
+    }
+    let Some(rest) = value.strip_prefix('\'') else {
+        return plain(value).map(Scalar::Plain).ok_or(BadScalar::NotPlain);
     };
-    // Only a comment can follow the closing quote, with a space or a tab before it.
-    let is_end = rest.is_empty() || (rest.starts_with(BLANKS) && uncommented(rest).is_empty());
-    is_end.then_some(Scalar::Quoted(text))
+    single_quoted(rest)
+        .map(Scalar::Quoted)
+        .ok_or(BadScalar::Broken)
+}
+
+/// Reports whether only a comment follows a closing quote, with a blank before it.
+fn is_end(rest: &str) -> bool {
+    rest.is_empty() || (rest.starts_with(BLANKS) && uncommented(rest).is_empty())
 }
 
 /// The characters that YAML takes as space inside a line.
@@ -69,33 +85,42 @@ fn plain(value: &str) -> Option<&str> {
     (!is_other).then_some(text)
 }
 
-/// Decodes the text up to the closing `'`. Returns it with the text after that quote.
-fn single_quoted(mut rest: &str) -> Option<(String, &str)> {
+/// Decodes the text after an opening `'`, up to the end of the value.
+fn single_quoted(mut rest: &str) -> Option<String> {
     let mut decoded = String::new();
     loop {
         let (part, after) = rest.split_once('\'')?;
         decoded.push_str(part);
         let Some(next) = after.strip_prefix('\'') else {
-            return Some((decoded, after));
+            return is_end(after).then_some(decoded);
         };
         decoded.push('\'');
         rest = next;
     }
 }
 
-/// Decodes the text up to the closing `"`. Returns it with the text after that quote.
-fn double_quoted(mut rest: &str) -> Option<(String, &str)> {
+/// Decodes the text after an opening `"`, up to the end of the value.
+fn double_quoted(mut rest: &str) -> Option<Scalar<'static>> {
     let mut decoded = String::new();
+    let mut is_json = true;
     loop {
         let (part, after) = rest.split_at(rest.find(['"', '\\'])?);
         if part.contains(|ch| ch < ' ' && ch != '\t') {
             return None;
         }
+        is_json &= !part.contains('\t');
         decoded.push_str(part);
         if let Some(after) = after.strip_prefix('"') {
-            return Some((decoded, after));
+            let kind = if is_json {
+                Scalar::Quoted
+            } else {
+                Scalar::YamlQuoted
+            };
+            return is_end(after).then(|| kind(decoded));
         }
-        let (ch, after) = escape(&after[1..])?;
+        let after = &after[1..];
+        is_json &= after.starts_with(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u']);
+        let (ch, after) = escape(after)?;
         decoded.push(ch);
         rest = after;
     }

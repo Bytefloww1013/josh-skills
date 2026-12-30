@@ -142,7 +142,9 @@ impl<'t> Head<'t> {
                 Some(Entry {
                     line,
                     key: strip(key),
-                    value: parse_scalar(value).filter(|_| !goes_on(&front[line - 1..])),
+                    value: parse_scalar(value)
+                        .ok()
+                        .filter(|_| !goes_on(&front[line - 1..])),
                 })
             })
             .collect();
@@ -205,16 +207,16 @@ fn goes_on(after: &[&str]) -> bool {
 fn flag(value: &Scalar<'_>) -> Option<bool> {
     match value {
         Scalar::Plain(text) => text.parse().ok(),
-        Scalar::Quoted(_) => None,
+        Scalar::Quoted(_) | Scalar::YamlQuoted(_) => None,
     }
 }
 
 /// Reports whether a YAML value is a scalar on one line that holds text. A null does not.
 fn has_text(value: &str) -> bool {
     match parse_scalar(value) {
-        Some(Scalar::Plain(text)) => !matches!(text, "" | "~" | "null"),
-        Some(Scalar::Quoted(text)) => !strip(&text).is_empty(),
-        None => false,
+        Ok(Scalar::Plain(text)) => !matches!(text, "" | "~" | "null"),
+        Ok(text) => !strip(text.as_str()).is_empty(),
+        Err(_) => false,
     }
 }
 
@@ -284,7 +286,7 @@ impl<'t> CodexMetadata<'t> {
                     }
                 }
                 ("policy", "allow_implicit_invocation") => {
-                    found.allows_implicit = parse_scalar(value).as_ref().and_then(flag);
+                    found.allows_implicit = parse_scalar(value).as_ref().ok().and_then(flag);
                 }
                 _ => {}
             }

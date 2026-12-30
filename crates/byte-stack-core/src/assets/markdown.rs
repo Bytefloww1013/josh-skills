@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::rx::{is_printable, lines, strip};
 use crate::safety::FixedError;
 
-use super::scalar::parse_scalar;
+use super::scalar::{BadScalar, Scalar, parse_scalar};
 
 /// A folder of assets in a skill or a repo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -118,12 +118,11 @@ impl Frontmatter {
     }
 }
 
-/// Reads flat `key: value` frontmatter. [`parse_scalar`] says which values it accepts.
+/// Reads flat `key: value` frontmatter. A value can be plain, or in single or double quotes.
 ///
 /// # Errors
 ///
-/// Returns a [`FixedError`] for frontmatter without an end, a nested or repeated key, or a value that is not a
-/// scalar on one line.
+/// Returns a [`FixedError`] for frontmatter without an end, a nested or repeated key, or a broken quoted text.
 pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
     let rows = lines(content);
     if rows.first() != Some(&"---") {
@@ -146,11 +145,8 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         if !is_slug(key) {
             return Err(FixedError::new("invalid frontmatter key"));
         }
-        let value = parse_scalar(value).ok_or(FixedError::new("invalid frontmatter string"))?;
-        if meta
-            .insert(key.to_owned(), value.as_str().to_owned())
-            .is_some()
-        {
+        let value = flat_value(value).ok_or(FixedError::new("invalid frontmatter string"))?;
+        if meta.insert(key.to_owned(), value).is_some() {
             return Err(FixedError::new("duplicate frontmatter key"));
         }
     }
@@ -158,6 +154,25 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         meta,
         body: rows[end + 2..].join("\n"),
     })
+}
+
+/// Reads one value. `None` means a broken quoted text.
+///
+/// Repos write these files, and no reader ever asked them for strict YAML. So a value without quotes keeps all its text,
+/// also a ` # note`, a value between two `'` can hold a lone `'`, and only the escapes of JSON work between two `"`.
+fn flat_value(value: &str) -> Option<String> {
+    let value = strip(value);
+    if let Some(text) = value
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        return Some(text.replace("''", "'"));
+    }
+    match parse_scalar(value) {
+        Ok(Scalar::Plain(_)) | Err(BadScalar::NotPlain) => Some(value.to_owned()),
+        Ok(Scalar::Quoted(text)) => Some(text),
+        Ok(Scalar::YamlQuoted(_)) | Err(BadScalar::Broken) => None,
+    }
 }
 
 /// Matches `[a-z0-9][a-z0-9-]*`, the form of a frontmatter key, a plugin name and a skill name.

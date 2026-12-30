@@ -8,11 +8,11 @@ use std::time::SystemTime;
 
 use byte_stack_core::assets::{
     CheckRequest, DriftReport, Hosts, InstallHost, Kind, Manifest, Owner, RecordRequest, Recorded,
-    Source, WriteStatus, byte_stack_pins, cache_path_components, catalog, check_drift,
+    Scalar, Source, WriteStatus, byte_stack_pins, cache_path_components, catalog, check_drift,
     collect_skill_hashes, diff_hashes, expand_playbook, find_pinned_cache_matches, is_capture_key,
-    parse_frontmatter, parse_markdown, parse_skill_list, plan_write, plugin_source_dir,
-    record_manifest, render_playbook, resolve, scan_paths, unified_diff, validate_payload,
-    validate_playbook_text, version_sort_key,
+    parse_frontmatter, parse_markdown, parse_scalar, parse_skill_list, plan_write,
+    plugin_source_dir, record_manifest, render_playbook, resolve, scan_paths, unified_diff,
+    validate_payload, validate_playbook_text, version_sort_key,
 };
 use byte_stack_core::fs_safe::AssetError;
 use byte_stack_core::git::Git;
@@ -281,11 +281,7 @@ fn frontmatter_is_flat_and_closed() {
 }
 
 #[test]
-fn a_frontmatter_value_is_a_scalar_on_one_line() {
-    let read = |value: &str| {
-        let front = parse_frontmatter(&format!("---\nuse-when: {value}\n---\nbody\n"));
-        front.map(|front| front.get("use-when").unwrap().to_owned())
-    };
+fn a_scalar_is_one_value_on_one_line() {
     for (value, text) in [
         ("", ""),
         ("# note", ""),
@@ -309,7 +305,8 @@ fn a_frontmatter_value_is_a_scalar_on_one_line() {
         ),
         ("\"a\tb\\\tc\"", "a\tb\tc"),
     ] {
-        assert_eq!(read(value).as_deref().ok(), Some(text), "{value}");
+        let found = parse_scalar(value);
+        assert_eq!(found.as_ref().map(Scalar::as_str), Ok(text), "{value}");
     }
     for value in [
         "\"",
@@ -350,7 +347,79 @@ fn a_frontmatter_value_is_a_scalar_on_one_line() {
         "a: b",
         "a:",
     ] {
-        assert!(read(value).is_err(), "{value}");
+        assert!(parse_scalar(value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn a_repo_playbook_can_hold_a_value_that_yaml_refuses() {
+    let world = World::new();
+    let bmode = world.install(".claude", OLD, "rule");
+    let owner = Owner::new(&bmode, &bmode);
+    let repo = world.at("repo");
+    let hosts = world.hosts();
+    let load = |key: &str, value: &str| {
+        let other = if key == "use-when" {
+            ""
+        } else {
+            "use-when: Now.\n"
+        };
+        world.0.write(
+            "repo/.byte-stack/playbooks/p.md",
+            format!("---\n{other}{key}: {value}\n---\n# P\n"),
+        );
+        let list = catalog(hosts.git(), Some(&repo), Kind::Playbooks, &owner, None).unwrap();
+        let trigger = list.entries.get("p.md").map(|entry| entry.trigger.clone());
+        let expansion = expand_playbook(&hosts, &repo, "p", &owner, &repo);
+        assert_eq!(trigger.is_some(), expansion.is_ok(), "{key}: {value}");
+        trigger
+    };
+    for value in [
+        "Deploy: ship the app",
+        "Deploy:",
+        "`deploy` the app",
+        "@team deploys",
+        ", deploy",
+        "] deploy",
+        "} deploy",
+        "% deploy",
+        "* deploy",
+        "! deploy",
+        "& deploy",
+        "> deploy",
+        ">-",
+        "|",
+        "- deploy",
+        "? deploy",
+        "[deploy, ship]",
+        "{deploy: ship}",
+        "Deploy the app # note",
+        "# note",
+    ] {
+        for key in ["description", "trigger"] {
+            assert_eq!(load(key, value).as_deref(), Some("Now."), "{key}: {value}");
+        }
+        assert_eq!(load("use-when", value).as_deref(), Some(value));
+    }
+    for (value, text) in [
+        ("'it's'", "it's"),
+        ("'''", "'"),
+        ("''\t#''", "'\t#'"),
+        ("'a' # it's'", "a' # it's"),
+        ("'it''s' # note", "it's"),
+        ("\"Deploy: \\u00e9\" # note", "Deploy: é"),
+    ] {
+        assert_eq!(load("use-when", value).as_deref(), Some(text));
+    }
+    for value in [
+        "'",
+        "'no end",
+        "\"no end",
+        "\"a\" b",
+        r#""\x41""#,
+        "\"a\tb\"",
+    ] {
+        assert_eq!(load("description", value), None, "{value}");
     }
 }
 
@@ -905,20 +974,6 @@ fn a_frontmatter_key_is_never_repeated() {
         assert_eq!(error.message(), "duplicate frontmatter key");
         let problems = validate_playbook_text(&twice, None, None);
         assert!(!format!("{problems:?}").contains(&marker), "{problems:?}");
-    }
-}
-
-#[test]
-fn a_captured_trigger_reads_back_as_written() {
-    for trigger in [
-        "`verify.sh` fails on one check",
-        "a check fails\t# or is slow",
-        "@owner asks for a \"clean\" run",
-        "it's slow: find out why",
-    ] {
-        let text = render_playbook(&payload(&json!({"use_when": trigger}))).unwrap();
-        let front = parse_frontmatter(&text).unwrap();
-        assert_eq!(front.get("use-when"), Some(trigger));
     }
 }
 
