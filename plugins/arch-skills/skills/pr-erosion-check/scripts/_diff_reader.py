@@ -3,9 +3,12 @@
 The Git options below fix the format of the diff, so that a user's Git settings (color, external diff tools,
 prefixes, submodule logs) can't change what the parser sees.
 """
+import os
 import re
 import subprocess
 
+# Git sets these for its own hooks, where they would point the scan at another repository than the --repo folder.
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 GIT_CONFIG = ("-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false")
 DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
                 "--find-renames", "--submodule=short", "--ignore-submodules=none")
@@ -42,8 +45,9 @@ class ScanError(Exception):
 def run_git(repo, *args, hint="Run it in the --repo folder to see why"):
     """The stdout of a Git command as bytes. An error names the step, but not its arguments or Git's own message,
     because both can hold what the user gave. The hint says what to check."""
+    env = {name: value for name, value in os.environ.items() if name not in GIT_ENV_DROP}
     try:
-        res = subprocess.run(["git", *GIT_CONFIG, "-C", str(repo), *args], capture_output=True)
+        res = subprocess.run(["git", *GIT_CONFIG, "-C", str(repo), *args], env=env, capture_output=True)
     except OSError as exc:
         raise ScanError(f"Git did not start: {exc.strerror}. Check that git is installed and on PATH")
     if res.returncode != 0:

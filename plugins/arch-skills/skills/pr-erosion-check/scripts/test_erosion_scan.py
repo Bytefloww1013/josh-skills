@@ -200,6 +200,25 @@ class ErosionScanTests(ScanTestCase):
         self.assertEqual([m["usually_changes_with"] for m in data["cochange_missing"]], ["src/pair.py"])
 
 
+class GitVariableTests(ScanTestCase):
+    """Git sets GIT_DIR and others for its own hooks. They must not point the scan at another repository (#217)."""
+
+    def test_the_folder_decides_and_not_the_variables(self):
+        repo = make_repo(self.tmp / "repo")
+        linked = self.tmp / "linked"
+        git(repo, "worktree", "add", "-b", "feature/issue43-linked", str(linked))
+        other = make_repo(self.tmp / "other", branch="feature/issue7-other", change={"other.py": SWALLOW})
+        redirects = {"GIT_DIR": other / ".git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": other / ".git/index",
+                     "GIT_COMMON_DIR": other / ".git", "GIT_OBJECT_DIRECTORY": other / ".git/objects"}
+        for root, issue in ((repo, "#42"), (linked, "#43")):
+            for env in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                for args in ((), ("--repo", root)):
+                    with self.subTest(root=root.name, variables=list(env), args=args):
+                        data = self.scan(*args, "--base", "main", env=env, cwd=root / "src")
+                        self.assertEqual(self.code_paths(data), ["src/app.py"])
+                        self.assertEqual(data["scope_check"]["linked_issues"], [issue])
+
+
 class GitSettingTests(ScanTestCase):
     """A user's Git settings do not change what the scan reads."""
 
