@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""check-report.py checks an implementor report's principle-* slugs under ## 4. Principles and its Memory line."""
+"""byte-stack check-report checks an implementor report's principle-* slugs under ## 4. Principles and its Memory line."""
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -56,7 +55,7 @@ class ReportPrincipleTests(unittest.TestCase):
     def check(self, principles, code, tail=TAIL, head=HEAD):
         self.report.write_text(head + principles + tail, encoding="utf-8")
         result = subprocess.run(
-            [sys.executable, "-I", self.skills / "bmode/references/briefs/check-report.py", "implementor", self.report],
+            ["/bin/sh", self.skills / "bmode/bin/launch.sh", "byte-stack", "check-report", "implementor", self.report],
             cwd=self.temp, capture_output=True, text=True)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout

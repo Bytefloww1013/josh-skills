@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from evals import checks, grade, run, sandbox  # noqa: E402
+from evals.checks import pr35, pr54  # noqa: E402
 
 FIXTURES = ROOT / "evals" / "fixtures"
 LANDLOCK = sandbox.abi() >= 4
@@ -70,6 +71,25 @@ def base_source(case_id, rel):
 
 def bash(command, output=OK_RUN, is_error=False, n=1):
     return [call(n, "Bash", {"command": command})] + ([] if output is None else [tool_result(n, output, is_error)])
+
+
+class ByteStackTools(unittest.TestCase):
+    def test_a_check_runs_the_compiled_tools_of_a_workspace_that_ships_them(self):
+        with tempfile.TemporaryDirectory() as temp:
+            brief = checks.fill_brief(ROOT, "reviewer", temp)
+            self.assertIn("probe", brief)
+            self.assertEqual(pr35.check(ROOT), [])
+            self.assertEqual(pr54.script_failures(ROOT, Path(temp)), [])
+
+    def test_a_check_runs_the_script_of_a_workspace_that_has_no_launcher(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bmode = Path(temp) / "bmode"
+            (bmode / "scripts").mkdir(parents=True)
+            self.assertIsNone(checks.tool(bmode, "assets", "scripts/assets.py"))
+            self.assertIsNone(checks.fill_brief(temp, "reviewer", temp))
+            script = bmode / "scripts/assets.py"
+            script.write_text("print('old')\n", encoding="utf-8")
+            self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (0, "old\n"))
 
 
 class CaseFiles(unittest.TestCase):

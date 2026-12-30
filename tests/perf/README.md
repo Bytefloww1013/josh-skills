@@ -1,6 +1,8 @@
 # Byte Stack performance scan
 
-This folder measures the offline Byte Stack scripts and hooks from real runs (`merge_gate.py`, `pr_review_status.py` and `run_dir_usage.py` are excluded). It scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
+This folder measures the compiled Byte Stack programs from real runs. Every benchmark but one starts `byte-stack` or `byte-stack-hook` through `launch.sh`, the same way a skill or a hook does. The exception is `pre_pr_reminder`, which runs the PR reminder hook of the arch-skills plugin. That hook is still Python. No benchmark uses the network: `merge-gate` reads a fixed pull request from a fake `gh`. `pr-review-status` and `check-claims` have no benchmark of their own.
+
+The scan scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
 
 Nothing in this folder ships inside `plugins/byte-stack/`.
 
@@ -11,6 +13,8 @@ Install these tools on Linux before running live scans:
 - `gcc` to build `tests/perf/ru.c`
 - `python3` 3.9 or newer
 - `hyperfine` 1.19.0 on `PATH`
+
+The scan runs the programs committed in `plugins/byte-stack/skills/bmode/bin/`. After you change a crate, run `bash scripts/stage-plugin-bins.sh` before you scan, or the scan measures the old program.
 
 Compile the `ru` launcher from the repository root:
 
@@ -53,6 +57,7 @@ Common flags for `run`:
   If Git tracks files in `DIR`, the scan uses their working tree contents and skips untracked and ignored files.
   Run `git add` on new files to include them in the benchmark.
   If Git tracks no files in `DIR`, the scan uses the directory as is.
+  `pre_pr_reminder` always runs from this checkout.
 - `--json` prints the structured report as JSON.
 
 ## Categories and scoring
@@ -62,13 +67,13 @@ The scan scores 8 groups across 4 metrics (`L` for p95 wall time, `U` for p95 CP
 | Group | Weight | Targets |
 | --- | --- | --- |
 | `HOOK_HOT` | 0.35 | `byte-stack-hook` through `launch.sh` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary, two clean Bash calls) |
-| `ASSETS` | 0.15 | `assets.py` (`list-playbooks`, `resolve`, `record`, `check`) |
-| `HOOK_LIFECYCLE` | 0.10 | `byte-stack-hook` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart` after a compaction and at startup) |
-| `BRIEFS` | 0.10 | `fill-brief.py`, `check-report.py`, `check-report.py --summary` |
-| `EXTRACT` | 0.10 | `extract_assets.py` (`inventory` on a 300-file repo, `schema`) |
-| `CAPTURE` | 0.08 | `capture_playbook.py` (`validate`, `write --dry-run`, `schema`) |
+| `ASSETS` | 0.15 | `byte-stack assets` (`list-playbooks`, `resolve`, `record`, `check`), `byte-stack run-dir-usage` on 20 run folders |
+| `HOOK_LIFECYCLE` | 0.10 | `byte-stack-hook` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart` after a compaction and at startup), `pre_pr_reminder.py` on `gh pr create` |
+| `BRIEFS` | 0.10 | `byte-stack fill-brief`, `byte-stack check-report` (with and without `--summary`), `byte-stack merge-gate` with a fake `gh` |
+| `EXTRACT` | 0.10 | `byte-stack extract-assets` (`inventory` on a 300-file repo, `schema`), `byte-stack audit plan` |
+| `CAPTURE` | 0.08 | `byte-stack capture-playbook` (`validate`, `write --dry-run`, `schema`) |
 | `SUITE` | 0.08 | `byte-stack-hook` on a post whose claims file starts a CHECK |
-| `INIT` | 0.04 | `init.py` (fresh and already initialized) |
+| `INIT` | 0.04 | `byte-stack init` (fresh and already initialized) |
 
 Metric weights are `L` 0.50, `U` 0.20, `M` 0.15, and `IO` 0.15. The weighted composite is informational only.
 
@@ -81,6 +86,7 @@ Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scor
 - A category regresses when its optimistic score falls below `H_c - eps_c`, or when its error gate trips. Any regression exits with code 1 even if the composite rose.
 - A category mark rises to its point score only when nothing regressed and its pessimistic score exceeds `H_c + eps_c`.
 - Marks never move down.
+- When the baseline's commit is older than the measured commit, or is not in its history, `run` prints a warning on stderr. The warning does not change the verdict or the exit code. To measure a new baseline, run `python3 tests/perf/scan.py init --force`.
 - `baseline.py` validates every baseline on load and save with its stdlib validator (matching `tests/perf/baseline.schema.json`, which the test suite and `verify_scan.sh` also verify directly with `Draft202012Validator` when `jsonschema` is installed) and writes updates with a temporary file, `fsync`, and `os.replace`.
 
 ## Exit codes
@@ -91,13 +97,13 @@ Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scor
 | `1` | Regression or error gate tripped | Never |
 | `2` | Harness, fixture, selector, schema, hash, or host-fitness error | Never |
 
-Host-fitness errors include a 1-minute load average that stays above 1.0 for 180 seconds, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, and `hyperfine` version, with no hostname or username.
+Host-fitness errors include a 1-minute load average that stays above 1.0 for 180 seconds, canary median drift above 10%, a missing `ru` binary, an unknown selector, or a mismatch in host fingerprint, `config.json` hash, or `calibration.json` hash. The host fingerprint hashes CPU model, core count, scaling governor, kernel major version, Python version, `hyperfine` version, and the `rustc` and `cargo` versions, with no hostname or username. A host without `rustc` or `cargo` records `missing` for it. After a Rust update, the fingerprint no longer matches, so calibrate again and run `init --force`.
 
 Before each scan and each calibration run, `scan.py` waits up to 180 seconds for the 1-minute load average to drop to the limit. A previous run can raise that average on an idle host. When the wait starts, `scan.py` writes one line to `stderr`. If the load average stays above the limit after 180 seconds, `scan.py` exits with code 2.
 
 ## Regenerate expected digests
 
-`tests/perf/expected.json` pins the deterministic fixture digest and the normalized stdout SHA-256 of every configured benchmark (expected exit codes live solely in `tests/perf/config.json`). Regenerate it whenever a Byte Stack script's stdout or `tests/perf/fixtures.py` changes intentionally:
+`tests/perf/expected.json` pins the deterministic fixture digest and the normalized stdout SHA-256 of every configured benchmark (expected exit codes live solely in `tests/perf/config.json`). Regenerate it whenever the stdout of a benchmarked program or `tests/perf/fixtures.py` changes intentionally:
 
 ```sh
 python3 tests/perf/fixtures.py expected plugins/byte-stack

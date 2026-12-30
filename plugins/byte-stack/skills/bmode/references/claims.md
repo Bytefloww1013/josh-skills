@@ -65,11 +65,11 @@ Each covered token of the body (`1.0.210`, `1.80`, `#12`, `abc1234`, `src/db.rs:
 
 ## Run the checker
 
-From the checkout the post is about, resolve `scripts/check_claims.py` with `assets.py`, then:
+Run it from the checkout the post is about:
 
 ```sh
-python3 "<check_claims.py>" --title "<title>" <body file>
-python3 "<check_claims.py>" --json --title "<title>" <body file>
+sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <body file>
+sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --json --title "<title>" <body file>
 ```
 
 It prints one line per failing claim or uncovered token, then PASS or FAIL (exit 0 or 1). The hook runs the same check again at post time and never trusts a saved pass.
@@ -78,11 +78,11 @@ It prints one line per failing claim or uncovered token, then PASS or FAIL (exit
 
 A claim no command can prove ("the change is backwards compatible") is a `JUDGEMENT` line and needs an independent refuter:
 
-1. Run `check_claims.py --judgements --title "<title>" <body file>` (leave out `--title` for a comment). It prints each judgement with its `index` and `digest`.
-2. Fill `references/briefs/claims-refuter.md` with `fill-brief.py claims-refuter`, giving `TITLE` (the post's title, or `none` for a comment), `BODY` (the body file's absolute path) and `CLAIMS` (that JSON). Send it to a fresh delegate that has not seen the draft's reasoning.
-3. Save its report beside the body as `<body file>.refuter.md` and run `check-report.py claims-refuter` on it. A missing or `refuted` verdict fails; fix or drop the claim and repeat.
+1. Run `byte-stack check-claims --judgements --title "<title>" <body file>` (leave out `--title` for a comment). It prints each judgement with its `index` and `digest`.
+2. Fill `references/briefs/claims-refuter.md` with `byte-stack fill-brief claims-refuter`, giving `TITLE` (the post's title, or `none` for a comment), `BODY` (the body file's absolute path) and `CLAIMS` (that JSON). Send it to a fresh delegate that has not seen the draft's reasoning.
+3. Save its report beside the body as `<body file>.refuter.md` and run `byte-stack check-report claims-refuter` on it. A missing or `refuted` verdict fails; fix or drop the claim and repeat.
 
-Each verdict carries its claim's digest, a hash of the title, the body and the claim text. Any edit to one of them makes the verdict stale, and the claim fails until a new refuter upholds it. The claims gate refuses a title the shell computes (`--title "$X"` or `"$(cat file)"`), and checks a title-only `gh pr edit` or `gh issue edit` like an inline body. `check_claims.py`, the claims gate and `check-report.py claims-refuter` read the verdict list with one validator: an entry with a wrong index, a digest that isn't 16 hex characters, a verdict other than `upheld` or `refuted`, no evidence, or a second verdict that disagrees for the same digest fails the whole report.
+Each verdict carries its claim's digest, a hash of the title, the body and the claim text. Any edit to one of them makes the verdict stale, and the claim fails until a new refuter upholds it. The claims gate refuses a title the shell computes (`--title "$X"` or `"$(cat file)"`), and checks a title-only `gh pr edit` or `gh issue edit` like an inline body. `byte-stack check-claims`, the claims gate and `byte-stack check-report claims-refuter` read the verdict list with one validator: an entry with a wrong index, a digest that isn't 16 hex characters, a verdict other than `upheld` or `refuted`, no evidence, or a second verdict that disagrees for the same digest fails the whole report.
 
 ## Inline bodies
 

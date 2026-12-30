@@ -30,9 +30,10 @@ use crate::clock::{modified, now};
 use crate::command::Command;
 use crate::settings::{read_json, text};
 
-const CHECK: &str = r#"python3 "${CLAUDE_PLUGIN_ROOT}/skills/bmode/scripts/assets.py" check"#;
+const CHECK: &str =
+    r#"sh "${CLAUDE_PLUGIN_ROOT}/skills/bmode/bin/launch.sh" byte-stack assets check"#;
 
-const HOW_TO_FIX: &str = "Resolve bmode assets with assets.py instead of pinning a cache version directory, or set \
+const HOW_TO_FIX: &str = "Resolve bmode assets with `byte-stack assets` instead of pinning a cache version directory, or set \
     BYTE_STACK_ALLOW_PINNED_PATHS=1 for a deliberate pin.";
 
 const SCRIPT_EXTENSIONS: [&str; 20] = [
@@ -217,7 +218,7 @@ impl<'a> Session<'a> {
             "byte-stack plugin drift detected: loaded version {}, installed version {version}. Changed bmode files: \
              {list}. Before the next merge or issue boundary, run: {CHECK} (add --manifest <manifest> if recorded), \
              re-read each changed file from the new install root (or run /reload-plugins), apply any new gate, and from \
-             then on run record, resolve and check with the new root's scripts/assets.py.",
+             then on run record, resolve and check with the new root's bin/launch.sh.",
             shown(&version_in(loaded).unwrap_or_default())
         ))
     }
@@ -514,7 +515,7 @@ fn check_edit(context: &Context<'_>) -> HookOutput {
     } else {
         HookOutput::context(
             "Warning: this edit includes a versioned byte-stack plugin cache path. Pinned cache paths go stale across \
-             plugin updates; prefer assets.py or a <version> placeholder (set BYTE_STACK_ALLOW_PINNED_PATHS=1 to silence \
+             plugin updates; prefer `byte-stack assets` or a <version> placeholder (set BYTE_STACK_ALLOW_PINNED_PATHS=1 to silence \
              deliberate pins).",
         )
     }
@@ -565,7 +566,7 @@ fn check_command(context: &Context<'_>, command: &Command<'_>) -> HookOutput {
     if verdict == Verdict::Warn {
         notes.push(format!(
             "Warning: this command may write a versioned byte-stack plugin cache path into a file; resolve assets with \
-             assets.py instead. `{CHECK} --scan <run dir>` will reject the pin."
+             `byte-stack assets` instead. `{CHECK} --scan <run dir>` will reject the pin."
         ));
     }
     notes.extend(stale_note(context, &hosts, &versions));

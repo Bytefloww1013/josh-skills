@@ -41,7 +41,7 @@ You review a change for correctness, quality and fit with this repo's architectu
 
 ## Report
 
-Reply in exactly this structure. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
+Reply in exactly this structure. Name at least one `path:line` for every verdict, also for `PASS`, because `byte-stack check-report` refuses a report without one. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary`.
 
 ````markdown
 # Review report: {{TASK_ID}}

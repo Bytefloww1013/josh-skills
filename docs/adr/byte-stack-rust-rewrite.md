@@ -5,12 +5,12 @@
 - **Decision type:** Type 1 (one-way door: the language, the shared crate and the committed programs are costly to change once the tools depend on them)
 - **Deciders:** Repo maintainer; agent-drafted: yes
 - **Scope:** `Cargo.toml`, `crates/**`, `plugins/byte-stack/skills/{bmode,extract-assets}/bin/**`, `scripts/{verify,stage-plugin-bins}.sh`, `.github/workflows/{verify,byte-stack-release}.yml`
-- **Issues:** #235 builds the base. #236 moves the hooks, #237 the command-line tools, #238 the rest. The core takes in #209 and #217.
+- **Issues:** #235 built the base, #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts. The core takes in #209 and #217.
 - **Supersedes:** the Python rule in [byte-stack-assets.md](byte-stack-assets.md), [byte-stack-capture.md](byte-stack-capture.md) and [byte-stack-extract.md](byte-stack-extract.md), for each script on the day that its Rust version replaces it. Their other decisions stay.
 
 ## Context and forces
 
-`plugins/byte-stack/` holds 20 Python files. Several of them carry their own copy of the Git environment cleanup, the shell reader, the report summary reader, the fixed error texts and the subprocess timeouts. On Claude Code, each Bash call starts three Python processes before the command runs. Issue #235 measured a median of about 72 ms for calls that need no action.
+Before this rewrite, `plugins/byte-stack/` held 20 Python files. Several of them carried their own copy of the Git environment cleanup, the shell reader, the report summary reader, the fixed error texts and the subprocess timeouts. On Claude Code, each Bash call started three Python processes before the command ran. Issue #235 measured a median of about 72 ms for calls that need no action.
 
 Four facts limit the answer:
 
@@ -21,7 +21,7 @@ Four facts limit the answer:
 
 ## Decision
 
-1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. The Python under `plugins/byte-stack/` keeps working until #236, #237 and #238 replace it. #236 replaced the hooks.
+1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts under `plugins/byte-stack/`.
 2. **One Cargo workspace at the root.** Crates are flat folders under `crates/`. The workspace sets edition 2024, Rust 1.89, every dependency version and every lint. `unsafe_code` is `forbid`. CI builds with 1.89, so a newer feature fails there.
 3. **`byte-stack-core` owns the shared logic.** The programs parse arguments and print, and the crate holds every rule that two of them need.
 
@@ -65,7 +65,7 @@ Four facts limit the answer:
 
 ## The repository's own review check
 
-Today `merge_gate.py` imports `.byte-stack/scripts/pr_review_status.py` from the repository that it checks. That copy replaces the bundled check, so it can report a blocked PR as clear. A Rust program can't import a Python module either. #237 replaces the import with this contract:
+Previously `merge_gate.py` imported `.byte-stack/scripts/pr_review_status.py` from the repository that it checked. That copy replaced the bundled check, so it could report a blocked PR as clear. A Rust program can't import a Python module either. #237 replaced the import with this contract:
 
 1. The bundled GitHub check always runs first. Its result decides whether the PR is blocked.
 2. The repository's own check runs only with `--allow-repo-check`. Without the option, the gate says that it found the file and didn't run it.
@@ -93,7 +93,7 @@ Committed programs have a cost. Each code change adds a few megabytes to the Git
 | 1 | `launch.sh` and `launcher.rs` | Algorithm | Two languages | 2 | OK | `tests/it/launcher.rs` runs both on the same folders |
 | 2 | The two copies of `launch.sh` | Value | Sibling skills | 2 | OK | A test compares their bytes, because a selective install copies one skill |
 | 3 | `launch.sh`, `stage-plugin-bins.sh` and the distribution test on `<os>-<arch>` | Name | Repository | 3 | OK | The test refuses a folder with another name |
-| 4 | `byte-stack-core` and the Python it will replace | Algorithm | Two languages | 2 | Temporary | The tests hold cases from the Python tests. #236, #237 and #238 delete the Python |
+| 4 | `byte-stack-core` and the retired Python scripts | Algorithm | Two languages | 2 | Retired | #236, #237 and #238 deleted the retired Python scripts under `plugins/byte-stack/` |
 | 5 | A repository's own review check and the merge gate | Name + Type | Cross-process | 2 | OK | `schema_version`, and a result of `unknown` for any other shape |
 | 6 | `MAX_BULLETS` in `.github/scripts/byte_stack_release.py` and `crates/byte-stack-release/src/changelog.rs` | Value | Two languages | 2 | OK | Release tests re-parse every written changelog entry |
 

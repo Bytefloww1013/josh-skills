@@ -6,4 +6,4 @@ disable-model-invocation: true
 
 # Initialize Byte Stack
 
-From the target checkout, run `python3 "<installed init skill directory>/scripts/init.py"`. Report its output. Existing directories, files and permissions belong to the user. Initialization is explicit and can be repeated after adding or editing assets.
+From the target checkout, run `sh "<bmode directory>/bin/launch.sh" byte-stack init`, where `<bmode directory>` is the installed `bmode` skill beside this one. Report its output. If `bmode` is not installed, run `byte-stack init` from `PATH`, or tell the user to install `bmode`. Existing directories, files and permissions belong to the user. Initialization is explicit and can be repeated after adding or editing assets.

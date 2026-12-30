@@ -1,38 +1,27 @@
 """Run from any directory with python3 tests/test_byte_stack_claims.py.
 
-Covers bmode's check_claims.py, the claims-refuter role of check-report.py, and a replay of a post shaped like the
+Covers byte-stack check-claims, the claims-refuter role of check-report, and a replay of a post shaped like the
 incident behind the claims gate (crate versions, an MSRV, a PR number and a path:line) through the plugin's byte-stack-hook.
 The fixture repo and its text are synthetic. Every CHECK here is local: no test needs the network. The hook's own
-tests are in crates/byte-stack-hook/tests/. This file sends it the same posts that check_claims.py gets.
+tests are in crates/byte-stack-hook/tests/. This file sends it the same posts that check-claims gets.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 BMODE = PLUGIN / "skills/bmode"
 HOOK = ("sh", BMODE / "bin/launch.sh", "byte-stack-hook")
-CHECK_REPORT = BMODE / "references/briefs/check-report.py"
-
-
-def load(name, path):
-    sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-claims = load("check_claims_under_test", BMODE / "scripts/check_claims.py")
+TOOL = ("sh", BMODE / "bin/launch.sh", "byte-stack")
+SAFE_PATH = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"  # where a CHECK finds its program
+BUDGET = 240  # the default of --budget, in seconds
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("CLAIMS_GUARD", "CLAIMS_CHECK_TIMEOUT")}
 MARKER = "SYNTHETICMARKERQX"  # stands in for user input that must not come back in a diagnostic
 
@@ -93,7 +82,6 @@ class Fixture(unittest.TestCase):
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "fixture"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, env=env, capture_output=True)
-        self.root = claims.repo_root(self.repo)
         self.scratch = self.temp / "scratch"
         self.scratch.mkdir()
 
@@ -105,8 +93,41 @@ class Fixture(unittest.TestCase):
             Path(f"{path}.claims").write_text(claims_text)
         return path
 
-    def check(self, body=BODY, claims_text=CLAIMS, title=TITLE, verdicts=None, **kw):
-        return claims.check(body, title, claims_text, self.root, verdicts, **kw)
+    def tool(self, *args, env=None):
+        return subprocess.run([*TOOL, "check-claims", *args], capture_output=True, text=True, encoding="utf-8", timeout=120,
+                              cwd=self.repo, env={**CLEAN_ENV, **(env or {})})
+
+    def save(self, body, claims_text, verdicts=None):
+        path = self.scratch / "body.md"
+        path.write_bytes(body.encode())
+        Path(f"{path}.claims").write_bytes(claims_text.encode())
+        refuter = Path(f"{path}.refuter.md")
+        refuter.unlink(missing_ok=True)
+        if verdicts is not None:
+            refuter.write_text(verdicts, encoding="utf-8")
+        return path
+
+    def check(self, body=BODY, claims_text=CLAIMS, title=TITLE, verdicts=None, budget=None, env=None):
+        """Run the check and return its JSON result."""
+        args = ["--repo", self.repo, "--title", title, *(["--budget", str(budget)] if budget else [])]
+        result = self.tool(*args, "--json", self.save(body, claims_text, verdicts), env=env)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["ok"], result.returncode == 0)
+        return data
+
+    def describe(self, body=BODY, claims_text=CLAIMS, title=TITLE):
+        """Return what the check prints for a person."""
+        return self.tool("--repo", self.repo, "--title", title, self.save(body, claims_text)).stdout
+
+    def tokens(self, text):
+        """Return each token that needs a claim, as (kind, token)."""
+        return [(u["kind"], u["token"]) for u in self.check(body=text, title="", claims_text="NO CLAIMS\n")["uncovered"]]
+
+    def judgements(self, body, claims_text, title):
+        result = self.tool("--judgements", "--title", title, self.save(body, claims_text))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def hook(self, command, env=None):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(self.repo),
@@ -124,18 +145,17 @@ class Fixture(unittest.TestCase):
 class CheckerTests(Fixture):
     def test_complete_claims_pass(self):
         result = self.check()
-        self.assertTrue(result["ok"], claims.describe(result))
+        self.assertTrue(result["ok"], result)
 
     def test_false_check_fails_and_names_the_claim_line_and_form(self):
-        result = self.check(claims_text=CLAIMS.replace("'serde = \"1.0.210\"'", "'serde = \"1.0.211\"'"))
-        self.assertFalse(result["ok"])
-        self.assertIn("claims line 1: CHECK (git grep) did not pass: exit 1", claims.describe(result))
+        said = self.describe(claims_text=CLAIMS.replace("'serde = \"1.0.210\"'", "'serde = \"1.0.211\"'"))
+        self.assertIn("claims line 1: CHECK (git grep) did not pass: exit 1", said)
+        self.assertTrue(said.endswith("FAIL\n"), said)
 
     def test_shifted_quote_fails(self):
-        result = self.check(claims_text=CLAIMS.replace("QUOTE src/db.rs:4", "QUOTE src/db.rs:5").replace(
+        said = self.describe(claims_text=CLAIMS.replace("QUOTE src/db.rs:4", "QUOTE src/db.rs:5").replace(
             "moved the pool setup to src/db.rs:4", "moved the pool setup to src/db.rs:5"))
-        self.assertFalse(result["ok"])
-        self.assertIn("claims line 5: QUOTE did not pass: the text is not at the cited line", claims.describe(result))
+        self.assertIn("claims line 5: QUOTE did not pass: the text is not at the cited line", said)
 
     def test_quote_outside_the_checkout_fails(self):
         result = self.check(body="see ../x.md:1\n", claims_text="QUOTE ../x.md:1 || TEXT anything\n", title="")
@@ -160,12 +180,10 @@ class CheckerTests(Fixture):
                 self.assertEqual(len(result["uncovered"]), 1, result["uncovered"])
 
     def test_cross_repo_refs_are_tokens(self):
-        self.assertEqual(claims.tokens("see other/repo#12 and #3"), [("#N", "other/repo#12"), ("#N", "#3")])
+        self.assertEqual(self.tokens("see other/repo#12 and #3"), [("#N", "other/repo#12"), ("#N", "#3")])
 
     def test_bad_timeout_setting_falls_back_to_the_default(self):
-        os.environ["CLAIMS_CHECK_TIMEOUT"] = "soon"
-        self.addCleanup(os.environ.pop, "CLAIMS_CHECK_TIMEOUT", None)
-        self.assertTrue(self.check()["ok"])
+        self.assertTrue(self.check(env={"CLAIMS_CHECK_TIMEOUT": "soon"})["ok"])
 
     def test_title_tokens_need_claims_too(self):
         result = self.check(claims_text=CLAIMS.replace("PROPOSED 0.33.0\n", ""), body=BODY.replace("0.33.0", "the next release"))
@@ -197,8 +215,7 @@ class CheckerTests(Fixture):
 
     def test_check_timeout_fails_the_claim(self):
         line = "CLAIM slow || CHECK git rev-parse --verify HEAD\n"
-        with mock.patch.object(claims.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 0.5)):
-            result = self.check(body="x\n", title="", claims_text=line, timeout=0.5)
+        result = self.check(body="x\n", title="", claims_text=line, env={"CLAIMS_CHECK_TIMEOUT": "0.0001"})
         self.assertFalse(result["ok"])
         self.assertIn("timed out", result["claims"][0]["why"])
         result = self.check(body="x\n", title="", claims_text=line, budget=0.5)
@@ -209,14 +226,13 @@ class CheckerTests(Fixture):
                      "KiB", "MiB", "GiB", "KB", "MB", "GB", "x", "×"):
             for space in ("", " "):
                 with self.subTest(unit=unit, space=space):
-                    self.assertEqual(claims.tokens(f"12.5{space}{unit}, 0.87{space}{unit}"), [])
+                    self.assertEqual(self.tokens(f"12.5{space}{unit}, 0.87{space}{unit}"), [])
             with self.subTest(unit=unit):
-                self.assertEqual(claims.tokens(f"1.5 {unit}2"), [("version", "1.5")])
+                self.assertEqual(self.tokens(f"1.5 {unit}2"), [("version", "1.5")])
 
     def assertVersions(self, text, *expected):
         with self.subTest(text=text):
-            result = self.check(body=text, title="", claims_text="NO CLAIMS\n", names=frozenset())
-            self.assertEqual([t for k, t in claims.tokens(text) if k == "version"], list(expected))
+            result = self.check(body=text, title="", claims_text="NO CLAIMS\n")
             self.assertEqual([u["token"] for u in result["uncovered"] if u["kind"] == "version"], list(expected))
 
     def test_measurement_endings(self):
@@ -273,11 +289,11 @@ class CheckerTests(Fixture):
         for version in ("v1.2", "1.2.3", "1.2.3.4"):
             for suffix in ("", "%", " %", " ms", "ms", "KB", " MiB", "×", "\u03bcs"):
                 with self.subTest(version=version, suffix=suffix):
-                    self.assertEqual(claims.tokens(version + suffix), [("version", version)])
+                    self.assertEqual(self.tokens(version + suffix), [("version", version)])
 
         for suffix in ("", " ms", "%", "\u03bcs"):
             with self.subTest(suffix=suffix):
-                self.assertEqual(claims.tokens("1.2-rc1" + suffix), [("version", "1.2-rc1")])
+                self.assertEqual(self.tokens("1.2-rc1" + suffix), [("version", "1.2-rc1")])
 
     def test_attached_unit_boundaries(self):
         for text in ("foo-1.2.3s.bak", "foo-1.2.3.bak", "v1.2ms.log", "1.2.3x.y", "1.2.3s.4", "v1.2s.3",
@@ -309,8 +325,8 @@ class CheckerTests(Fixture):
                 self.assertVersions(version + suffix, version)
 
     def test_prerelease_backtracks_to_a_complete_unit(self):
-        self.assertEqual(claims.tokens("1.2-rcms..٢s"), [("version", "1.2-rcm")])
-        self.assertEqual(claims.tokens("1.2-rcµs"), [("version", "1.2-rc")])
+        self.assertEqual(self.tokens("1.2-rcms..٢s"), [("version", "1.2-rcm")])
+        self.assertEqual(self.tokens("1.2-rcµs"), [("version", "1.2-rc")])
         rng = random.Random(138)
         for _ in range(64):
             version = rng.choice(("1.2", "v1.2", "1.2.3"))
@@ -320,30 +336,30 @@ class CheckerTests(Fixture):
             tail = unit + ".." + rng.choice(("٢", "३", "４")) + rng.choice(("s", " ms/op", "×", "%"))
             text = version + tag + tail
             with self.subTest(text=text):
-                self.assertEqual(claims.tokens(text), [("version", version + tag)])
-                self.assertEqual(claims.tokens(text + ".bak"), [("version", version)])
+                self.assertEqual(self.tokens(text), [("version", version + tag)])
+                self.assertEqual(self.tokens(text + ".bak"), [("version", version)])
 
     def test_tokens_keep_ambiguous_decimals(self):
         for suffix in (" scripts", " seconds", "  ms", " ms2", " x_more", " MB_max", "  GB", " kB",
                        "×2", "  ×", "%5", "%foo", "  %", "\tms", "\nms", " \u00b5", " \u03bc"):
             with self.subTest(suffix=suffix):
-                self.assertEqual(claims.tokens("1.5" + suffix), [("version", "1.5")])
-        self.assertEqual(claims.tokens("0.87, Rust 1.80, Python 3.12, 10.0.0.1:5432"),
+                self.assertEqual(self.tokens("1.5" + suffix), [("version", "1.5")])
+        self.assertEqual(self.tokens("0.87, Rust 1.80, Python 3.12, 10.0.0.1:5432"),
                          [("version", "0.87"), ("version", "1.80"), ("version", "3.12")])
 
     def test_tokens_skip_dates_ports_ids_and_hex_words(self):
         text = "On 2026-12-04 at localhost:8080, example.com:443 and 10.0.0.1:5432, comment 7424761427 said deadbeef."
-        self.assertEqual(claims.tokens(text), [])
-        found = claims.tokens("commit 8ae0bf3, RUSTSEC-2024-0001, CVE-2024-12345, GHSA-abcd-efgh-ijkl, v2.4.3, "
+        self.assertEqual(self.tokens(text), [])
+        found = self.tokens("commit 8ae0bf3, RUSTSEC-2024-0001, CVE-2024-12345, GHSA-abcd-efgh-ijkl, v2.4.3, "
                               "README.md:3 and https://example.com/a/1.2.3#L5 and #7")
         self.assertEqual([k for k, _ in found], ["url", "path:line", "advisory", "advisory", "advisory", "version", "sha", "#N"])
-        self.assertNotIn("#N", [k for k, _ in claims.tokens("see #7", claims.INLINE_KINDS)])
+        self.assertIsNone(self.hook("gh issue comment 12 --body 'see #7'"))  # an inline post may name an issue
 
     def test_judgement_needs_an_upheld_verdict_bound_to_body_and_claim(self):
         body = BODY + "\nThe upgrade is low risk.\n"
         text = CLAIMS + "JUDGEMENT The upgrade is low risk\n"
-        self.assertIn("no upheld", "\n".join(claims.describe(self.check(body=body, claims_text=text))))
-        [entry] = claims.judgements(body, text, TITLE)
+        self.assertIn("no upheld", self.describe(body=body, claims_text=text))
+        [entry] = self.judgements(body, text, TITLE)
 
         def report(verdict, digest=entry["digest"]):
             return report_text([{"index": 0, "digest": digest, "verdict": verdict, "evidence": "Cargo.toml:8: a patch-level bump"}])
@@ -358,18 +374,14 @@ class CheckFormTests(Fixture):
     """Finding 1: a CHECK runs only as one of the allowed read-only forms, checked before anything runs."""
 
     def need(self, *tools):
-        missing = [tool for tool in tools if not claims.shutil.which(tool, path=claims.SAFE_PATH)]
+        missing = [tool for tool in tools if not shutil.which(tool, path=SAFE_PATH)]
         if missing:
             self.skipTest(f"not on the system PATH: {', '.join(missing)}")
 
-    def run_mocked(self, claims_text):
-        made = self.repo / "made.txt"
-        names = claims.place_names(self.root)  # the checker's own git call, made before dispatch is watched
-        with mock.patch.object(claims.subprocess, "run") as run:
-            result = self.check(body="x\n", title="", claims_text=claims_text, names=names)
+    def refused(self, claims_text):
+        result = self.check(body="x\n", title="", claims_text=claims_text)
         self.assertFalse(result["ok"])
-        run.assert_not_called()
-        self.assertFalse(made.exists())
+        self.assertFalse((self.repo / "made.txt").exists())
         return result
 
     def test_unapproved_executable_is_refused_before_dispatch(self):
@@ -377,8 +389,8 @@ class CheckFormTests(Fixture):
                         "git -c core.pager=touch grep -q x", "sh -c true", "git commit -m x", "gh pr create --fill",
                         "cargo metadata", "curl -fsS https://example.com"):
             with self.subTest(command=command):
-                result = self.run_mocked(f"CLAIM x || CHECK {command}\n")
-                self.assertIn("not an allowed CHECK form", "\n".join(claims.describe(result)))
+                result = self.refused(f"CLAIM x || CHECK {command}\n")
+                self.assertIn("not an allowed CHECK form", result["claims"][0]["why"])
 
     def test_forbidden_flag_on_an_allowed_tool_is_refused(self):
         for command in ("git grep -O touch x", "git grep --open-files-in-pager=touch x", "git grep -qO x",
@@ -390,16 +402,20 @@ class CheckFormTests(Fixture):
                         "gh issue view 1 -R example.com/a/b", "jq -f prog.jq data.json", "jq --rawfile x made.txt . data.json",
                         "jq --slurpfile x made.txt . data.json"):
             with self.subTest(command=command):
-                self.run_mocked(f"CLAIM x || CHECK {command}\n")
+                result = self.refused(f"CLAIM x || CHECK {command}\n")
+                self.assertRegex(result["claims"][0]["why"], "doesn't allow|not an allowed|not allowed")
 
     def test_one_refused_check_stops_every_check_in_the_file(self):
-        result = self.run_mocked("CLAIM a || CHECK git rev-parse --verify HEAD\nCLAIM b || CHECK touch made.txt\n")
+        result = self.refused("CLAIM a || CHECK git rev-parse --verify HEAD\nCLAIM b || CHECK touch made.txt\n")
         self.assertIn("not run", result["claims"][0]["why"])
 
     def test_allowed_forms_run_and_their_exit_is_honored(self):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "second",
+                        "--allow-empty"], cwd=self.repo, check=True)
         for command, ok in (("git grep -q -F 'serde = \"1.0.210\"' -- Cargo.toml", True),
                             ("git grep -qF 'serde = \"9.9.9\"' -- Cargo.toml", False),
-                            ("git merge-base --is-ancestor HEAD HEAD", True),
+                            ("git merge-base --is-ancestor HEAD~1 HEAD", True),
+                            ("git merge-base --is-ancestor HEAD~1 HEAD~1", False),
                             ("git cat-file -e HEAD:Makefile", True),
                             ("git cat-file -e HEAD:missing.txt", False),
                             ("git ls-files --error-unmatch src/db.rs", True),
@@ -410,44 +426,29 @@ class CheckFormTests(Fixture):
             with self.subTest(command=command):
                 self.need(command.split()[0])
                 result = self.check(body="x\n", title="", claims_text=f"CLAIM x || CHECK {command}\n")
-                self.assertEqual(result["ok"], ok, claims.describe(result))
+                self.assertEqual(result["ok"], ok, result)
 
     def test_a_check_runs_without_the_callers_environment(self):
         self.need("jq")
-        os.environ["CLAIMS_PROBE_VALUE"] = MARKER
-        self.addCleanup(os.environ.pop, "CLAIMS_PROBE_VALUE", None)
-        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK jq -e 'env.CLAIMS_PROBE_VALUE == null' data.json\n")
-        self.assertTrue(result["ok"], claims.describe(result))
+        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK jq -e 'env.CLAIMS_PROBE_VALUE == null' data.json\n",
+                            env={"CLAIMS_PROBE_VALUE": MARKER})
+        self.assertTrue(result["ok"], result)
 
     def test_ripgrep_config_is_ignored(self):
         self.need("rg")
         config = self.temp / "rgrc"
         config.write_text("--max-count=0\n")
-        os.environ["RIPGREP_CONFIG_PATH"] = str(config)
-        self.addCleanup(os.environ.pop, "RIPGREP_CONFIG_PATH", None)
-        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK rg -q serde Cargo.toml\n")
-        self.assertTrue(result["ok"], claims.describe(result))
+        result = self.check(body="x\n", title="", claims_text="CLAIM x || CHECK rg -q serde Cargo.toml\n",
+                            env={"RIPGREP_CONFIG_PATH": str(config)})
+        self.assertTrue(result["ok"], result)
 
     def test_the_checkers_own_git_calls_run_hardened(self):
         marker = self.temp / "fsmonitor-ran"
         subprocess.run(["git", "config", "core.fsmonitor", f"touch {marker}"], cwd=self.repo, check=True)
-        seen, real = [], subprocess.run
-
-        def spy(argv, *args, **kwargs):
-            seen.append((argv, kwargs.get("env") or {}))
-            return real(argv, *args, **kwargs)
-
-        with mock.patch.object(claims.subprocess, "run", side_effect=spy):
-            self.assertEqual(claims.repo_root(self.repo), self.root)
-            self.assertIn("Makefile", claims.place_names(self.root))
-            self.assertTrue(self.check(body="x\n", title="", claims_text="CLAIM x || CHECK git rev-parse --verify HEAD\n",
-                                       names=frozenset())["ok"])
+        result = self.check(body="See Makefile:2.\n", title="",
+                            claims_text="CLAIM Makefile:2 || CHECK git ls-files --error-unmatch Makefile\n")
+        self.assertTrue(result["ok"], result)
         self.assertFalse(marker.exists())
-        self.assertEqual(len(seen), 3)
-        for argv, env in seen:
-            with self.subTest(argv=argv):
-                self.assertEqual(argv[1:4], ["--no-pager", "-c", "core.fsmonitor=false"])
-                self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
 
     def test_every_documented_check_is_an_allowed_form(self):
         lines = []
@@ -457,8 +458,9 @@ class CheckFormTests(Fixture):
         self.assertGreater(len(lines), 3)
         for command in lines:
             with self.subTest(command=command):
-                argv, why = claims.check_argv(command)
-                self.assertIsNotNone(argv, why)
+                # The refused second line keeps the first from running, so its reason is about its form only.
+                result = self.refused(f"CLAIM a || CHECK {command}\nCLAIM b || CHECK touch made.txt\n")
+                self.assertIn("not run", result["claims"][0]["why"])
 
 
 class VerdictTests(Fixture):
@@ -466,7 +468,7 @@ class VerdictTests(Fixture):
 
     def judged(self):
         body, text = "Only a note.\n", "JUDGEMENT The note concerns the build.\n"
-        [entry] = claims.judgements(body, text, "Example")
+        [entry] = self.judgements(body, text, "Example")
         return body, text, entry
 
     def test_malformed_or_conflicting_verdicts_fail_with_a_fixed_problem(self):
@@ -563,8 +565,8 @@ class PlaceTests(Fixture):
     def test_each_directory_and_filename_needs_a_letter(self):
         for path in (".github/CODEOWNERS:9", "a/b/c/Makefile:12", "docs/v1.2/README:3"):
             with self.subTest(path=path):
-                self.assertEqual(claims.tokens(path), [("path:line", path)])
-        self.assertEqual(claims.tokens("1/2:3 1/file:3 dir/2:3 example.com:8080"), [])
+                self.assertEqual(self.tokens(path), [("path:line", path)])
+        self.assertEqual(self.tokens("1/2:3 1/file:3 dir/2:3 example.com:8080"), [])
 
     def test_token_extraction_on_long_inputs(self):
         version = "1.2-" + "a" * 40_000 + "s"
@@ -577,11 +579,15 @@ class PlaceTests(Fixture):
         )
         for name, text, expected in cases:
             with self.subTest(case=name):
-                start = time.process_time()
-                actual = claims.tokens(text)
-                elapsed = time.process_time() - start
-                self.assertEqual(actual, expected)
-                self.assertLess(elapsed, 0.5)
+                start = time.monotonic()
+                actual = self.tokens(text)
+                elapsed = time.monotonic() - start
+                if name == "version":  # the output cuts a long token
+                    [(kind, token)] = actual
+                    self.assertTrue(kind == "version" and token.endswith("...") and version.startswith(token[:-3]), token)
+                else:
+                    self.assertEqual(actual, expected)
+                self.assertLess(elapsed, 5)  # quadratic time would take minutes
 
     def test_extensionless_citations_need_a_claim(self):
         for body, quote in (("See Makefile:2 for the build.\n", "QUOTE Makefile:2 || TEXT cargo build\n"),
@@ -606,16 +612,14 @@ class TitleBindingTests(Fixture):
 
     def test_changing_the_title_makes_the_verdict_stale(self):
         body, text = "Only a note.\n", "JUDGEMENT Release 1.2.3 is usable\n"
-        [entry] = claims.judgements(body, text, "Release 1.2.3 is usable")
+        [entry] = self.judgements(body, text, "Release 1.2.3 is usable")
         verdicts = report_text([{**entry, "verdict": "upheld", "evidence": "Makefile:1 shows it"}])
         self.assertTrue(self.check(body=body, title="Release 1.2.3 is usable", claims_text=text, verdicts=verdicts)["ok"])
         self.assertFalse(self.check(body=body, title="Release 1.2.3 is unusable", claims_text=text, verdicts=verdicts)["ok"])
 
     def test_cli_judgements_take_the_title(self):
         path = self.post("Only a note.\n", "JUDGEMENT The note is right\n")
-        script = BMODE / "scripts/check_claims.py"
-        digests = [json.loads(subprocess.run([sys.executable, script, "--judgements", "--title", title, path], text=True,
-                                             capture_output=True, check=True).stdout)[0]["digest"] for title in ("A", "B")]
+        digests = [json.loads(self.tool("--judgements", "--title", title, path).stdout)[0]["digest"] for title in ("A", "B")]
         self.assertNotEqual(*digests)
 
 
@@ -693,16 +697,18 @@ class DiagnosticTests(Fixture):
                 f"QUOTE {MARKER}.md:1 || TEXT {MARKER}\n"
                 f"not a claim {MARKER}\n"
                 f"CLAIM {MARKER} || CHECK touch {MARKER}\n")
-        result = self.check(body=f"see https://example.com/a?token={MARKER}#{MARKER}\n", title="", claims_text=text)
+        post = {"body": f"see https://example.com/a?token={MARKER}#{MARKER}\n", "title": "", "claims_text": text}
+        result, said = self.check(**post), self.describe(**post)
         self.assertFalse(result["ok"])
-        self.assertNotIn(MARKER, "\n".join(claims.describe(result)))
+        self.assertNotIn(MARKER, said)
         self.assertNotIn(MARKER, json.dumps(result))
-        self.assertIn("uncovered url `https://example.com/a`", "\n".join(claims.describe(result)))
+        self.assertIn("uncovered url `https://example.com/a`", said)
 
     def test_child_output_is_not_echoed(self):
-        result = self.check(body="x\n", title="", claims_text=f"CLAIM x || CHECK git rev-parse --verify {MARKER}\n")
+        post = {"body": "x\n", "title": "", "claims_text": f"CLAIM x || CHECK git rev-parse --verify {MARKER}\n"}
+        result = self.check(**post)
         self.assertFalse(result["ok"])
-        self.assertNotIn(MARKER, json.dumps(result) + "\n".join(claims.describe(result)))
+        self.assertNotIn(MARKER, json.dumps(result) + self.describe(**post))
 
     def test_hook_does_not_echo_file_names(self):
         body = self.post("Only a note.\n", name=f"{MARKER}.md")
@@ -712,7 +718,7 @@ class DiagnosticTests(Fixture):
 
 
 class ReadInRepoTests(Fixture):
-    """Ported from the removed byte-docs suite so check_claims.read_in_repo keeps hostile-path coverage."""
+    """A QUOTE reads files of the repository only."""
 
     def test_paths_outside_the_repo_are_never_read(self):
         outside = self.repo.parent / "outside.txt"
@@ -723,8 +729,10 @@ class ReadInRepoTests(Fixture):
         for path in ("../outside.txt", str(outside), "link.txt", "dir/../../outside.txt",
                      "dir", "code.py\0", "", "./../outside.txt"):
             with self.subTest(path=path):
-                self.assertIsNone(claims.read_in_repo(self.repo, path))
-        self.assertEqual(claims.read_in_repo(self.repo, "dir/../code.py"), "ok = True\n")
+                result = self.check(body="x\n", title="", claims_text=f"QUOTE {path}:1 || TEXT secret outside text\n")
+                self.assertFalse(result["ok"])
+                self.assertNotIn("secret", json.dumps(result))
+        self.assertTrue(self.check(body="x\n", title="", claims_text="QUOTE code.py:1 || TEXT ok = True\n")["ok"])
 
 
 class RefuterReportTests(Fixture):
@@ -732,7 +740,7 @@ class RefuterReportTests(Fixture):
         report = self.scratch / "refuter.md"
         verdicts = "```json\n" + json.dumps(entries) + "\n```" if entries is not None else "no list"
         report.write_text(f"# Claims refuter report: t\n\n**Status:** COMPLETE\n\n## 1. Verdicts\n\n{verdicts}\n\n## 2. Gaps\n\n- none\n")
-        result = subprocess.run([sys.executable, "-I", CHECK_REPORT, "claims-refuter", report], cwd=self.repo,
+        result = subprocess.run([*TOOL, "check-report", "claims-refuter", report], cwd=self.repo,
                                 capture_output=True, text=True)
         return result.returncode, result.stdout
 
@@ -783,7 +791,7 @@ class RegistrationTests(unittest.TestCase):
     def test_hook_is_registered_on_every_tool_with_a_long_timeout(self):
         entries = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
         [hook] = [h for e in entries if e.get("matcher") == "*" for h in e["hooks"] if "byte-stack-hook" in h["command"]]
-        self.assertGreaterEqual(hook["timeout"], claims.BUDGET + 30)  # a killed hook would let the post through
+        self.assertGreaterEqual(hook["timeout"], BUDGET + 30)  # a killed hook would let the post through
 
 
 if __name__ == "__main__":

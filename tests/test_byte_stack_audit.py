@@ -1,23 +1,20 @@
-"""Tests for the byte-stack audit skill, its agents, and scripts/audit.py."""
+"""Tests for the byte-stack audit skill, its agents, and `byte-stack audit`."""
 from __future__ import annotations
 
-import ast
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/audit"
-AUDIT_SCRIPT = SKILL / "scripts/audit.py"
+LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
+[PROGRAM] = LAUNCH.parent.glob("*/byte-stack")
 AGENTS_DIR = PLUGIN / "agents"
 BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n"
 
@@ -41,20 +38,13 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return meta, "\n".join(lines[end_idx + 1 :])
 
 
-def load_audit_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("audit_mod_test", AUDIT_SCRIPT)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def run_audit(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_audit(launch: Path, *args: str, path: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Run the audit of the plugin that holds this launcher. A synthetic plugin has no program of its own."""
     return subprocess.run(
-        [sys.executable, str(script), *args],
+        ["/bin/sh", str(launch), "byte-stack", "audit", *args],
         capture_output=True,
         text=True,
+        env={**os.environ, "BYTE_STACK_BIN": str(PROGRAM), "PATH": str(path or os.environ["PATH"])},
         check=False,
     )
 
@@ -103,11 +93,11 @@ def build_synthetic_plugin(base: Path, *, source_mode: bool = False) -> tuple[Pa
         json.dumps({"name": "byte-stack", "version": "0.1.0"}) + "\n",
         encoding="utf-8",
     )
-    (plugin / "skills/audit/scripts").mkdir(parents=True)
+    (plugin / "skills/bmode/bin").mkdir(parents=True)
     (plugin / "skills/audit/references").mkdir(parents=True)
     (plugin / "skills/audit/SKILL.md").write_text(
         "---\nname: audit\ndescription: Audit helper.\ndisable-model-invocation: true\n---\n"
-        "Only the user starts this. Uses `scripts/audit.py`, `references/reviewer.md`, `references/refuter.md`.\n",
+        "Only the user starts this. Uses `references/reviewer.md`, `references/refuter.md`.\n",
         encoding="utf-8",
     )
     (plugin / "skills/audit/agents").mkdir(parents=True)
@@ -115,7 +105,7 @@ def build_synthetic_plugin(base: Path, *, source_mode: bool = False) -> tuple[Pa
         "policy:\n  allow_implicit_invocation: false\n",
         encoding="utf-8",
     )
-    shutil.copy2(AUDIT_SCRIPT, plugin / "skills/audit/scripts/audit.py")
+    shutil.copy2(LAUNCH, plugin / "skills/bmode/bin/launch.sh")
     shutil.copy2(SKILL / "references/reviewer.md", plugin / "skills/audit/references/reviewer.md")
     shutil.copy2(SKILL / "references/refuter.md", plugin / "skills/audit/references/refuter.md")
 
@@ -209,7 +199,7 @@ class AuditContractTests(unittest.TestCase):
         self.assertIn("Only the user starts", body)
         self.assertIn("playbooks/eval.md", body)
         self.assertIn("references/plugin-evals.md", body)
-        self.assertIn("audit.py", body)
+        self.assertIn('bin/launch.sh" byte-stack audit`', body)
         self.assertIn("settle", body)
         self.assertIn("findings with no proposed change", body)
         self.assertIn("section removal candidates", body)
@@ -232,13 +222,8 @@ class AuditContractTests(unittest.TestCase):
             self.assertEqual(meta.get("mainAgent"), "false")
             self.assertNotIn("tools", meta)
 
-    def test_audit_py_parses_as_python_39(self):
-        source = AUDIT_SCRIPT.read_text(encoding="utf-8")
-        ast.parse(source, filename=str(AUDIT_SCRIPT), feature_version=(3, 9))
-        self.assertNotRegex(source, r"(^|[^.a-z_-])evals/")
-
     def test_help_text_exact_and_wins_over_other_args(self):
-        res = run_audit(AUDIT_SCRIPT, "--help")
+        res = run_audit(LAUNCH, "--help")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stderr, "")
         help_text = res.stdout
@@ -249,7 +234,7 @@ class AuditContractTests(unittest.TestCase):
 
         for argv in (("-h",), ("--full", "../bad", "--help"), ("plan", "alpha", "beta", "-h"), ("plan", "bmode", "feature", "--help")):
             with self.subTest(argv=argv):
-                other = run_audit(AUDIT_SCRIPT, *argv)
+                other = run_audit(LAUNCH, *argv)
                 self.assertEqual(other.returncode, 0)
                 self.assertEqual(other.stdout, help_text)
                 self.assertEqual(other.stderr, "")
@@ -261,7 +246,7 @@ class AuditBriefTemplateTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         _repo, self.plugin = build_synthetic_plugin(self.tmp / "inst")
-        self.script = self.plugin / "skills/audit/scripts/audit.py"
+        self.script = self.plugin / "skills/bmode/bin/launch.sh"
         self.run_dir = self.tmp / "run"
 
     def report_with_finding(self, quote: str, claim: str = "c1") -> subprocess.CompletedProcess[str]:
@@ -352,15 +337,6 @@ class AuditBriefTemplateTests(unittest.TestCase):
         self.assertNotIn("PLACEHOLDER", res.stderr)
         self.assertFalse((self.run_dir / "refute-brief.md").exists())
 
-    def test_a_value_that_is_not_text_stops_the_audit(self):
-        # No command passes such a value today, so this calls the function.
-        audit = load_audit_module()
-        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as stopped:
-            audit.fill_template("{{A}}", {"A": None})
-        self.assertEqual(stopped.exception.code, 2)
-        self.assertEqual(stderr.getvalue(), "template placeholder left unfilled\n")
-
-
 class AuditInvocationAndStaticTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/var/tmp" if Path("/var/tmp").is_dir() else None)
@@ -368,9 +344,10 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def test_standalone_install_refuses_cleanly(self):
-        standalone = self.tmp / "standalone/skills/audit/scripts/audit.py"
+        standalone = self.tmp / "standalone/skills/bmode/bin/launch.sh"
         standalone.parent.mkdir(parents=True)
-        shutil.copy2(AUDIT_SCRIPT, standalone)
+        shutil.copy2(LAUNCH, standalone)
+        (standalone.parents[1] / "SKILL.md").write_text("---\nname: bmode\n---\n", encoding="utf-8")
         res = run_audit(standalone, "plan", "alpha", "--out", str(self.tmp / "run"))
         self.assertEqual(res.returncode, 2)
         self.assertEqual(res.stderr.strip(), "audit needs the byte-stack plugin around it")
@@ -378,27 +355,27 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
     def test_invocation_errors_and_hostile_names_never_echo_input(self):
         out = str(self.tmp / "run")
 
-        empty = run_audit(AUDIT_SCRIPT)
+        empty = run_audit(LAUNCH)
         self.assertEqual(empty.returncode, 2)
         self.assertIn("audit", empty.stderr)
 
-        no_target = run_audit(AUDIT_SCRIPT, "plan", "--out", out)
+        no_target = run_audit(LAUNCH, "plan", "--out", out)
         self.assertEqual(no_target.returncode, 2)
         self.assertIn("sharpen", no_target.stderr)
 
-        full_with_name = run_audit(AUDIT_SCRIPT, "plan", "--full", "sharpen", "--out", out)
+        full_with_name = run_audit(LAUNCH, "plan", "--full", "sharpen", "--out", out)
         self.assertEqual(full_with_name.returncode, 2)
         self.assertIn("--full takes no skill name", full_with_name.stderr)
 
-        two_names = run_audit(AUDIT_SCRIPT, "plan", "sharpen", "init", "--out", out)
+        two_names = run_audit(LAUNCH, "plan", "sharpen", "init", "--out", out)
         self.assertEqual(two_names.returncode, 2)
 
-        playbook = run_audit(AUDIT_SCRIPT, "plan", "feature", "--out", out)
+        playbook = run_audit(LAUNCH, "plan", "feature", "--out", out)
         self.assertEqual(playbook.returncode, 2)
         self.assertIn("unknown skill", playbook.stderr)
         self.assertIn("bmode", playbook.stderr)
 
-        typo = run_audit(AUDIT_SCRIPT, "plan", "sharpn", "--out", out)
+        typo = run_audit(LAUNCH, "plan", "sharpn", "--out", out)
         self.assertEqual(typo.returncode, 2)
         self.assertIn("sharpen", typo.stderr)
         self.assertNotIn("sharpn", typo.stderr)
@@ -417,13 +394,13 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         )
         for bad in hostile_inputs:
             with self.subTest(bad=bad):
-                res = run_audit(AUDIT_SCRIPT, "plan", bad, "--out", out)
+                res = run_audit(LAUNCH, "plan", bad, "--out", out)
                 self.assertEqual(res.returncode, 2)
                 if bad:
                     self.assertNotIn(bad, res.stderr)
                     self.assertNotIn(repr(bad), res.stderr)
 
-        bad_flag = run_audit(AUDIT_SCRIPT, "plan", "--evil-flag", "--out", out)
+        bad_flag = run_audit(LAUNCH, "plan", "--evil-flag", "--out", out)
         self.assertEqual(bad_flag.returncode, 2)
         self.assertNotIn("--evil-flag", bad_flag.stderr)
 
@@ -441,7 +418,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         for idx, flags in enumerate(combos):
             with self.subTest(flags=flags):
                 run_dir = self.tmp / f"combo-{idx}"
-                res = run_audit(AUDIT_SCRIPT, "plan", *flags, "--out", str(run_dir))
+                res = run_audit(LAUNCH, "plan", *flags, "--out", str(run_dir))
                 self.assertEqual(res.returncode, 0, res.stderr)
                 plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
                 self.assertEqual(plan["paid"], "--paid" in flags)
@@ -464,7 +441,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         )
 
         run_dir = self.tmp / "syn-run"
-        res = run_audit(plugin / "skills/audit/scripts/audit.py", "plan", "--full", "--out", str(run_dir))
+        res = run_audit(plugin / "skills/bmode/bin/launch.sh", "plan", "--full", "--out", str(run_dir))
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads((run_dir / "static.json").read_text(encoding="utf-8"))
         findings = data["findings"]
@@ -496,8 +473,8 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
     def test_real_plugin_plan_full_is_deterministic_balanced_and_relative(self):
         d1 = self.tmp / "full-1"
         d2 = self.tmp / "full-2"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "--full", "--out", str(d1)).returncode, 0)
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "--full", "--out", str(d2)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "--full", "--out", str(d1)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "--full", "--out", str(d2)).returncode, 0)
         s1 = (d1 / "static.json").read_text(encoding="utf-8")
         s2 = (d2 / "static.json").read_text(encoding="utf-8")
         self.assertEqual(s1, s2)
@@ -523,13 +500,13 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         repo.mkdir()
         self.assertEqual(git_cmd(repo, "init", "-q").returncode, 0)
         inside = repo / "audit-out"
-        res = run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(inside))
+        res = run_audit(LAUNCH, "plan", "docs-review", "--out", str(inside))
         self.assertEqual(res.returncode, 2)
         self.assertIn("outside any Git checkout", res.stderr)
 
         link = self.tmp / "link-out"
         link.symlink_to(repo)
-        res_link = run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(link))
+        res_link = run_audit(LAUNCH, "plan", "docs-review", "--out", str(link))
         self.assertEqual(res_link.returncode, 2)
 
     def test_playbook_mode_invocation_errors_and_hostile_names(self):
@@ -537,7 +514,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
 
         # bmode without playbook stays unchanged: covers all bundled playbooks.
         bmode_dir = self.tmp / "bmode-all"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "--out", str(bmode_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "--out", str(bmode_dir)).returncode, 0)
         bmode_plan = json.loads((bmode_dir / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual(bmode_plan["playbook"], "")
         bmode_paths = {item["path"] for g in bmode_plan["groups"] for item in g}
@@ -550,7 +527,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
 
         # bmode <playbook> assigns exactly SKILL.md and the named playbook.
         feat_dir = self.tmp / "bmode-feat"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "feature", "--out", str(feat_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "feature", "--out", str(feat_dir)).returncode, 0)
         feat_plan = json.loads((feat_dir / "plan.json").read_text(encoding="utf-8"))
         self.assertEqual(feat_plan["target"], "bmode")
         self.assertEqual(feat_plan["playbook"], "feature")
@@ -575,7 +552,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         for idx, flags in enumerate(combos):
             with self.subTest(flags=flags):
                 cdir = self.tmp / f"pb-combo-{idx}"
-                res = run_audit(AUDIT_SCRIPT, "plan", *flags, "--out", str(cdir))
+                res = run_audit(LAUNCH, "plan", *flags, "--out", str(cdir))
                 self.assertEqual(res.returncode, 0, res.stderr)
                 plan = json.loads((cdir / "plan.json").read_text(encoding="utf-8"))
                 self.assertEqual(plan["target"], "bmode")
@@ -584,14 +561,14 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
                 self.assertEqual(plan["approve"], "--approve" in flags)
 
         # Unknown playbook lists valid keys (and up to 3 close matches) without echoing input.
-        unknown = run_audit(AUDIT_SCRIPT, "plan", "bmode", "nosuchkey", "--out", out)
+        unknown = run_audit(LAUNCH, "plan", "bmode", "nosuchkey", "--out", out)
         self.assertEqual(unknown.returncode, 2)
         self.assertIn("unknown playbook", unknown.stderr)
         self.assertIn("Valid playbooks:", unknown.stderr)
         self.assertIn("feature", unknown.stderr)
         self.assertNotIn("nosuchkey", unknown.stderr)
 
-        typo = run_audit(AUDIT_SCRIPT, "plan", "bmode", "featrue", "--out", out)
+        typo = run_audit(LAUNCH, "plan", "bmode", "featrue", "--out", out)
         self.assertEqual(typo.returncode, 2)
         self.assertIn("unknown playbook", typo.stderr)
         self.assertIn("Close matches:", typo.stderr)
@@ -601,7 +578,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         # Second name after any skill other than bmode.
         for other_skill in ("sharpen", "docs-review"):
             with self.subTest(other_skill=other_skill):
-                res = run_audit(AUDIT_SCRIPT, "plan", other_skill, "feature", "--out", out)
+                res = run_audit(LAUNCH, "plan", other_skill, "feature", "--out", out)
                 self.assertEqual(res.returncode, 2)
                 self.assertIn("only bmode accepts a playbook name", res.stderr)
                 self.assertNotIn(other_skill, res.stderr)
@@ -615,7 +592,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
             (("plan", "--full", "feature", "--out", out), "--full takes no skill name"),
         ):
             with self.subTest(argv=argv):
-                res = run_audit(AUDIT_SCRIPT, *argv)
+                res = run_audit(LAUNCH, *argv)
                 self.assertEqual(res.returncode, 2)
                 self.assertIn(needle, res.stderr)
                 self.assertNotIn("extra", res.stderr)
@@ -636,7 +613,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         )
         for bad in hostile_playbooks:
             with self.subTest(bad=bad):
-                res = run_audit(AUDIT_SCRIPT, "plan", "bmode", bad, "--out", out)
+                res = run_audit(LAUNCH, "plan", "bmode", bad, "--out", out)
                 self.assertEqual(res.returncode, 2)
                 self.assertIn("invalid playbook name", res.stderr)
                 if bad:
@@ -663,7 +640,7 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
             encoding="utf-8",
         )
         run_dir = self.tmp / "pbsyn-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "bmode", "feature", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
 
@@ -700,10 +677,10 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_report_validation_quotes_dedup_refuter_and_summary_cap(self):
         run_dir = self.tmp / "rep"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
 
         # 1. Missing findings file marks group not run.
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         self.assertEqual(data["groups"][0]["status"], "not run")
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
@@ -728,7 +705,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         self.assertEqual(data["groups"][0]["status"], "not run")
 
@@ -788,7 +765,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         brief_text = (run_dir / "refute-brief.md").read_text(encoding="utf-8")
         self.assertIn("J-01", brief_text)
         self.assertIn("J-03", brief_text)
@@ -812,7 +789,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(summary_lines(report_md)), 12)
         self.assertIn("inline, not independent", report_md)
@@ -835,8 +812,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_paid_flag_on_bmode_shows_cases_and_spend(self):
         run_dir = self.tmp / "bmode-paid"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "--paid", "--out", str(run_dir)).returncode, 0)
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "--paid", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
         self.assertIn("pr35-fires", report_md)
         self.assertIn("3 attempts", report_md)
@@ -848,8 +825,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
     def test_playbook_mode_eval_coverage_title_and_scope(self):
         # Covered playbook shows only its own tuning fires cases.
         feat_dir = self.tmp / "pb-feat-paid"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "feature", "--paid", "--out", str(feat_dir)).returncode, 0)
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(feat_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "feature", "--paid", "--out", str(feat_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(feat_dir)).returncode, 0)
         feat_report = (feat_dir / "report.md").read_text(encoding="utf-8")
         self.assertTrue(feat_report.startswith("# Audit: bmode feature ("))
         feat_scope = section_text(feat_report, "Scope")
@@ -869,8 +846,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
         # Uncovered playbook reports no eval coverage.
         inv_dir = self.tmp / "pb-inv-paid"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "bmode", "investigation", "--paid", "--out", str(inv_dir)).returncode, 0)
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(inv_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "investigation", "--paid", "--out", str(inv_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(inv_dir)).returncode, 0)
         inv_report = (inv_dir / "report.md").read_text(encoding="utf-8")
         self.assertTrue(inv_report.startswith("# Audit: bmode investigation ("))
         self.assertIn("Measured: no eval coverage.", inv_report)
@@ -884,7 +861,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_wrong_line_quote_rejected_and_duplicate_quote_matches_claimed_line(self):
         run_dir = self.tmp / "quote-line"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         target = run_dir / "plugin/skills/docs-review/SKILL.md"
         # Add a repeated line so we verify matching occurs at the claimed line, not only first match.
         target.write_text(
@@ -924,7 +901,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         by_claim = {f["problem"]: f for f in data["findings"] if f["evidence"] == "judgment"}
         self.assertEqual(by_claim["wrong line"]["status"], "unverified")
@@ -933,7 +910,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_verify_runs_before_dedup_and_assigns_ids_after(self):
         run_dir = self.tmp / "verify-before-dedup"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         (run_dir / "findings-1.json").write_text(
             json.dumps({
                 "group": 1,
@@ -966,7 +943,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         judgments = [f for f in data["findings"] if f["evidence"] == "judgment"]
         self.assertEqual(len(judgments), 1)
@@ -978,7 +955,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
     def test_judgment_removal_candidates_file_gets_patch_section_stays_refactor(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "jcand", source_mode=True)
         run_dir = self.tmp / "jcand-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
         (run_dir / "findings-1.json").write_text(
@@ -1072,8 +1049,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
         for skill_name, reachable, expected_cases, expected_cost in cases:
             with self.subTest(skill=skill_name):
                 run_dir = self.tmp / f"cov-{skill_name}"
-                self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", skill_name, "--paid", "--out", str(run_dir)).returncode, 0)
-                self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+                self.assertEqual(run_audit(LAUNCH, "plan", skill_name, "--paid", "--out", str(run_dir)).returncode, 0)
+                self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
                 report_md = (run_dir / "report.md").read_text(encoding="utf-8")
                 if reachable:
                     for cid in expected_cases:
@@ -1088,7 +1065,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_refuter_rejects_missing_extra_and_duplicate_ids(self):
         run_dir = self.tmp / "refute-strict"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         (run_dir / "findings-1.json").write_text(
             json.dumps({
                 "group": 1,
@@ -1121,7 +1098,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         bad_payloads = {
             "missing": [
                 {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
@@ -1143,7 +1120,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                     json.dumps({"status": "COMPLETE", "inline": False, "verdicts": verdicts}),
                     encoding="utf-8",
                 )
-                self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+                self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
                 data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
                 report_md = (run_dir / "report.md").read_text(encoding="utf-8")
                 self.assertEqual(data["refuter_status"], "invalid")
@@ -1175,7 +1152,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             encoding="utf-8",
         )
         run_dir = self.tmp / "extref-run"
-        self.assertEqual(run_audit(plugin / "skills/audit/scripts/audit.py", "plan", "extskill", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(plugin / "skills/bmode/bin/launch.sh", "plan", "extskill", "--out", str(run_dir)).returncode, 0)
         static = json.loads((run_dir / "static.json").read_text(encoding="utf-8"))
         dangling = [(f["severity"], f["problem"]) for f in static["findings"] if f["kind"] == "dangling reference"]
         self.assertFalse(any("next_issues.py" in p or "names-check.ts" in p or "public_scan.py" in p for _, p in dangling))
@@ -1191,7 +1168,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_scope_lists_files_and_approval_counts_match_summary(self):
         run_dir = self.tmp / "scope-counts"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         (run_dir / "findings-1.json").write_text(
             json.dumps({
                 "group": 1,
@@ -1224,7 +1201,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
         scope = section_text(report_md, "Scope")
         self.assertIn("skills/docs-review/SKILL.md", scope)
@@ -1249,7 +1226,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         upheld_md = (run_dir / "report.md").read_text(encoding="utf-8")
         upheld_approval = section_text(upheld_md, "Approval list")
         self.assertIn("J-01", upheld_approval)
@@ -1262,7 +1239,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
     def test_apply_preconditions_idempotency_and_settle_noop(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "precond", source_mode=True)
         run_dir = self.tmp / "precond-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
 
@@ -1333,7 +1310,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "commit", "-qm", "recreate test").returncode, 0)
 
         run_dir = self.tmp / "refrev-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1383,7 +1360,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         untracked_outside.write_text("keep me\n", encoding="utf-8")
 
         run_dir = self.tmp / "outside-stage-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1437,7 +1414,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "commit", "-qm", "lock fixture").returncode, 0)
 
         run_dir = self.tmp / "revfail-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1476,7 +1453,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         sym_dir.unlink()
 
         run_dir = self.tmp / "delval-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1545,7 +1522,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             with self.subTest(proposed=proposed):
                 repo, plugin = build_synthetic_plugin(self.tmp / ("noprop-" + ("empty" if not proposed else "none")), source_mode=True)
                 run_dir = self.tmp / ("noprop-run-" + ("empty" if not proposed else "none"))
-                script = plugin / "skills/audit/scripts/audit.py"
+                script = plugin / "skills/bmode/bin/launch.sh"
                 self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
                 (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
                 (run_dir / "findings-1.json").write_text(
@@ -1612,7 +1589,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo, "commit", "-qm", "gi").returncode, 0)
         run_dir = self.tmp / "gitop-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1656,7 +1633,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo, "commit", "-qm", "gi").returncode, 0)
         run_dir = self.tmp / "drift-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1681,7 +1658,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         shutil.copyfile(ROOT / "scripts/verify.sh", repo / "scripts/verify.sh")
         self.assertEqual(git_cmd(repo, "commit", "-qam", "use the real script").returncode, 0)
         self.assertNotEqual(git_cmd(repo, "rev-parse", "--verify", "origin/main").returncode, 0)
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         res = run_audit(script, "plan", "alpha", "--approve", "--out", str(self.tmp / "noorigin-plan"))
         self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -1692,7 +1669,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         verify.write_text("exit 0\n", encoding="utf-8")
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo, "commit", "-qm", "empty test list").returncode, 0)
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         r1 = self.tmp / "nolist-plan"
         res_plan = run_audit(script, "plan", "alpha", "--approve", "--out", str(r1))
         self.assertEqual(res_plan.returncode, 2)
@@ -1743,21 +1720,22 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertTrue(a3["reverted"])
         self.assertIn("tests could not run", (r3 / "report.md").read_text(encoding="utf-8"))
 
-        # Test runner OSError is reported as "test runner could not start".
-        mod = load_audit_module()
-        orig_run = mod.subprocess.run
-        def raise_oserror(*_a, **_kw):
-            raise OSError("cannot exec")
-        mod.subprocess.run = raise_oserror
-        try:
-            err_log = self.tmp / "oserr.log"
-            failed, passed, err = mod.run_unittest_modules(repo, ["test_sample"], err_log)
-            self.assertEqual(failed, [])
-            self.assertEqual(passed, [])
-            self.assertEqual(err, "test runner could not start")
-            self.assertIn("test runner could not start", err_log.read_text(encoding="utf-8"))
-        finally:
-            mod.subprocess.run = orig_run
+        # Python that can't start is a test run that could not happen, so settle reverts.
+        r4 = self.tmp / "no-python-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(r4)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(r4)).returncode, 0)
+        (r4 / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
+        self.assertEqual(run_audit(script, "apply", str(r4)).returncode, 0)
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        for tool in ("bash", "git", "sh", "uname"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        settled = run_audit(script, "settle", str(r4), path=tools)
+        self.assertEqual(settled.returncode, 0, settled.stderr)
+        self.assertIn("test runner could not start", (r4 / "tests-after.log").read_text(encoding="utf-8"))
+        a4 = json.loads((r4 / "apply.json").read_text(encoding="utf-8"))
+        self.assertTrue(a4["tests_could_not_run"])
+        self.assertTrue(a4["reverted"])
 
         # When every test module fails both before and after, no finding reaches removed.
         repo_f, plugin_f = build_synthetic_plugin(self.tmp / "allfail", source_mode=True)
@@ -1768,7 +1746,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo_f, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo_f, "commit", "-qm", "failing test").returncode, 0)
         rf = self.tmp / "allfail-run"
-        sf = plugin_f / "skills/audit/scripts/audit.py"
+        sf = plugin_f / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(sf, "plan", "alpha", "--approve", "--out", str(rf)).returncode, 0)
         self.assertEqual(run_audit(sf, "report", str(rf)).returncode, 0)
         (rf / "tests-before.log").write_text(
@@ -1790,7 +1768,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo, "commit", "-qm", "add stuck").returncode, 0)
         run_dir = self.tmp / "midfail-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1826,7 +1804,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
         self.assertEqual(git_cmd(repo, "commit", "-qm", "lock").returncode, 0)
         run_dir = self.tmp / "retry-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -1856,7 +1834,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_malformed_and_symlinked_run_dir_state_never_tracebacks(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "badstate", source_mode=True)
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         run_dir = self.tmp / "badstate-run"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
@@ -1910,12 +1888,12 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_refuter_brief_removed_after_valid_verdicts_and_not_needed_when_empty(self):
         run_dir = self.tmp / "ref-clean"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         (run_dir / "refute.json").write_text(
             json.dumps({"status": "COMPLETE", "inline": False, "verdicts": []}),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         empty_data = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))
         self.assertEqual(empty_data["refuter_status"], "not needed")
         empty_rep = (run_dir / "report.md").read_text(encoding="utf-8")
@@ -1942,7 +1920,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         self.assertTrue((run_dir / "refute-brief.md").is_file())
         (run_dir / "refute.json").write_text(
             json.dumps({
@@ -1952,20 +1930,20 @@ class AuditReportAndApplyTests(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         self.assertFalse((run_dir / "refute-brief.md").exists())
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         self.assertFalse((run_dir / "refute-brief.md").exists())
 
     def test_generated_patches_pass_git_apply_and_apply_subcommand_source_vs_installed(self):
         # 1. Installed copy refuses apply even with --approve.
         _irepo, iplugin = build_synthetic_plugin(self.tmp / "inst", source_mode=False)
         irun = self.tmp / "inst-run"
-        self.assertEqual(run_audit(iplugin / "skills/audit/scripts/audit.py", "plan", "alpha", "--approve", "--out", str(irun)).returncode, 0)
-        self.assertEqual(run_audit(iplugin / "skills/audit/scripts/audit.py", "report", str(irun)).returncode, 0)
+        self.assertEqual(run_audit(iplugin / "skills/bmode/bin/launch.sh", "plan", "alpha", "--approve", "--out", str(irun)).returncode, 0)
+        self.assertEqual(run_audit(iplugin / "skills/bmode/bin/launch.sh", "report", str(irun)).returncode, 0)
         irep = (irun / "report.md").read_text(encoding="utf-8")
         self.assertIn("read-only", irep)
-        iapply = run_audit(iplugin / "skills/audit/scripts/audit.py", "apply", str(irun))
+        iapply = run_audit(iplugin / "skills/bmode/bin/launch.sh", "apply", str(irun))
         self.assertEqual(iapply.returncode, 2)
         self.assertIn("installed copy is read-only", iapply.stderr)
         self.assertTrue((iplugin / "skills/alpha/references/orphan.md").is_file())
@@ -1981,7 +1959,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo, "commit", "-qm", "orphans").returncode, 0)
 
         srun = self.tmp / "src-run"
-        sscript = plugin / "skills/audit/scripts/audit.py"
+        sscript = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(sscript, "plan", "alpha", "--approve", "--out", str(srun)).returncode, 0)
         self.assertEqual(run_audit(sscript, "report", str(srun)).returncode, 0)
         (srun / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -2015,7 +1993,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(git_cmd(repo2, "commit", "-qm", "require orphan").returncode, 0)
 
         rrun = self.tmp / "src-rev-run"
-        rscript = plugin2 / "skills/audit/scripts/audit.py"
+        rscript = plugin2 / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(rscript, "plan", "alpha", "--approve", "--out", str(rrun)).returncode, 0)
         self.assertEqual(run_audit(rscript, "report", str(rrun)).returncode, 0)
         (rrun / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
@@ -2032,7 +2010,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
     def test_test_findings_are_report_only_and_never_applied(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "tfind", source_mode=True)
         run_dir = self.tmp / "tfind-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(
             "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
@@ -2073,7 +2051,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
     def test_unupheld_and_unscoped_judgment_removals_not_actionable_while_static_stays(self):
         _repo, plugin = build_synthetic_plugin(self.tmp / "unupheld", source_mode=True)
         run_dir = self.tmp / "unupheld-run"
-        script = plugin / "skills/audit/scripts/audit.py"
+        script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(BEFORE_OK_LOG, encoding="utf-8")
         (run_dir / "findings-1.json").write_text(
@@ -2150,19 +2128,16 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_report_rejects_paid_and_approve_flags_and_plan_omits_playbooks_key(self):
         run_dir = self.tmp / "rep-flags"
-        self.assertEqual(run_audit(AUDIT_SCRIPT, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(LAUNCH, "plan", "docs-review", "--out", str(run_dir)).returncode, 0)
         plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
         self.assertNotIn("playbooks", plan["eval_coverage"])
         for flag in ("--paid", "--approve"):
             with self.subTest(flag=flag):
-                res = run_audit(AUDIT_SCRIPT, "report", flag, str(run_dir))
+                res = run_audit(LAUNCH, "report", flag, str(run_dir))
                 self.assertEqual(res.returncode, 2)
                 self.assertNotIn(flag, res.stderr)
 
     def test_playbook_tuning_fires_matches_eval_cases(self):
-        mod = load_audit_module()
-        keys = [pb for pb, _cids in mod.PLAYBOOK_TUNING_FIRES]
-        self.assertEqual(len(keys), len(set(keys)))
         derived: dict[str, list[str]] = {}
         for case_path in sorted((ROOT / "evals/cases").glob("*.json")):
             data = json.loads(case_path.read_text(encoding="utf-8"))
@@ -2172,7 +2147,15 @@ class AuditReportAndApplyTests(unittest.TestCase):
                 stem = pb[:-3] if pb.endswith(".md") else pb
                 derived.setdefault(stem, []).append(data["id"])
         expected = {pb: tuple(sorted(cids)) for pb, cids in derived.items()}
-        self.assertEqual(dict(mod.PLAYBOOK_TUNING_FIRES), expected)
+        reported = {}
+        for playbook in sorted((PLUGIN / "skills/bmode/playbooks").glob("*.md")):
+            out = self.tmp / playbook.stem
+            self.assertEqual(run_audit(LAUNCH, "plan", "bmode", playbook.stem, "--paid", "--out", str(out)).returncode, 0)
+            self.assertEqual(run_audit(LAUNCH, "report", str(out)).returncode, 0)
+            cases = set(re.findall(r"\bpr\d+-fires\b", (out / "report.md").read_text(encoding="utf-8")))
+            if cases:
+                reported[playbook.stem] = tuple(sorted(cases))
+        self.assertEqual(reported, expected)
 
 
 if __name__ == "__main__":

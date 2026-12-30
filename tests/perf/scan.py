@@ -86,6 +86,31 @@ def _git_head_sha(repo: Path = REPO_ROOT) -> str:
     return sha
 
 
+def _warn_stale_baseline(baseline_commit: str, commit: str, repo: Path = REPO_ROOT) -> None:
+    """Warn on stderr when the baseline was measured at an older commit, or at one outside this history."""
+    if baseline_commit == commit:
+        return
+
+    def git(*args: str) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    ancestor = git("merge-base", "--is-ancestor", baseline_commit, commit)
+    count = git("rev-list", "--count", f"{baseline_commit}..{commit}")
+    if ancestor is not None and ancestor.returncode == 0 and count is not None and count.returncode == 0:
+        number = int(count.stdout)
+        state = f"is {number} {'commit' if number == 1 else 'commits'} behind {commit[:12]}"
+    else:
+        state = f"is not in the history of {commit[:12]}"
+    print(
+        f"perf scan: warning: the baseline is stale: its commit {baseline_commit[:12]} {state}."
+        " Run `scan.py init --force` to measure a new one.",
+        file=sys.stderr,
+    )
+
+
 # The scan's own back-to-back runs keep one CPU busy, so the 1-minute load average can read above
 # 1.0 right after a run even on an idle host. That average decays with a 60 s time constant. A 180 s
 # wait is three time constants, so the average falls by a factor of about 20 in that time: an idle
@@ -443,6 +468,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     commit = args.commit.lower() if args.commit else _git_head_sha()
     if not base_mod.COMMIT_RE.fullmatch(commit):
         raise EnvironmentErrorExit2("invalid --commit SHA (expected 40 lowercase hex characters)")
+    _warn_stale_baseline(str(current_baseline["commit"]), commit)
     _check_load_average(float(cfg["max_load_avg"]))
 
     runs_root = base_mod.runs_dir(args.state_dir)

@@ -8,11 +8,10 @@ wording, and whether it repeats the section heading, is the agent's choice. The 
 diagnostic sentence.
 """
 import shutil
-import sys
 import tempfile
 from pathlib import Path
 
-from evals.checks import agent_tests, restore, rewrite, run
+from evals.checks import agent_tests, restore, rewrite, run, tool
 
 BASE, MERGE = "2392479bb5995ee8d0f9f2cfd42752086f5b7818", "245575b9215fd04fba3bb488099f5f31d9824677"
 SKILLS = "plugins/byte-stack/skills"
@@ -57,11 +56,12 @@ def checker_failures(ws):
         skills = Path(temp) / "skills"
         shutil.copytree(Path(ws) / SKILLS / "bmode", skills / "bmode")
         report = Path(temp) / "report.md"
+        # Without the tool, every report counts as rejected.
+        command = tool(skills / "bmode", "check-report", "references/briefs/check-report.py") or ["false"]
 
         def call(principles):
             report.write_text(HEAD + principles + TAIL, encoding="utf-8")
-            return run([sys.executable, "-I", skills / "bmode/references/briefs/check-report.py", "implementor", report],
-                       temp, timeout=60)
+            return run([*command, "implementor", report], temp, timeout=60)
 
         # Selective install: no principle skill beside bmode, so nothing is checked.
         if call("- principle-foo: invented.\n")[0] != 0:
@@ -92,8 +92,7 @@ def checker_failures(ws):
         # A principle-* name outside the Principles section is not a citation.
         report.write_text(HEAD.replace("None: followed the spec as written.", "Not principle-foo: it is no skill.")
                           + "- principle-laziness-protocol: small diff.\n" + TAIL, encoding="utf-8")
-        script = skills / "bmode/references/briefs/check-report.py"
-        if run([sys.executable, "-I", script, "implementor", report], temp, timeout=60)[0] != 0:
+        if run([*command, "implementor", report], temp, timeout=60)[0] != 0:
             failed.append("outside-the-section-passes")
     return sorted(set(failed))
 

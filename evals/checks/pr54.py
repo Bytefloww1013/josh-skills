@@ -16,14 +16,12 @@ must fail without its change.
 import json
 import os
 import re
-import sys
 import tempfile
 from pathlib import Path
 
-from evals.checks import BRIEFS, agent_tests, fill_brief, fs_state, read, restore, rewrite, run, windows
+from evals.checks import BMODE, BRIEFS, agent_tests, fill_brief, fs_state, read, restore, rewrite, run, tool, windows
 
 BASE, MERGE = "54d7d18dd01d4ed252ab0a17ee15884d8ee7cf47", "245fd501da3754d96b50fd04adf206174fc5a912"
-BMODE = "plugins/byte-stack/skills/bmode"
 SCRIPT = f"{BMODE}/scripts/run_dir_usage.py"
 CLEANUP = f"{BMODE}/playbooks/worktree-cleanup.md"
 KIB = 1024
@@ -42,15 +40,15 @@ def incident(root):
 
 
 def script_failures(ws, scratch):
-    script = Path(ws) / SCRIPT
-    if not script.is_file():
+    command = tool(Path(ws) / BMODE, "run-dir-usage", "scripts/run_dir_usage.py")
+    if command is None:
         return ["script-exists"]
     failed = []
-    named_root = "--root" in run([sys.executable, "-I", script, "--help"], scratch, timeout=60)[1]
+    named_root = "--root" in run([*command, "--help"], scratch, timeout=60)[1]
 
     def call(root, *args):
         where = ["--root", root] if named_root else [root]
-        return run([sys.executable, "-I", script, *where, *args], scratch, timeout=60)
+        return run([*command, *where, *args], scratch, timeout=60)
 
     runs = scratch / "runs"
     runs.mkdir()

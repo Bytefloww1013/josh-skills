@@ -46,7 +46,7 @@ cargo test --locked
 
 ### Tooling
 
-New tools in this repo are written in Rust, in the Cargo workspace at the root. `crates/byte-stack-core` holds the code that they share. The Python and Bash in `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` stays as it is. The Python in `plugins/byte-stack/` moves to Rust in #236, #237 and #238.
+New tools in this repo are written in Rust, in the Cargo workspace at the root. `crates/byte-stack-core` holds the code that they share. The Python and Bash in `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` stays as it is. The byte-stack tools in `plugins/byte-stack/` are Rust programs built from `crates/` (#236, #237 and #238).
 
 To read the Rust guidelines that this repo follows, install `msrust`:
 
@@ -54,7 +54,7 @@ To read the Rust guidelines that this repo follows, install `msrust`:
 cargo install --locked --git https://github.com/Bytefloww1013/ms-rust-cli ms-rust-cli
 ```
 
-To use the plugins you don't need Rust. The byte-stack plugin will hold compiled programs for Linux on x86_64, which `bash scripts/stage-plugin-bins.sh` builds. The [Rust decision](docs/adr/byte-stack-rust-rewrite.md) covers the other platforms.
+To use the plugins you don't need Rust. The byte-stack plugin holds compiled programs for Linux on x86_64, which `bash scripts/stage-plugin-bins.sh` builds. The [Rust decision](docs/adr/byte-stack-rust-rewrite.md) covers the other platforms.
 
 ### PR review
 

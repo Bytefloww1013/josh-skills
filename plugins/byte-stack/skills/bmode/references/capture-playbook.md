@@ -21,7 +21,7 @@ Prompt with one line after the task result:
 
 ## Extract payload
 
-Only after the user accepts (or invokes `capture-playbook` directly), build a JSON object conforming to `references/capture-payload.schema.json` (inspect via `python3 "<bmode directory>/scripts/capture_playbook.py" schema`):
+Only after the user accepts (or invokes `capture-playbook` directly), build a JSON object conforming to `references/capture-payload.schema.json` (inspect via `sh "<bmode directory>/bin/launch.sh" byte-stack capture-playbook schema`):
 
 - `schema_version`: `1`
 - `kind`: `"playbooks"` for top-level routed tasks (`use_when` required) or `"workflows"` for helper procedures named by another step
@@ -36,7 +36,7 @@ Keep secrets, tokens, private keys, and machine-local home paths (`/home/...`, `
 
 1. Always preview first with `--dry-run` (creates nothing on disk):
    ```sh
-   python3 "<bmode directory>/scripts/capture_playbook.py" write --stdin --dry-run <<'EOF'
+   sh "<bmode directory>/bin/launch.sh" byte-stack capture-playbook write --stdin --dry-run <<'EOF'
    { ... }
    EOF
    ```
@@ -46,13 +46,13 @@ Keep secrets, tokens, private keys, and machine-local home paths (`/home/...`, `
    - Exit `1` or `2`: fix payload validation issues or report path/Git/symlink diagnostics and stop.
 3. After user confirmation, run the write command (adding `--update` only if confirmed):
    ```sh
-   python3 "<bmode directory>/scripts/capture_playbook.py" write --stdin <<'EOF'
+   sh "<bmode directory>/bin/launch.sh" byte-stack capture-playbook write --stdin <<'EOF'
    { ... }
    EOF
    ```
 4. Verify strict schema compliance and `$bmode` discovery from the worktree:
    ```sh
-   python3 "<bmode directory>/scripts/capture_playbook.py" validate "<written path>"
-   python3 "<bmode directory>/scripts/assets.py" list-playbooks
-   python3 "<bmode directory>/scripts/assets.py" resolve "<kind>" "<key>"
+   sh "<bmode directory>/bin/launch.sh" byte-stack capture-playbook validate "<written path>"
+   sh "<bmode directory>/bin/launch.sh" byte-stack assets list-playbooks
+   sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve "<kind>" "<key>"
    ```

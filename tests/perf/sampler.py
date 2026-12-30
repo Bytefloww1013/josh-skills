@@ -25,6 +25,7 @@ import fixtures as fix_mod
 
 
 PERF_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PERF_DIR.parents[1]
 DEFAULT_RU_BIN = PERF_DIR / "ru"
 FIXTURES_SCRIPT = PERF_DIR / "fixtures.py"
 
@@ -180,8 +181,9 @@ def _benchmark_env(fixture_info: Mapping[str, Any], plugin_src: Path, extra_env:
         "LC_ALL": "C",
         "GIT_CONFIG_NOSYSTEM": "1",
     }
+    values = {**fixture_info, "path": env["PATH"]}
     for k, v in extra_env.items():
-        env[str(k)] = str(v)
+        env[str(k)] = str(v).format(**values)
     return env
 
 
@@ -190,7 +192,8 @@ def expand_benchmark(
     fixture_info: Mapping[str, Any],
     plugin_src: Path,
 ) -> dict[str, Any]:
-    script_path = plugin_src / str(bench["script"])
+    # A target outside the plugin starts with {repo}. Its absolute path replaces plugin_src.
+    script_path = plugin_src / str(bench["script"]).format(repo=REPO_ROOT)
     if not script_path.is_file():
         raise HarnessError(f"missing benchmark target script: {bench['script']}")
     interpreter = "sh" if script_path.suffix == ".sh" else sys.executable

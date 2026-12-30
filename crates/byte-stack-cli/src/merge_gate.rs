@@ -52,7 +52,7 @@ const RECOVERY: [&str; 6] = [
      `target:` line as <bmode directory> for every record, resolve, check and merge gate.",
     "Read each changed or added file again from the new root, and each changed watched file. Apply any new gate.",
     "Record the new state (make a manifest in a run folder outside the repository if the run has none): \
-     \"<bmode directory>/bin/launch.sh\" byte-stack assets record --out <manifest> [--watch <file> ...] \
+     sh \"<bmode directory>/bin/launch.sh\" byte-stack assets record --out <manifest> [--watch <file> ...] \
      [--project <session project dir>]. Name every file that the run already watched. \
      Pass the manifest to the merge gate with --manifest from now on. \
      If `record` exits 1 with `superseded by:`, switch to the root it names, read the files it lists, and record again \

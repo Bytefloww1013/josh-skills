@@ -7,10 +7,13 @@
       "stdout_sha256": "e62c7186a5059ad7a493ccf128eff3fe6ec5519f571f2f8b27f9de5e333eda0d"
     },
     "assets_record": {
-      "stdout_sha256": "ac35355fafc79a65f7e517137c9716734042779ff9d3dc387888eff4350a3e2c"
+      "stdout_sha256": "1e143c32ca99ea09a086afd282ce10409f772275753a60c5db523ac508626b17"
     },
     "assets_resolve_investigation": {
       "stdout_sha256": "6615dd9264fc0fef18aa0f8b4037e1d165a8c08d9949186ca67c18b3962fc5ed"
+    },
+    "audit_plan": {
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "brief_check_report": {
       "stdout_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431"
@@ -19,7 +22,7 @@
       "stdout_sha256": "a474e49f6886b8fbd533e06bb141dd0e3b5799a24c0fd91142fd6e63c0c0b91d"
     },
     "brief_fill_scout": {
-      "stdout_sha256": "7d9acf4800d98d812a1f68641843de686f401eb6075c35e0c38efba3ee4d7457"
+      "stdout_sha256": "0691e07febeec47cdb8e96d9a5a4b87b97295c6dc60f01973fb224ac342e6785"
     },
     "capture_schema": {
       "stdout_sha256": "ffbd9c99a361c7c1e4149cb25ce74623b4986b4b95c162c742c840ef289547a7"
@@ -40,7 +43,7 @@
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "extract_inventory_300": {
-      "stdout_sha256": "272428fea478d7f0d160623851cb5fb8a928cbea02d4d71b4ea45e74930044bd"
+      "stdout_sha256": "e68308ae27308f97a7422f2302ba44c83829f7cd9716e3a198c641b3b35e0955"
     },
     "extract_schema": {
       "stdout_sha256": "58341775ae0c299c5181f50349b30482b02257c603742a404d46229e1d3b8e9d"
@@ -78,10 +81,19 @@
     "init_idempotent": {
       "stdout_sha256": "75159c95dbe5e58327c7e998d1bfacf4d9da617dab09fccf8ba032082a64a7c9"
     },
+    "merge_gate": {
+      "stdout_sha256": "078f4910df40f07482bc3a66d90ef2d882fd0670cf786d49e5511b411ed25b8d"
+    },
+    "pre_pr_reminder": {
+      "stdout_sha256": "2daa53a178888a1e9711a20186b0186b52f906174f69172a7b87c61b89d984ae"
+    },
+    "run_dir_usage": {
+      "stdout_sha256": "e82118c84f5d5fefcd0476c930b043f174864b635ec8ecc9292e3c245d3e0b6a"
+    },
     "suite_claims_post": {
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   },
-  "fixture_digest": "01af7a10853701f845dedfb667a141b0b282e8490c59b16d5f15733ddb658b89",
+  "fixture_digest": "010d86ae07a792e8a7ce42907aeb29027298d4adef4c3fd5ed0a8f25eb256e2b",
   "schema_version": 1
 }

@@ -1,6 +1,6 @@
 """Run from any directory with python3 tests/test_byte_stack_merge_gate.py.
 
-Covers bmode's scripts/merge_gate.py: what it blocks on, what it prints, its exit codes, and that it never merges. Also
+Covers byte-stack merge-gate: what it blocks on, what it prints, its exit codes, and that it never merges. Also
 checks that the skills and playbooks name the command instead of repeating its steps. A fake `gh` on PATH answers with the
 PR in FAKE_PR, and from the second read on with the one in FAKE_PR_2 when that file exists. From call FAKE_FAIL_FROM on it
 prints FAKE_STDERR and fails, and from call FAKE_HANG_FROM on it never answers.
@@ -21,7 +21,7 @@ from test_byte_stack_pr_review_status import HEAD, check_run, contexts, pull_req
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
-SCRIPT = SKILLS / "bmode/scripts/merge_gate.py"
+LAUNCH = SKILLS / "bmode/bin/launch.sh"
 URL = "https://github.com/owner/repo/pull/7"
 MOVED = "c" * 40
 MERGE = f"gh pr merge {URL} --squash --match-head-commit {HEAD}"
@@ -63,6 +63,7 @@ class GateTest(unittest.TestCase):
             "BYTE_STACK_DRIFT_TIMEOUT")}
         self.env |= {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp),
                      "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"), "CODEX_HOME": str(self.tmp / "codex"),
+                     "GEMINI_HOME": str(self.tmp / "gemini"),
                      "FAKE_PR": str(self.tmp / "pr.json"), "FAKE_PR_2": str(self.tmp / "pr2.json"),
                      "FAKE_CALLS": str(self.calls)}
         self.answer(pull_request())
@@ -72,9 +73,9 @@ class GateTest(unittest.TestCase):
         if second is not None:
             (self.tmp / "pr2.json").write_text(reply(second), encoding="utf-8")
 
-    def gate(self, *args, code, script=SCRIPT, cwd=None):
+    def gate(self, *args, code, launch=LAUNCH, cwd=None):
         self.calls.write_text("", encoding="utf-8")
-        result = subprocess.run([sys.executable, "-I", str(script), *(args or (URL,))], env=self.env, cwd=cwd or self.tmp,
+        result = subprocess.run(["/bin/sh", str(launch), "byte-stack", "merge-gate", *(args or (URL,))], env=self.env, cwd=cwd or self.tmp,
                                 capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
@@ -101,7 +102,7 @@ class GateTest(unittest.TestCase):
 
     def record(self, plugin=ROOT / "plugins/byte-stack", watch=()):
         manifest = self.run_dir / "manifest.json"
-        argv = [sys.executable, str(plugin / "skills/bmode/scripts/assets.py"), "record", "--out", str(manifest)]
+        argv = ["/bin/sh", str(plugin / "skills/bmode/bin/launch.sh"), "byte-stack", "assets", "record", "--out", str(manifest)]
         argv += ["--watch", *map(str, watch)] if watch else []
         result = subprocess.run(argv, env=self.env, cwd=self.tmp, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -164,18 +165,18 @@ class PassTests(GateTest):
         self.assertEqual((data["result"], data["head"], data["merge_command"]), ("passed", HEAD, MERGE))
         self.assertEqual((data["blockers"], data["errors"], data["recovery_steps"]), ([], [], []))
 
-    def test_a_character_the_output_encoding_lacks_does_not_fail(self):
+    def test_a_character_the_locale_lacks_does_not_fail(self):
         pr = pull_request()
-        pr["comments"]["nodes"][1]["body"] = "café \ud83d"
+        pr["comments"]["nodes"][1]["body"] = "café 🙂"
         self.answer(pr)
-        self.env["PYTHONIOENCODING"] = "ascii"
-        result = subprocess.run([sys.executable, str(SCRIPT), URL], env=self.env, cwd=self.tmp, capture_output=True)
+        self.env["LC_ALL"] = "C"
+        result = subprocess.run(["/bin/sh", str(LAUNCH), "byte-stack", "merge-gate", URL], env=self.env, cwd=self.tmp, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_clean_installed_run_prints_no_cache_path(self):
         plugin = self.install()
-        script = plugin / "skills/bmode/scripts/merge_gate.py"
-        result = self.gate(URL, "--manifest", str(self.record(plugin)), code=0, script=script)
+        launch = plugin / "skills/bmode/bin/launch.sh"
+        result = self.gate(URL, "--manifest", str(self.record(plugin)), code=0, launch=launch)
         self.assertNotIn("plugins/cache", result.stdout + result.stderr)
 
 
@@ -253,24 +254,25 @@ class BlockTests(GateTest):
         (new / "skills/bmode/playbooks/shipping.md").write_text("changed\n", encoding="utf-8")
         self.register(new, "1.1.0")
         (old / ".orphaned_at").write_text("1", encoding="utf-8")
-        result = self.gate(URL, "--manifest", str(manifest), code=1, script=old / "skills/bmode/scripts/merge_gate.py")
+        result = self.gate(URL, "--manifest", str(manifest), code=1, launch=old / "skills/bmode/bin/launch.sh")
         self.assertIn(f"root={new / 'skills/bmode'}", result.stdout)
         self.assertIn("changed: playbooks/shipping.md", result.stdout)
         self.assertIn("orphaned:", result.stdout)
         for words in ("Fix each file", "superseded by:", "again from the new root", "Apply any new gate", "record --out",
                       "Run the merge gate again."):
             self.assertIn(words, result.stdout.split(RECOVERY)[1])
-        self.assertIn(".log name", result.stderr)
+        self.assertIn("outside of the folders that the check scans", result.stderr)
 
-    def test_output_saved_as_log_passes_the_next_scan_and_as_txt_does_not(self):
+    def test_output_saved_in_the_run_folder_blocks_the_next_gate_for_any_file_name(self):
         manifest = self.record()
-        pin = "/home/u/.claude/plugins/cache/m/p/1.2.3/x"
-        (self.run_dir / "pr7-gate.log").write_text(pin, encoding="utf-8")
-        self.gate(URL, "--manifest", str(manifest), code=0)
-        (self.run_dir / "pr7-gate.txt").write_text(pin, encoding="utf-8")
-        out = self.gate(URL, "--manifest", str(manifest), code=1).stdout
-        self.assertIn("- blocked: pinned plugin cache paths found: 1", out)
-        self.assertIn(RECOVERY, out)
+        for name in ("pr7-gate.log", "pr7-gate.txt"):
+            with self.subTest(name=name):
+                saved = self.run_dir / name
+                saved.write_text("/srv/u/.claude/plugins/cache/m/p/1.2.3/x", encoding="utf-8")
+                out = self.gate(URL, "--manifest", str(manifest), code=1).stdout
+                self.assertIn("- blocked: pinned plugin cache paths found: 1", out)
+                self.assertIn(RECOVERY, out)
+                saved.unlink()
 
     def test_review_and_drift_blockers_are_shown_in_one_run(self):
         (self.run_dir / "notes.md").write_text("~/.claude/plugins/cache/m/p/1.2.3/x", encoding="utf-8")
@@ -355,18 +357,18 @@ class NextStepTests(GateTest):
         older = self.tmp / "codex/plugins/cache/josh-skills/byte-stack/0.9.0"
         self.copy_plugin(older)
         (older / "skills/bmode/playbooks/shipping.md").write_text("older\n", encoding="utf-8")
-        script = plugin / "skills/bmode/scripts/merge_gate.py"
-        out = self.gate(code=1, script=script).stdout
+        launch = plugin / "skills/bmode/bin/launch.sh"
+        out = self.gate(code=1, launch=launch).stdout
         self.assertNotRegex(out, "(?m)^orphaned:")
-        self.gate(code=1, script=script)
-        command = re.search(r'python3 "<bmode directory>/scripts/assets\.py" record --out <manifest>', out).group()
+        self.gate(code=1, launch=launch)
+        command = re.search(r'sh "<bmode directory>/bin/launch\.sh" byte-stack assets record --out <manifest>', out).group()
         manifest = self.run_dir / "manifest.json"
         command = command.replace("<bmode directory>", str(plugin / "skills/bmode")).replace(
             "<manifest>", shlex.quote(str(manifest)))
-        result = subprocess.run([sys.executable, *shlex.split(command)[1:]], env=self.env, cwd=self.tmp, capture_output=True)
+        result = subprocess.run(shlex.split(command), env=self.env, cwd=self.tmp, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--manifest", out.split(RECOVERY)[1])
-        self.gate(URL, "--manifest", str(manifest), code=0, script=script)
+        self.gate(URL, "--manifest", str(manifest), code=0, launch=launch)
 
     def test_a_merge_that_github_blocks_for_a_reason_it_does_not_give_is_a_point_to_confirm(self):
         text = "GitHub reports that a branch rule blocks this merge"
@@ -387,85 +389,106 @@ class NextStepTests(GateTest):
 
 
 class RepoReviewCheckTests(GateTest):
-    """A repository can replace the bundled review check with its own copy."""
+    """A repository can add blockers with a program of its own, which runs only with --allow-repo-check."""
 
     def setUp(self):
         super().setUp()
         self.repo = self.tmp / "my repo"
-        self.own = self.repo / ".byte-stack/scripts/pr_review_status.py"
-        self.own.parent.mkdir(parents=True)
+        self.scripts = self.repo / ".byte-stack/scripts"
+        self.scripts.mkdir(parents=True)
+        self.own = self.scripts / "pr_review_status.sh"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=self.env)
-        self.bundled = (SKILLS / "bmode/scripts/pr_review_status.py").read_text(encoding="utf-8")
 
-    def replace(self, extra="", text=None):
-        self.own.write_text((self.bundled if text is None else text) + extra, encoding="utf-8")
+    def write_check(self, body, path=None):
+        path = path or self.own
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
 
-    OWN_RULE = """
-bundled_assess = assess
+    def answers(self, *blockers, **change):
+        reply_text = json.dumps({"schema_version": 1, "head": HEAD, "blockers": list(blockers)} | change)
+        self.write_check(f"cat > '{self.tmp}/input.json'\ncat <<'END'\n{reply_text}\nEND")
 
+    def allowed(self, *args, code, cwd=None):
+        return self.gate(URL, "--allow-repo-check", *args, code=code, cwd=cwd or self.repo)
 
-def assess(pr):
-    report = bundled_assess(pr)
-    report["blockers"].append("the repo's own rule")
-    return report
-"""
-
-    def test_the_repo_copy_decides_and_the_output_says_so_without_a_path(self):
-        self.replace(self.OWN_RULE)
+    def test_the_repo_check_adds_its_blocker_and_the_output_shows_no_path(self):
+        self.answers("wait for the canary")
         below = self.repo / "src"
         below.mkdir()
         for cwd in (self.repo, below):
-            result = self.gate(code=1, cwd=cwd)
-            self.assertIn("- blocked: the repo's own rule", result.stdout)
-            self.assertIn("- Clear each blocker in the list.", result.stdout)
-            self.assertIn("This is the repo's own copy of the review check, not the bundled one.", result.stdout)
+            result = self.allowed(code=1, cwd=cwd)
+            self.assertIn("- blocked: the repo's own check: wait for the canary", result.stdout)
             self.assertNotIn(str(self.tmp), result.stdout.split("== Drift check ==")[0] + result.stderr)
-        self.assertEqual(json.loads(self.gate(URL, "--json", code=1, cwd=self.repo).stdout)["review_check"], "repo")
+        self.assertEqual(json.loads((self.tmp / "input.json").read_text(encoding="utf-8")),
+                         {"schema_version": 1, "pr": 7, "repo": "owner/repo", "head": HEAD})
 
-    def test_a_repo_copy_that_is_not_clear_without_a_blocker_does_not_pass(self):
-        self.replace("\nnewer = assess\n\n\ndef assess(pr):\n    return {**newer(pr), 'clear': False}\n")
-        result = self.gate(code=1, cwd=self.repo)
-        self.assertIn("- blocked: the review check does not report this PR as clear", result.stdout)
-        self.assertEqual(self.next(cwd=self.repo), [
-            "Read the repo's own .byte-stack/scripts/pr_review_status.py to find the rule that fails.",
-            "Run the merge gate again."])
-        self.assertNotIn("gh pr merge", result.stdout)
+    def test_the_repo_check_does_not_run_unless_it_is_allowed_and_the_output_says_so(self):
+        self.answers("wait for the canary")
+        out = self.gate(code=0, cwd=self.repo).stdout
+        self.assertIn("The gate did not run it.", out)
+        self.assertIn("--allow-repo-check", out)
+        self.assertFalse((self.tmp / "input.json").exists())
 
-    def test_without_a_repo_copy_the_bundled_check_runs_and_nothing_is_said(self):
-        self.assertNotIn("own copy", self.gate(code=0, cwd=self.repo).stdout)
-        self.assertEqual(json.loads(self.gate(URL, "--json", code=0, cwd=self.repo).stdout)["review_check"], "bundled")
+    def test_the_repo_check_cannot_remove_a_bundled_blocker(self):
+        self.answers()
+        self.allowed(code=0)
+        self.answer(pull_request(isDraft=True))
+        self.assertIn("- blocked: the PR is a draft", self.allowed(code=1).stdout)
 
-    def test_a_repo_copy_can_import_a_script_beside_it(self):
-        (self.own.parent / "repo_rules.py").write_text("RULE = 'from the helper'\n", encoding="utf-8")
-        self.replace("\nimport repo_rules\n" + self.OWN_RULE.replace('"the repo\'s own rule"', "repo_rules.RULE"))
-        self.assertIn("- blocked: from the helper", self.gate(code=1, cwd=self.repo).stdout)
+    def test_without_a_repo_check_nothing_is_said_unless_one_was_allowed(self):
+        self.assertNotIn("its own", self.gate(code=0, cwd=self.repo).stdout)
+        self.assertEqual(json.loads(self.gate(URL, "--json", code=0, cwd=self.repo).stdout)["repo_check"], "absent")
+        self.assertIn("this repository has no check of its own", self.allowed(code=0).stdout)
 
-    def test_a_repo_copy_that_the_gate_cannot_use_is_unknown_with_fixed_text(self):
+    def test_a_repo_check_can_run_a_program_beside_it(self):
+        helper = json.dumps({"schema_version": 1, "head": HEAD, "blockers": ["from the helper"]})
+        self.write_check(f"echo '{helper}'", self.scripts / "helper.sh")
+        self.write_check('exec "${0%/*}/helper.sh"')
+        self.assertIn("own check: from the helper", self.allowed(code=1).stdout)
+
+    def test_a_repo_check_that_the_gate_cannot_use_is_unknown_with_fixed_text(self):
+        def raw(body):
+            return lambda: self.write_check(body)
+
         cases = {
-            "syntax error": dict(text="def broken(:\n"), "empty": dict(text=""),
-            "raises": dict(extra="\nraise RuntimeError('SECRET')\n"), "exits 0": dict(extra="\nraise SystemExit(0)\n"),
-            "no fetch": dict(extra="\ndel fetch\n"), "no assess": dict(extra="\ndel assess\n"),
-            "no render": dict(extra="\ndel render\n"),
-            "exits 0 later": dict(extra="\ndef fetch(*_):\n    raise SystemExit(0)\n"),
-            "own error text": dict(extra="\ndef fetch(*_):\n    raise Usage('SECRET')\n"),
-            "older report": dict(extra="\nnewer = assess\n\n\ndef assess(pr):\n    report = newer(pr)\n"
-                                       "    del report['state']\n    return report\n"),
-            "render fails": dict(extra="\ndef render(_):\n    raise SystemExit(0)\n"),
+            "fails": raw("echo SECRET >&2; exit 3"), "prints nothing": raw(":"), "not JSON": raw("echo SECRET"),
+            "another head": lambda: self.answers("SECRET", head=MOVED),
+            "another schema": lambda: self.answers("SECRET", schema_version=2),
+            "no blockers": lambda: self.answers(blockers=None),
+            "a blocker of two lines": lambda: self.answers("SECRET\nSECRET"),
         }
-        for name, change in cases.items():
+        for name, prepare in cases.items():
             with self.subTest(name=name):
-                self.replace(**change)
-                result = self.gate(code=2, cwd=self.repo)
-                self.assertEqual(result.stdout, "")
-                self.assertTrue(result.stderr.startswith("merge_gate: "), result.stderr)
-                for text in ("SECRET", str(self.tmp)):
-                    self.assertNotIn(text, result.stderr)
+                prepare()
+                result = self.allowed(code=2)
+                self.assertIn("- could not run: the repo's own check: ", result.stdout)
+                self.assertNotIn("SECRET", result.stdout + result.stderr)
+                self.assertNotIn(str(self.tmp), result.stdout.split("== Drift check ==")[0] + result.stderr)
 
-    def test_a_repo_copy_behind_a_symlink_is_unknown_not_ignored(self):
-        self.own.symlink_to(SKILLS / "bmode/scripts/pr_review_status.py")
-        result = self.gate(code=2, cwd=self.repo)
-        self.assertNotIn(str(self.tmp), result.stderr)
-        self.assertEqual(result.stdout, "")
+    def test_a_repo_check_that_is_not_one_executable_regular_file_is_unknown(self):
+        def not_executable():
+            self.own.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        def two_files():
+            self.write_check(":")
+            self.write_check(":", self.scripts / "pr_review_status.py")
+
+        def symlink():
+            self.write_check(":", self.scripts / "other.sh")
+            self.own.symlink_to("other.sh")
+
+        for prepare in (not_executable, two_files, symlink):
+            with self.subTest(case=prepare.__name__):
+                for path in self.scripts.iterdir():
+                    path.unlink()
+                prepare()
+                result = self.allowed(code=2)
+                self.assertNotIn(str(self.tmp), result.stdout.split("== Drift check ==")[0] + result.stderr)
+
+    def test_a_repo_check_that_hangs_is_unknown(self):
+        self.write_check("exec sleep 10")
+        self.env["BYTE_STACK_REPO_CHECK_TIMEOUT"] = "0.2"
+        self.assertIn("did not finish in time", self.allowed(code=2).stdout)
 
 
 class CannotRunTests(GateTest):
@@ -488,16 +511,21 @@ class CannotRunTests(GateTest):
     def test_missing_gh_is_unknown(self):
         only_git = self.tmp / "only git"
         only_git.mkdir()
-        (only_git / "git").symlink_to(shutil.which("git"))
+        for name in ("git", "uname"):  # launch.sh asks uname which program fits this machine
+            (only_git / name).symlink_to(shutil.which(name))
         self.env["PATH"] = str(only_git)
         for args in ((URL,), ("7",)):
             result = self.gate(*args, code=2)
             self.assertIn("gh did not start", result.stderr)
             self.assertEqual(result.stdout, "")
 
-    def test_missing_git_is_unknown_because_a_repo_copy_could_be_missed(self):
-        self.env["PATH"] = str(self.tmp / "empty")
-        self.assertIn("could not look for the repo's own review check", self.gate(code=2).stderr)
+    def test_missing_git_is_unknown_because_a_repo_check_could_be_missed(self):
+        no_git = self.tmp / "no git"
+        no_git.mkdir()
+        for name in ("cat", "uname", "wc"):
+            (no_git / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = f"{self.bin}{os.pathsep}{no_git}"
+        self.assertIn("could not run: the repo's own check: ", self.gate(code=2).stdout)
 
     def test_failing_gh_is_unknown_on_either_read_and_its_text_is_not_repeated(self):
         self.env |= {"FAKE_FAIL_FROM": "1", "FAKE_STDERR": "open /home/SECRET/gh/config.yml: permission denied"}
@@ -523,26 +551,13 @@ class CannotRunTests(GateTest):
         self.assertIn("- could not run: second read of the PR: gh did not answer in time", self.gate(code=2).stdout)
         del self.env["FAKE_HANG_FROM"]
         self.env |= {"BYTE_STACK_GH_TIMEOUT": "60", "BYTE_STACK_DRIFT_TIMEOUT": "0.001"}
-        self.assertIn("- could not run: drift check: assets.py check did not finish in time", self.gate(code=2).stdout)
-
-    def test_a_bundled_script_that_does_not_load_is_unknown(self):
-        for name in ("assets.py", "pr_review_status.py"):
-            for text in ("def broken(:\n", "", "raise SystemExit(0)\n", "raise KeyboardInterrupt\n"):
-                with self.subTest(name=name, text=text):
-                    bmode = self.tmp / "copy/bmode"
-                    shutil.rmtree(bmode, ignore_errors=True)
-                    shutil.copytree(SKILLS / "bmode", bmode, ignore=shutil.ignore_patterns("__pycache__"))
-                    (bmode / "scripts" / name).write_text(text, encoding="utf-8")
-                    result = self.gate(code=2, script=bmode / "scripts/merge_gate.py")
-                    self.assertEqual(result.stdout, "")
-                    self.assertEqual(result.stderr.count("\n"), 1)
-                    self.assertNotIn(str(self.tmp), result.stderr)
+        self.assertIn("- could not run: drift check: it did not finish in time", self.gate(code=2).stdout)
 
     @unittest.skipUnless(os.path.exists("/dev/full"), "needs /dev/full")
     def test_output_that_cannot_be_written_is_unknown(self):
         self.calls.write_text("", encoding="utf-8")
         with open("/dev/full", "w") as full:
-            result = subprocess.run([sys.executable, str(SCRIPT), URL], env=self.env, cwd=self.tmp, stdout=full,
+            result = subprocess.run(["/bin/sh", str(LAUNCH), "byte-stack", "merge-gate", URL], env=self.env, cwd=self.tmp, stdout=full,
                                     stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stderr.count("\n"), 1)
@@ -581,7 +596,7 @@ class WordingTests(unittest.TestCase):
 
     def test_each_file_that_merges_names_the_merge_gate(self):
         for name in self.MERGING:
-            self.assertTrue("merge_gate.py" in (SKILLS / name).read_text(encoding="utf-8"), name)
+            self.assertTrue("byte-stack merge-gate" in (SKILLS / name).read_text(encoding="utf-8"), name)
 
     def test_findings_in_a_review_body_are_handled_also_on_exit_0(self):
         for name in ("bmode/SKILL.md", *(f"bmode/playbooks/{n}.md" for n in ("shipping", "babysit", "autopilot-stack"))):
@@ -590,8 +605,8 @@ class WordingTests(unittest.TestCase):
 
     def test_the_gate_is_always_the_bundled_command(self):
         for name in self.MERGING:
-            self.assertNotIn("resolve scripts merge_gate.py", (SKILLS / name).read_text(encoding="utf-8"), name)
-        self.assertIn('"<bmode directory>/scripts/merge_gate.py"', (SKILLS / "issue-queue/SKILL.md").read_text(encoding="utf-8"))
+            self.assertNotIn("resolve scripts merge-gate", (SKILLS / name).read_text(encoding="utf-8"), name)
+        self.assertIn('sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate', (SKILLS / "issue-queue/SKILL.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

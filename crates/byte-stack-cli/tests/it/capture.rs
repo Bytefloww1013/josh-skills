@@ -1,6 +1,8 @@
 //! `capture-playbook write` while something else changes the target.
 
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -116,4 +118,37 @@ fn a_file_saved_during_the_write_survives_force() {
     let args = ["capture-playbook", "write", "--stdin", "--force"];
     tool(&context, 3, &args);
     assert_eq!(fs::read(&target).expect("the file"), b"# Saved just now\n");
+}
+
+#[test]
+fn a_target_of_any_kind_that_appears_during_the_write_survives() {
+    let args = ["capture-playbook", "write", "--stdin", "--json"];
+    let (repo, plain) = repo();
+    let target = repo.path().join(TARGET);
+    tool(&plain, 0, &args);
+    let same = fs::read(&target).expect("the playbook");
+    fs::remove_file(&target).expect("removed");
+
+    let late = |make: fn(&Path, &[u8]) -> std::io::Result<()>, code| {
+        let (fs, mock) = Fs::new_mocked();
+        let (path, same) = (target.clone(), same.clone());
+        mock.before(FsCall::Link, move || make(&path, &same));
+        let context = Context {
+            fs,
+            ..plain.clone()
+        };
+        tool(&context, code, &args)
+    };
+    let folder = late(|path, _| fs::create_dir(path), 3);
+    assert_eq!(folder.json()["status"], "conflict");
+    assert!(target.is_dir());
+    fs::remove_dir(&target).expect("removed");
+
+    late(|path, _| symlink("elsewhere.md", path), 2);
+    assert!(target.is_symlink());
+    fs::remove_file(&target).expect("removed");
+
+    let twin = late(|path, same| fs::write(path, same), 0);
+    assert_eq!(twin.json()["status"], "unchanged");
+    assert_eq!(repo.names(".byte-stack/playbooks"), ["release-notes.md"]);
 }

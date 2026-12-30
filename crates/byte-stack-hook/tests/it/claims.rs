@@ -166,8 +166,8 @@ fn a_text_that_only_the_shell_knows_is_refused() {
         for part in [
             &*format!("{option} requires {kind}"),
             "can't read a shell variable or command substitution",
-            "\"<bmode directory>/scripts/assets.py\" resolve references claims.md",
-            "\"<bmode directory>/scripts/assets.py\" resolve scripts check_claims.py",
+            "\"<bmode directory>/bin/launch.sh\" byte-stack assets resolve references claims.md",
+            "\"<bmode directory>/bin/launch.sh\" byte-stack check-claims <file>",
             "--body-file <literal path>",
         ] {
             assert!(denial.contains(part), "{value}: {part}: {denial}");
@@ -322,7 +322,7 @@ fn the_same_command_must_not_change_what_the_gate_has_read() {
         "case x in x) ;; esac < {B}; gh pr comment 3 --body-file {B}",
         "gh pr comment 3 --body-file {B}; case x in x) ;; esac > {B}",
         "if true; then gh pr comment 3 --body-file {B}; else true; fi > '{H}/log'",
-        "python3 check_claims.py {B} && gh pr comment 3 --body-file {B}",
+        "byte-stack check-claims {B} && gh pr comment 3 --body-file {B}",
         "git add -A && git commit -qm x && gh pr comment 3 --body-file {B}",
     ]);
 }

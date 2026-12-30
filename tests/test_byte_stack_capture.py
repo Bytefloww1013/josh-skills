@@ -1,99 +1,22 @@
-"""Run from any directory with python3 tests/test_byte_stack_capture.py."""
+"""Run from any directory with python3 tests/test_byte_stack_capture.py.
+
+Covers byte-stack capture-playbook end to end. The cases where another program changes the target in the middle of a write
+need a file system that fails on request. They are in crates/byte-stack-core/tests/it/fs_safe.rs and
+crates/byte-stack-cli/tests/it/capture.rs.
+"""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
 GOLDEN_SHA256 = "b6a169e5dcbdb4afb8ddc179bd0ce3ef50c8a0ecd99f9d09802b7de1c0c13945"
-
-# Runs a CLI's `write` in a child process and lets "another program" touch the target after the CLI
-# has checked it: right after the staged file is created, or inside a hard link call that fails.
-LATE_HELPER = """
-import errno, os, runpy, sys, tempfile
-from pathlib import Path
-from unittest.mock import patch
-cli, target, action, links = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
-actions = {
-    'none': lambda: None,
-    'text': lambda: target.write_bytes(b'LATE\\n'),
-    'binary': lambda: target.write_bytes(b'LATE \\xff\\n'),
-    'copy': lambda: target.write_bytes(Path(str(target) + '.copy').read_bytes()),
-    'symlink': lambda: target.symlink_to(Path(str(target) + '.copy')),
-    'dir': lambda: target.mkdir(),
-    'delete': lambda: target.unlink(),
-    'empty': lambda: (target.write_bytes(b''), target.chmod(0o600)),
-    'drop-parent': lambda: target.parent.rmdir(),
-}
-real_mkstemp = tempfile.mkstemp
-def late_mkstemp(*a, **kw):
-    if action == 'drop-parent':
-        actions[action]()
-    staged = real_mkstemp(*a, **kw)
-    if links == 'yes':
-        actions[action]()
-    return staged
-def no_link(src, dst, *a, **kw):
-    actions[action]()
-    raise OSError(errno.EPERM, 'no hard links')
-real_replace = os.replace
-def late_replace(src, dst, *a, **kw):
-    # The last step of a write where hard links fail: 'kill' and 'fail' stop it there.
-    if links == 'kill':
-        os._exit(9)
-    if links.endswith('fail'):
-        raise OSError(errno.EIO, 'replace failed')
-    return real_replace(src, dst, *a, **kw)
-# 'claimed-busy': a mount that can't read a file while a descriptor is open for writing it.
-busy = set()
-real_close, real_read = os.close, Path.read_bytes
-claims = set()
-def late_close(fd):
-    busy.discard(fd)
-    real_close(fd)
-    if links == 'claimed-closed' and fd in claims:
-        claims.discard(fd)
-        target.unlink()
-        actions['empty']()
-def late_read(self):
-    if busy and str(self) == str(target):
-        raise FileNotFoundError(errno.ENOENT, 'open for writing')
-    return real_read(self)
-real_open = os.open
-def late_open(path, flags, *a, **kw):
-    fd = real_open(path, flags, *a, **kw)
-    if links == 'claimed-closed' and str(path) == str(target) and flags & os.O_CREAT:
-        claims.add(fd)
-        return fd
-    if links.startswith('claimed') and str(path) == str(target) and flags & os.O_CREAT:
-        if action in ('symlink', 'dir', 'delete', 'empty'):
-            target.unlink()
-        if action != 'delete':
-            actions[action]()
-    if links == 'claimed-busy' and str(path) == str(target) and flags & os.O_WRONLY:
-        busy.add(fd)
-    return fd
-def plain_no_link(src, dst, *a, **kw):
-    raise OSError(errno.EPERM, 'no hard links')
-m = runpy.run_path(str(cli))
-patches = [patch('tempfile.mkstemp', late_mkstemp)]
-if links == 'no':
-    patches.append(patch('os.link', no_link))
-elif links != 'yes':
-    patches += [patch('os.link', plain_no_link), patch('os.open', late_open), patch('os.replace', late_replace)]
-if links in ('claimed-busy', 'claimed-closed'):
-    patches += [patch('os.close', late_close), patch('pathlib.Path.read_bytes', late_read)]
-for p in patches:
-    p.start()
-sys.argv = [str(cli), *sys.argv[5:]]
-sys.exit(m['main']())
-"""
 
 
 def sample_payload(**overrides):
@@ -128,8 +51,7 @@ class CapturePlaybookTests(unittest.TestCase):
         # Selective skill installations only contain skills/bmode/.
         self.bundle = self.temp / "skills/bmode"
         shutil.copytree(SKILLS / "bmode", self.bundle)
-        self.capture_script = self.bundle / "scripts/capture_playbook.py"
-        self.resolver = self.bundle / "scripts/assets.py"
+        self.launch = self.bundle / "bin/launch.sh"
 
     def run_command(self, args, cwd, code=0, stdin_text=None):
         result = subprocess.run(
@@ -144,7 +66,7 @@ class CapturePlaybookTests(unittest.TestCase):
 
     def capture(self, *args, cwd=None, code=0, stdin_text=None):
         return self.run_command(
-            [sys.executable, "-I", self.capture_script, *args],
+            ["/bin/sh", self.launch, "byte-stack", "capture-playbook", *args],
             cwd or self.nested,
             code=code,
             stdin_text=stdin_text,
@@ -152,7 +74,7 @@ class CapturePlaybookTests(unittest.TestCase):
 
     def assets(self, *args, cwd=None, code=0):
         return self.run_command(
-            [sys.executable, "-I", self.resolver, *args],
+            ["/bin/sh", self.launch, "byte-stack", "assets", *args],
             cwd or self.nested,
             code=code,
         )
@@ -200,7 +122,7 @@ class CapturePlaybookTests(unittest.TestCase):
         self.capture("write", "--stdin", "--dry-run", stdin_text=json.dumps(benign))
 
         invalid_cases = [
-            ("{not json", "invalid payload JSON"),
+            ("{not json", "payload must be a JSON object"),
             (json.dumps(["not", "an", "object"]), "JSON object"),
             (json.dumps({k: v for k, v in sample_payload().items() if k != "steps"}), "missing required field: steps"),
             (json.dumps(sample_payload(extra="nope")), "unknown payload field"),
@@ -242,137 +164,7 @@ class CapturePlaybookTests(unittest.TestCase):
                 out = self.capture("write", "--stdin", "--dry-run", code=1, stdin_text=raw_payload)
                 self.assertIn(expected_err, out.stderr + out.stdout)
 
-    def late_write(self, action, *flags, code=0, links="yes", payload=None):
-        """Run `write` while another program changes release-notes.md after the check."""
-        target = self.local / "playbooks/release-notes.md"
-        return self.run_command(
-            [sys.executable, "-I", "-c", LATE_HELPER, self.capture_script, target, action, links,
-             "write", "--stdin", "--json", *flags],
-            self.nested, code=code, stdin_text=json.dumps(payload or sample_payload()),
-        )
-
-    def test_target_that_appears_after_the_check_survives(self):
-        folder = self.local / "playbooks"
-        target, copy = folder / "release-notes.md", folder / "release-notes.md.copy"
-        folder.mkdir(parents=True)
-        for links in ("yes", "no"):
-            for action, content in (("text", b"LATE\n"), ("binary", b"LATE \xff\n")):
-                with self.subTest(links=links, action=action):
-                    data = json.loads(self.late_write(action, code=3, links=links).stdout)
-                    self.assertEqual(data["status"], "conflict")
-                    self.assertIn("-LATE", data["diff"])
-                    self.assertEqual(target.read_bytes(), content)
-                    self.assertEqual([p.name for p in folder.iterdir()], [target.name])
-                    target.unlink()
-
-            with self.subTest(links=links, action="dir"):
-                self.assertEqual(json.loads(self.late_write("dir", code=3, links=links).stdout)["status"], "conflict")
-                self.assertEqual(list(target.iterdir()), [])
-                self.assertEqual([p.name for p in folder.iterdir()], [target.name])
-                target.rmdir()
-
-            with self.subTest(links=links, action="symlink"):
-                copy.write_text("do not touch", encoding="utf-8")
-                self.assertIn("symlink", self.late_write("symlink", code=2, links=links).stderr)
-                self.assertTrue(target.is_symlink())
-                self.assertEqual(copy.read_text(encoding="utf-8"), "do not touch")
-                target.unlink()
-                copy.unlink()
-
-            with self.subTest(links=links, action="none"):
-                self.assertEqual(json.loads(self.late_write("none", links=links).stdout)["status"], "create")
-                self.assertEqual([p.name for p in folder.iterdir()], [target.name])
-                umask = os.umask(0)
-                os.umask(umask)
-                self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~umask)
-
-            with self.subTest(links=links, action="same content"):
-                target.rename(copy)
-                self.assertEqual(json.loads(self.late_write("copy", links=links).stdout)["status"], "unchanged")
-                self.assertEqual(target.read_bytes(), copy.read_bytes())
-                target.unlink()
-                copy.unlink()
-
-    def test_create_without_hard_links_keeps_a_save_and_leaves_no_partial_file(self):
-        folder = self.local / "playbooks"
-        target, copy = folder / "release-notes.md", folder / "release-notes.md.copy"
-        folder.mkdir(parents=True)
-        # Another program saves into the new name before the content is in place.
-        for action, content in (("text", b"LATE\n"), ("binary", b"LATE \xff\n"), ("delete", None)):
-            with self.subTest(claimed=action):
-                self.assertEqual(json.loads(self.late_write(action, code=3, links="claimed").stdout)["status"], "conflict")
-                self.assertEqual(target.read_bytes() if target.exists() else None, content)
-                target.unlink(missing_ok=True)
-        # A new empty file under the name is another program's file, not the claim.
-        for links in ("claimed", "claimed-fail"):
-            with self.subTest(claimed="empty", links=links):
-                self.assertEqual(json.loads(self.late_write("empty", code=3, links=links).stdout)["status"], "conflict")
-                self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"", 0o600))
-                self.assertEqual([p.name for p in folder.iterdir()], [target.name])
-                target.unlink()
-        if hasattr(os, "O_PATH"):  # without it, a reused inode number passes for the claim
-            with self.subTest("an empty file made after the claim is closed"):
-                self.late_write("none", code=3, links="claimed-closed")
-                self.assertEqual(target.read_bytes(), b"")
-                target.unlink()
-        with self.subTest(claimed="dir"):
-            self.assertIn("expected regular file", self.late_write("dir", code=2, links="claimed").stderr)
-            self.assertTrue(target.is_dir())
-            target.rmdir()
-        with self.subTest(claimed="symlink"):
-            copy.write_bytes(b"")
-            self.assertIn("symlink", self.late_write("symlink", code=2, links="claimed").stderr)
-            self.assertTrue(target.is_symlink())
-            target.unlink()
-            copy.unlink()
-
-        with self.subTest("the claim is closed before the content is read"):
-            self.late_write("none", links="claimed-busy")
-            self.assertIn(b"Release notes", target.read_bytes())
-            target.unlink()
-        with self.subTest("the last step fails"):
-            self.late_write("none", code=2, links="fail")
-            self.assertEqual(list(folder.iterdir()), [])
-
-        with self.subTest("killed before the last step"):
-            self.late_write("none", code=9, links="kill")
-            self.assertEqual(target.read_bytes(), b"")  # empty, never half of the content
-            umask = os.umask(0)
-            os.umask(umask)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~umask)
-            self.capture("write", "--stdin", "--force", stdin_text=json.dumps(sample_payload()))
-            self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~umask)
-
-    def test_target_that_changes_after_the_check_survives(self):
-        self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload()))
-        folder = self.local / "playbooks"
-        target, copy = folder / "release-notes.md", folder / "release-notes.md.copy"
-        original = target.read_bytes()
-        updated = sample_payload(title="Release notes v2")
-        for action, left in (("text", b"LATE\n"), ("delete", None)):
-            with self.subTest(action=action):
-                data = json.loads(self.late_write(action, "--update", code=3, payload=updated).stdout)
-                self.assertEqual(data["status"], "conflict")
-                self.assertEqual(target.read_bytes() if target.exists() else None, left)
-                target.write_bytes(original)
-
-        # A line-ending change is a change too.
-        copy.write_bytes(original.replace(b"\n", b"\r\n"))
-        self.late_write("copy", "--update", code=3, payload=updated)
-        self.assertEqual(target.read_bytes(), copy.read_bytes())
-
-        # A save that leaves the same bytes is no conflict.
-        target.write_bytes(original)
-        copy.write_bytes(original)
-        self.assertEqual(json.loads(self.late_write("copy", "--update", payload=updated).stdout)["status"], "update")
-        self.assertIn(b"# Release notes v2", target.read_bytes())
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), [target.name, copy.name])
-
     def test_write_into_missing_or_read_only_folder(self):
-        lost = self.late_write("drop-parent", code=2)
-        self.assertNotIn("Traceback", lost.stderr)
-        self.assertEqual(list(self.local.iterdir()), [])
-
         self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload(key="new/deep/notes.md")))
         self.assertTrue((self.local / "playbooks/new/deep/notes.md").is_file())
 
@@ -382,55 +174,7 @@ class CapturePlaybookTests(unittest.TestCase):
         folder.chmod(0o555)
         self.addCleanup(folder.chmod, 0o755)
         result = self.capture("write", "--stdin", code=2, stdin_text=json.dumps(sample_payload()))
-        self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((folder / "release-notes.md").exists())
-
-    def test_write_when_the_lock_call_fails(self):
-        helper = (
-            "import errno, runpy, sys\n"
-            "from unittest.mock import patch\n"
-            "cli, error = sys.argv[1], getattr(errno, sys.argv[2])\n"
-            "def flock(fd, op):\n"
-            "    raise OSError(error, 'flock failed')\n"
-            "m = runpy.run_path(cli)\n"
-            "sys.argv = [cli, 'write', '--stdin', '--json']\n"
-            "with patch('fcntl.flock', flock):\n"
-            "    sys.exit(m['main']())\n"
-        )
-        try:
-            import fcntl  # noqa: F401
-        except ImportError:
-            self.skipTest("fcntl unavailable on this platform")
-        target = self.local / "playbooks/release-notes.md"
-        # Any other error than "locks are not supported here" stops the write.
-        for name, code in (("EIO", 2), ("ENOTSUP", 0)):
-            with self.subTest(errno=name):
-                result = self.run_command(
-                    [sys.executable, "-I", "-c", helper, self.capture_script, name],
-                    self.nested, code=code, stdin_text=json.dumps(sample_payload()),
-                )
-                self.assertEqual("cannot lock the target directory" in result.stderr, code == 2)
-                self.assertEqual(target.exists(), code == 0)
-
-    def test_staged_content_is_checked_before_the_target_changes(self):
-        probe = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            "sys.path.insert(0, sys.argv[1])\n"
-            "import asset_safety\n"
-            "def reject(staged):\n"
-            "    raise ValueError(f'rejected {staged.suffix} {staged.read_bytes()!r}')\n"
-            "old = sys.argv[3].encode() if len(sys.argv) > 3 else None\n"
-            "asset_safety.write_asset(Path(sys.argv[2]), ['.byte-stack', 'playbooks', 'x.md'], b'NEW', old, reject)\n"
-        )
-        target = self.local / "playbooks/x.md"
-        for old in ([], ["OLD"]):
-            with self.subTest(old=old):
-                if old:
-                    target.write_text("OLD", encoding="utf-8")
-                args = [sys.executable, "-I", "-c", probe, self.capture_script.parent, self.repo, *old]
-                self.assertIn("rejected .md b'NEW'", self.run_command(args, self.nested, code=1).stderr)
-                self.assertEqual([p.read_text(encoding="utf-8") for p in target.parent.iterdir()], old)
 
     def test_dry_run_does_not_create_files_or_dir(self):
         payload_file = self.temp / "payload.json"
@@ -528,10 +272,10 @@ class CapturePlaybookTests(unittest.TestCase):
         bad_cases = [
             (content.replace("Prepare release notes for a tagged version.", "Prepare release notes for /home/alice/repo/"), "machine-local home path"),
             (content.replace('use-when: Prepare release notes for a tagged version.', 'use-when: "Line1\\nLine2 trigger"'), "single line"),
-            (content + "tamper\n", "content-sha256 mismatch"),
+            (content + "tamper\n", "content-sha256 does not match"),
             (content.replace("managed-by: byte-stack/capture\n", "managed-by: byte-stack/capture\nextra: x\n"), "unknown frontmatter key"),
             (content.replace("schema-version: 1\n", "schema-version: 2\n"), "schema-version"),
-            (content.replace("key: release-notes.md\n", "key: other.md\n"), "does not match expected"),
+            (content.replace("key: release-notes.md\n", "key: other.md\n"), "frontmatter key does not match the file's path"),
             (content.replace("## Verification\n\n- Confirm every cited commit exists in git log\n", ""), "missing '## Verification'"),
             (content.replace("# Release notes\n", "# Release notes\n\nUse when: Conflicting trigger.\n"), "conflicts with frontmatter"),
         ]
@@ -627,96 +371,21 @@ class CapturePlaybookTests(unittest.TestCase):
         self.assertIn("bundled\t", self.assets("resolve", "references", "capture-playbook.md").stdout)
         self.assertTrue((ROOT / "docs/adr/byte-stack-capture.md").is_file())
 
-    def test_concurrent_write_serializes_without_sidecar(self):
-        try:
-            import fcntl  # noqa: F401
-        except ImportError:
-            self.skipTest("fcntl unavailable on this platform")
+    def test_of_several_writers_at_once_one_creates_the_file_and_the_rest_report_a_conflict(self):
+        argv = ["/bin/sh", self.launch, "byte-stack", "capture-playbook", "write", "--stdin", "--json"]
+        titles = [f"Release notes {name}" for name in ("one", "two", "three", "four", "five", "six")]
 
-        self.capture("write", "--stdin", stdin_text=json.dumps(sample_payload()))
+        def write(title):
+            return subprocess.run(argv, cwd=self.nested, input=json.dumps(sample_payload(title=title)), capture_output=True,
+                                  text=True, timeout=60)
+
+        with ThreadPoolExecutor(len(titles)) as pool:
+            results = list(pool.map(write, titles))
+        self.assertEqual(sorted(result.returncode for result in results), [0, 3, 3, 3, 3, 3], results)
+        [winner] = [title for title, result in zip(titles, results) if result.returncode == 0]
         target = self.local / "playbooks/release-notes.md"
-        v1_payload = sample_payload(title="Release notes writer one")
-        v2_payload = sample_payload(title="Release notes writer two")
-        p1_at_replace = self.temp / "cap_p1_ready"
-        p2_at_flock = self.temp / "cap_p2_at_flock"
-
-        p1_helper = (
-            "import os, runpy, sys, time\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, ready, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
-            "m = runpy.run_path(str(cli))\n"
-            "real_replace = os.replace\n"
-            "def slow_replace(src, dst):\n"
-            "    ready.write_text('1', encoding='utf-8')\n"
-            "    deadline = time.monotonic() + 5.0\n"
-            "    while not p2_waiting.exists() and time.monotonic() < deadline:\n"
-            "        time.sleep(0.005)\n"
-            "    return real_replace(src, dst)\n"
-            "with patch('os.replace', side_effect=slow_replace):\n"
-            "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
-            "    sys.exit(m['cmd_write'](args))\n"
-        )
-        p2_helper = (
-            "import fcntl, runpy, sys\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2])\n"
-            "m = runpy.run_path(str(cli))\n"
-            "real_flock = fcntl.flock\n"
-            "def signal_flock(fd, op):\n"
-            "    if op == fcntl.LOCK_EX:\n"
-            "        p2_waiting.write_text('1', encoding='utf-8')\n"
-            "    return real_flock(fd, op)\n"
-            "with patch('fcntl.flock', side_effect=signal_flock):\n"
-            "    args = m['build_parser']().parse_args(sys.argv[3:])\n"
-            "    sys.exit(m['cmd_write'](args))\n"
-        )
-        p1 = subprocess.Popen(
-            [
-                sys.executable, "-I", "-c", p1_helper,
-                str(self.capture_script), str(p1_at_replace), str(p2_at_flock),
-                "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
-            ],
-            cwd=self.nested,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        p1.stdin.write(json.dumps(v1_payload))
-        p1.stdin.close()
-
-        import time
-        deadline = time.monotonic() + 5.0
-        while not p1_at_replace.exists() and time.monotonic() < deadline:
-            time.sleep(0.005)
-        self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
-
-        p2 = subprocess.Popen(
-            [
-                sys.executable, "-I", "-c", p2_helper,
-                str(self.capture_script), str(p2_at_flock),
-                "write", "--stdin", "--force", "--json", "--cwd", str(self.repo),
-            ],
-            cwd=self.nested,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        p2.stdin.write(json.dumps(v2_payload))
-        p2.stdin.close()
-
-        p1_out, p1_err = p1.communicate(timeout=10)
-        p2_out, p2_err = p2.communicate(timeout=10)
-        self.assertTrue(p2_at_flock.exists(), "Writer 2 did not reach flock")
-
-        self.assertEqual(p1.returncode, 0, p1_err + p1_out)
-        self.assertEqual(p2.returncode, 3, p2_err + p2_out)
-        self.assertEqual(json.loads(p2_out)["status"], "conflict")
-        self.assertIn("# Release notes writer one", target.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["release-notes.md"])
+        self.assertIn(f"# {winner}\n", target.read_text(encoding="utf-8"))
+        self.assertEqual([path.name for path in target.parent.iterdir()], [target.name])
 
     def test_captured_playbook_and_bundled_override_expand_cleanly(self):
         payload = sample_payload(key="release-notes.md")

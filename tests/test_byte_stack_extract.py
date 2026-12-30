@@ -1,5 +1,4 @@
 """Run from any directory with python3 -I tests/test_byte_stack_extract.py."""
-import ast
 import json
 import os
 from pathlib import Path
@@ -8,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
@@ -118,9 +118,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.extract_dir = self.skills_root / "extract-assets"
         shutil.copytree(SKILLS / "bmode", self.bmode_dir)
         shutil.copytree(SKILLS / "extract-assets", self.extract_dir)
-        self.extract_script = self.extract_dir / "scripts/extract_assets.py"
-        self.capture_script = self.bmode_dir / "scripts/capture_playbook.py"
-        self.resolver = self.bmode_dir / "scripts/assets.py"
+        self.launch = self.bmode_dir / "bin/launch.sh"
 
         # Seed a realistic tracked repository (git add only, no commit).
         self.add_tracked_file(
@@ -182,9 +180,9 @@ class ExtractAssetsTests(unittest.TestCase):
         self.run_command(["git", "add", "-f", rel_path], self.repo)
         return path
 
-    def extract(self, *args, cwd=None, code=0, stdin_text=None, script=None):
+    def extract(self, *args, cwd=None, code=0, stdin_text=None, launch=None):
         return self.run_command(
-            [sys.executable, "-I", script or self.extract_script, *args],
+            ["/bin/sh", launch or self.extract_dir / "bin/launch.sh", "byte-stack", "extract-assets", *args],
             cwd or self.nested,
             code=code,
             stdin_text=stdin_text,
@@ -192,14 +190,14 @@ class ExtractAssetsTests(unittest.TestCase):
 
     def assets(self, *args, cwd=None, code=0):
         return self.run_command(
-            [sys.executable, "-I", self.resolver, *args],
+            ["/bin/sh", self.launch, "byte-stack", "assets", *args],
             cwd or self.nested,
             code=code,
         )
 
     def capture(self, *args, cwd=None, code=0):
         return self.run_command(
-            [sys.executable, "-I", self.capture_script, *args],
+            ["/bin/sh", self.launch, "byte-stack", "capture-playbook", *args],
             cwd or self.nested,
             code=code,
         )
@@ -330,19 +328,31 @@ class ExtractAssetsTests(unittest.TestCase):
     def test_missing_bmode_exits_2_and_writes_nothing(self):
         solo_dir = self.temp / "solo/extract-assets"
         shutil.copytree(SKILLS / "extract-assets", solo_dir)
-        solo_script = solo_dir / "scripts/extract_assets.py"
+        solo = solo_dir / "bin/launch.sh"
 
-        inv_res = self.extract("inventory", code=2, script=solo_script)
+        # The program is in bmode, so the launcher can't find it on its own.
+        self.assertIn("byte-stack", self.extract("inventory", code=127, launch=solo).stderr)
+
+        # A program from another place still needs the bmode files.
+        [program] = self.bmode_dir.glob("bin/*/byte-stack")
+        elsewhere = self.temp / "programs/byte-stack"
+        elsewhere.parent.mkdir()
+        shutil.copy2(program, elsewhere)
+        given = mock.patch.dict(os.environ, {"BYTE_STACK_BIN": str(elsewhere)})
+        given.start()
+        self.addCleanup(given.stop)
+
+        inv_res = self.extract("inventory", code=2, launch=solo)
         self.assertIn("bmode", inv_res.stderr.lower())
 
         payload = json.dumps(envelope(make_reference_candidate()))
-        wr_res = self.extract("write", "--stdin", "--approve", "references/python-style.md", code=2, stdin_text=payload, script=solo_script)
+        wr_res = self.extract("write", "--stdin", "--approve", "references/python-style.md", code=2, stdin_text=payload, launch=solo)
         self.assertIn("bmode", wr_res.stderr.lower())
         self.assertFalse(self.local.exists())
 
         # Explicit --bmode works both before and after subcommand.
-        self.extract("--bmode", str(self.bmode_dir), "inventory", script=solo_script)
-        self.extract("inventory", "--bmode", str(self.bmode_dir), script=solo_script)
+        self.extract("--bmode", str(self.bmode_dir), "inventory", launch=solo)
+        self.extract("inventory", "--bmode", str(self.bmode_dir), launch=solo)
 
     def test_schema_and_provenance_validation(self):
         schema = json.loads(self.extract("schema").stdout)
@@ -726,7 +736,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertEqual(forced["results"][0]["status"], "force-overwrite")
         self.assertEqual(ref_path.read_text(encoding="utf-8"), ref["content"])
 
-    def test_skill_metadata_progressive_disclosure_and_py39_syntax(self):
+    def test_skill_metadata_progressive_disclosure(self):
         bmode_lines = (SKILLS / "bmode/SKILL.md").read_text(encoding="utf-8").splitlines()
         self.assertLessEqual(len(bmode_lines), 70)
 
@@ -749,10 +759,6 @@ class ExtractAssetsTests(unittest.TestCase):
             self.assertIn("bundled\t", resolved)
 
         self.assertTrue((ROOT / "docs/adr/byte-stack-extract.md").is_file())
-
-        # Python 3.9 syntax check via ast.parse(..., feature_version=(3, 9)).
-        for py_file in (SKILLS / "extract-assets/scripts/extract_assets.py", SKILLS / "bmode/scripts/asset_safety.py", Path(__file__).resolve()):
-            ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file), feature_version=(3, 9))
 
         # A8: if SKILL.md advertises argument-hint, its body defines both arguments.
         skill_text = skill_md.read_text(encoding="utf-8")
@@ -1091,7 +1097,7 @@ class ExtractAssetsTests(unittest.TestCase):
                 if label == "list-key":
                     self.assertGreaterEqual(len(parsed["errors"]), 2)
 
-    def test_preflight_validation_collisions_toctou_and_capture_handoff(self):
+    def test_preflight_validation_collisions_and_capture_handoff(self):
         # A3, C1: invalid reference (conflicting triggers) rejected at preflight without touching existing file.
         (self.local / "references").mkdir(parents=True, exist_ok=True)
         existing = self.local / "references/trigger.md"
@@ -1136,98 +1142,6 @@ class ExtractAssetsTests(unittest.TestCase):
         )
         self.assertTrue(nested_out["results"][0]["written"])
         self.assertTrue(nested_out["results"][0]["validated"])
-
-        # C3 & C6: TOCTOU race on create, force-overwrite, and late conflict on capture write return per-ID conflict (exit 3).
-        race_helper = (
-            "import json, runpy, sys\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, repo, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
-            "m = runpy.run_path(str(cli))\n"
-            "g = m['cmd_write'].__globals__\n"
-            "if mode == 'ref-create':\n"
-            "    real = g['_plan_candidate']\n"
-            "    def hook(*a, **kw):\n"
-            "        res = real(*a, **kw)\n"
-            "        t = repo / '.byte-stack/references/race.md'\n"
-            "        t.parent.mkdir(parents=True, exist_ok=True)\n"
-            "        t.write_text('Human notes\\n', encoding='utf-8')\n"
-            "        return res\n"
-            "    with patch.dict(g, {'_plan_candidate': hook}):\n"
-            "        args = m['build_parser']().parse_args(sys.argv[4:])\n"
-            "        sys.exit(m['cmd_write'](args))\n"
-            "elif mode == 'ref-force':\n"
-            "    real = g['_plan_candidate']\n"
-            "    def hook(*a, **kw):\n"
-            "        res = real(*a, **kw)\n"
-            "        t = repo / '.byte-stack/references/race-force.md'\n"
-            "        t.write_text('# Concurrent human edit\\n', encoding='utf-8')\n"
-            "        return res\n"
-            "    with patch.dict(g, {'_plan_candidate': hook}):\n"
-            "        args = m['build_parser']().parse_args(sys.argv[4:])\n"
-            "        sys.exit(m['cmd_write'](args))\n"
-            "else:\n"
-            "    real = g['_run_capture_subprocess']\n"
-            "    def hook(exe, cargs, stdin_text=None):\n"
-            "        if cargs[0] == 'write' and '--dry-run' not in cargs:\n"
-            "            t = repo / '.byte-stack/workflows/race-wf.md'\n"
-            "            t.parent.mkdir(parents=True, exist_ok=True)\n"
-            "            t.write_text('# Human workflow\\n', encoding='utf-8')\n"
-            "        return real(exe, cargs, stdin_text=stdin_text)\n"
-            "    with patch.dict(g, {'_run_capture_subprocess': hook}):\n"
-            "        args = m['build_parser']().parse_args(sys.argv[4:])\n"
-            "        sys.exit(m['cmd_write'](args))\n"
-        )
-        race_ref = make_reference_candidate(key="race.md")
-        r1 = self.run_command(
-            [
-                sys.executable, "-I", "-c", race_helper, str(self.extract_script), str(self.repo), "ref-create",
-                "write", "--stdin", "--json", "--cwd", str(self.repo), "--approve", race_ref["id"],
-            ],
-            self.nested,
-            code=3,
-            stdin_text=json.dumps(envelope(race_ref)),
-        )
-        r1_data = json.loads(r1.stdout)
-        self.assertEqual(r1_data["results"][0]["status"], "conflict")
-        self.assertEqual((self.local / "references/race.md").read_text(encoding="utf-8"), "Human notes\n")
-
-        force_target = self.local / "references/race-force.md"
-        force_target.write_text("# Reviewed old notes\n", encoding="utf-8")
-        race_force = make_reference_candidate(key="race-force.md")
-        r1b = self.run_command(
-            [
-                sys.executable, "-I", "-c", race_helper, str(self.extract_script), str(self.repo), "ref-force",
-                "write", "--stdin", "--json", "--cwd", str(self.repo),
-                "--approve", race_force["id"], "--force", race_force["id"],
-            ],
-            self.nested,
-            code=3,
-            stdin_text=json.dumps(envelope(race_force)),
-        )
-        r1b_data = json.loads(r1b.stdout)
-        self.assertEqual(r1b_data["results"][0]["status"], "conflict")
-        self.assertEqual(force_target.read_text(encoding="utf-8"), "# Concurrent human edit\n")
-
-        race_wf = make_workflow_candidate(key="race-wf.md")
-        unrelated_ref = make_reference_candidate(key="unrelated-after-race.md", content="# Unrelated\n\nStill written.\n")
-        r2 = self.run_command(
-            [
-                sys.executable, "-I", "-c", race_helper, str(self.extract_script), str(self.repo), "cap-late",
-                "write", "--stdin", "--json", "--cwd", str(self.repo),
-                "--approve", race_wf["id"], "--approve", unrelated_ref["id"],
-            ],
-            self.nested,
-            code=3,
-            stdin_text=json.dumps(envelope(race_wf, unrelated_ref)),
-        )
-        r2_data = json.loads(r2.stdout)
-        by_id = {r["id"]: r for r in r2_data["results"]}
-        self.assertEqual(by_id[race_wf["id"]]["status"], "conflict")
-        self.assertFalse(by_id[race_wf["id"]]["written"])
-        self.assertEqual(by_id[unrelated_ref["id"]]["status"], "create")
-        self.assertTrue(by_id[unrelated_ref["id"]]["written"])
-        self.assertTrue((self.local / "references/unrelated-after-race.md").is_file())
 
     def test_r1_output_boundary_non_ascii_home_partial_line_and_root_prefix(self):
         token = "ghp_" + ("A" * 20)
@@ -1339,7 +1253,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertTrue(long_entry["truncated"])
         self.assertTrue(long_inv["truncated"]["signals"])
 
-    def test_r3_unbuffered_byte_budget_and_env_segment_exclusion(self):
+    def test_r3_env_segment_exclusion(self):
         # .env* exclusion applies to every path segment (including .envrc/Makefile).
         self.add_tracked_file(".envrc/Makefile", "all:\n\techo envrc\n")
         self.add_tracked_file("sub/.envrc/tool.sh", "#!/bin/sh\necho envrc\n", executable=True)
@@ -1352,67 +1266,23 @@ class ExtractAssetsTests(unittest.TestCase):
         envrc_err = self.extract("write", "--stdin", "--dry-run", "--json", code=1, stdin_text=json.dumps(envelope(envrc_cand)))
         self.assertIn("excluded", envrc_err.stdout)
 
-        # Kernel file-descriptor offset after reading must not exceed the byte budget or 4 KiB catalog cap.
-        read_probe = (
-            "import json, os, runpy, sys\n"
-            "from io import StringIO\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, repo = Path(sys.argv[1]), Path(sys.argv[2])\n"
-            "offsets = {}\n"
-            "orig_open = Path.open\n"
-            "class Tracked:\n"
-            "    def __init__(self, p, h):\n"
-            "        self._p, self._h = p, h\n"
-            "    def __enter__(self):\n"
-            "        self._h.__enter__()\n"
-            "        return self\n"
-            "    def __exit__(self, *a):\n"
-            "        try:\n"
-            "            offsets[str(self._p)] = max(offsets.get(str(self._p), 0), os.lseek(self._h.fileno(), 0, os.SEEK_CUR))\n"
-            "        except OSError:\n"
-            "            pass\n"
-            "        return self._h.__exit__(*a)\n"
-            "    def __getattr__(self, name):\n"
-            "        return getattr(self._h, name)\n"
-            "def wrapped_open(self, *a, **kw):\n"
-            "    h = orig_open(self, *a, **kw)\n"
-            "    if str(self).startswith(str(repo)):\n"
-            "        return Tracked(self, h)\n"
-            "    return h\n"
-            "m = runpy.run_path(str(cli))\n"
-            "with patch.object(Path, 'open', wrapped_open), patch.object(sys, 'stdout', StringIO()) as out:\n"
-            "    rc = m['cmd_inventory'](m['build_parser']().parse_args(sys.argv[3:]))\n"
-            "print(json.dumps({'rc': rc, 'offsets': offsets, 'inv': json.loads(out.getvalue())}))\n"
-        )
-        budget_repo = self.temp / "budget-repo"
-        self.run_command(["git", "init", "-q", budget_repo], self.temp)
-        big_script = budget_repo / "scripts/size.sh"
-        big_script.parent.mkdir(parents=True)
-        big_script.write_text("# " + ("x" * 8192) + "\n", encoding="utf-8")
-        self.run_command(["git", "add", "scripts/size.sh"], budget_repo)
-        res1 = self.run_command(
-            [sys.executable, "-I", "-c", read_probe, str(self.extract_script), str(budget_repo),
-             "inventory", "--cwd", str(budget_repo), "--max-bytes", "1"],
-            self.nested,
-        )
-        d1 = json.loads(res1.stdout)
-        self.assertEqual(d1["rc"], 0)
-        self.assertEqual(d1["offsets"].get(str(big_script.resolve())), 1)
+    def test_inventory_stops_reading_at_the_byte_budget_and_the_catalog_cap(self):
+        # Each file holds 1 TiB of zeros after its head, so a read past the limit would run out of time or memory.
+        script = self.add_tracked_file("scripts/size.sh", "# head\n")
+        playbook = self.local / "playbooks/size.md"
+        playbook.parent.mkdir(parents=True)
+        playbook.write_text("# Sample\n\nUse when: fixture\n" + "x" * 8192 + "\n", encoding="utf-8")
+        for path in (script, playbook):
+            os.truncate(path, 2**40)
+        budget = json.loads(self.extract("inventory", "--max-bytes", "1").stdout)
+        self.assertEqual(budget["summary"]["bytes_read"], 1)
+        self.assertTrue(budget["truncated"]["bytes"])
 
-        cat_repo = self.temp / "cat-budget-repo"
-        self.run_command(["git", "init", "-q", cat_repo], self.temp)
-        cat_pb = cat_repo / ".byte-stack/playbooks/size.md"
-        cat_pb.parent.mkdir(parents=True)
-        cat_pb.write_text("# Sample\n\nUse when: fixture\n" + ("x" * 8192) + "\n", encoding="utf-8")
-        res2 = self.run_command(
-            [sys.executable, "-I", "-c", read_probe, str(self.extract_script), str(cat_repo),
-             "inventory", "--cwd", str(cat_repo)],
-            self.nested,
-        )
-        d2 = json.loads(res2.stdout)
-        self.assertEqual(d2["rc"], 0)
-        self.assertEqual(d2["offsets"].get(str(cat_pb.resolve())), 4096)
+        # The script alone would use up the default budget before the catalog.
+        os.truncate(script, 0)
+        data = json.loads(self.extract("inventory").stdout)
+        entry = next(e for e in data["byte_stack"]["playbooks"] if e["key"] == "size.md")
+        self.assertTrue(entry["truncated"])
 
     def test_r4_provenance_extractor_single_source_of_truth_and_round_trip(self):
         # Package.json with earlier matching property name and escaped quotes in script command.
@@ -1531,87 +1401,7 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertTrue(any("cut-trigger.md" in m for m in msgs), msgs)
         self.assertFalse(any("split-utf8.md" in m for m in msgs), msgs)
 
-    def test_r6_r7_r8_link_fallback_late_capture_noop_and_steering_file_conflict(self):
-        # R6: fallback to exclusive open when os.link raises EOPNOTSUPP (clean create, intervening file, intervening symlink).
-        link_helper = (
-            "import errno, os, runpy, sys\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, repo, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]\n"
-            "m = runpy.run_path(str(cli))\n"
-            "target = repo / '.byte-stack/references/link-fb.md'\n"
-            "def no_link(src, dst, *a, **kw):\n"
-            "    if mode == 'file':\n"
-            "        target.write_text('# Intervening human file\\n', encoding='utf-8')\n"
-            "    elif mode == 'symlink':\n"
-            "        target.symlink_to(repo / 'Makefile')\n"
-            "    raise OSError(errno.EOPNOTSUPP, 'no hard links', str(dst))\n"
-            "with patch('os.link', no_link):\n"
-            "    sys.exit(m['cmd_write'](m['build_parser']().parse_args(sys.argv[4:])))\n"
-        )
-        fb_cand = make_reference_candidate(key="link-fb.md")
-        fb_target = self.local / "references/link-fb.md"
-        r6_ok = self.run_command(
-            [sys.executable, "-I", "-c", link_helper, str(self.extract_script), str(self.repo), "clean",
-             "write", "--stdin", "--json", "--cwd", str(self.repo), "--approve", fb_cand["id"]],
-            self.nested, stdin_text=json.dumps(envelope(fb_cand)),
-        )
-        self.assertEqual(json.loads(r6_ok.stdout)["results"][0]["status"], "create")
-        self.assertEqual(fb_target.read_text(encoding="utf-8"), fb_cand["content"])
-        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
-        fb_target.unlink()
-
-        r6_file = self.run_command(
-            [sys.executable, "-I", "-c", link_helper, str(self.extract_script), str(self.repo), "file",
-             "write", "--stdin", "--json", "--cwd", str(self.repo), "--approve", fb_cand["id"]],
-            self.nested, code=3, stdin_text=json.dumps(envelope(fb_cand)),
-        )
-        self.assertEqual(json.loads(r6_file.stdout)["results"][0]["status"], "conflict")
-        self.assertEqual(fb_target.read_text(encoding="utf-8"), "# Intervening human file\n")
-        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
-        fb_target.unlink()
-
-        r6_sym = self.run_command(
-            [sys.executable, "-I", "-c", link_helper, str(self.extract_script), str(self.repo), "symlink",
-             "write", "--stdin", "--json", "--cwd", str(self.repo), "--approve", fb_cand["id"]],
-            self.nested, code=2, stdin_text=json.dumps(envelope(fb_cand)),
-        )
-        self.assertIn("symlink", r6_sym.stderr.lower())
-        self.assertTrue(fb_target.is_symlink())
-        self.assertEqual(list(fb_target.parent.iterdir()), [fb_target])
-        fb_target.unlink()
-
-        # R7: late identical capture write reports unchanged and written=False.
-        noop_helper = (
-            "import json, runpy, sys\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, repo = Path(sys.argv[1]), Path(sys.argv[2])\n"
-            "m = runpy.run_path(str(cli))\n"
-            "g = m['cmd_write'].__globals__\n"
-            "orig = g['_run_capture_subprocess']\n"
-            "def interleave(exe, cargs, stdin_text=None):\n"
-            "    if cargs[0] == 'write' and '--dry-run' not in cargs:\n"
-            "        cap = g['load_bmode'](None)[2]\n"
-            "        payload = json.loads(stdin_text)\n"
-            "        t = repo / '.byte-stack' / payload['kind'] / payload['key']\n"
-            "        t.parent.mkdir(parents=True, exist_ok=True)\n"
-            "        t.write_text(cap.render_playbook(payload), encoding='utf-8')\n"
-            "    return orig(exe, cargs, stdin_text=stdin_text)\n"
-            "with patch.dict(g, {'_run_capture_subprocess': interleave}):\n"
-            "    sys.exit(m['cmd_write'](m['build_parser']().parse_args(sys.argv[3:])))\n"
-        )
-        late_pb = make_playbook_candidate(key="late-noop.md")
-        r7 = self.run_command(
-            [sys.executable, "-I", "-c", noop_helper, str(self.extract_script), str(self.repo),
-             "write", "--stdin", "--json", "--cwd", str(self.repo), "--approve", late_pb["id"]],
-            self.nested, stdin_text=json.dumps(envelope(late_pb)),
-        )
-        r7_item = json.loads(r7.stdout)["results"][0]
-        self.assertEqual(r7_item["status"], "unchanged")
-        self.assertFalse(r7_item["written"])
-        self.assertEqual(r7_item["diff"], "")
-
+    def test_r8_steering_file_conflict(self):
         # R8: candidate that restates steering AND targets a hand-edited file reports both conflicts and splits flags.
         (self.local / "references").mkdir(parents=True, exist_ok=True)
         (self.local / "playbooks").mkdir(parents=True, exist_ok=True)
@@ -2014,134 +1804,27 @@ class ExtractAssetsTests(unittest.TestCase):
                 self.assertNotIn(secret_tok, out.stdout + out.stderr)
 
     def test_unusable_bmode_folder_reports_missing_bmode(self):
-        # The redaction rules live in bmode, so this message must be safe without them.
-        no_module = self.temp / "home/alice/bmode"
-        shutil.copytree(self.bmode_dir, no_module)
-        (no_module / "scripts/asset_safety.py").unlink()
-        broken = self.temp / "home/alice/broken"
-        shutil.copytree(self.bmode_dir, broken)
-        (broken / "scripts/asset_safety.py").write_text("import no_such_module\n", encoding="utf-8")
-        cut_off = self.temp / "home/alice/cut-off"
-        shutil.copytree(self.bmode_dir, cut_off)
-        (cut_off / "scripts/asset_safety.py").write_text("def broken(:\n", encoding="utf-8")
+        # The message must not show the folder, which can hold the name of a person.
+        no_skill = self.temp / "home/alice/no-skill"
+        shutil.copytree(self.bmode_dir, no_skill)
+        (no_skill / "SKILL.md").unlink()
+        no_playbooks = self.temp / "home/alice/no-playbooks"
+        shutil.copytree(self.bmode_dir, no_playbooks)
+        shutil.rmtree(no_playbooks / "playbooks")
         loop = self.temp / "home/alice/loop"
         loop.symlink_to(loop)
         raw = json.dumps(envelope(make_reference_candidate()))
-        for bmode in (no_module, broken, cut_off, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
+        for bmode in (no_skill, no_playbooks, loop, self.temp / "home/alice/absent", self.temp / "home/alice" / ("x" * 300)):
             for args in (["inventory"], ["write", "--stdin", "--dry-run", "--json"]):
                 with self.subTest(bmode=bmode.name[:20], command=args[0]):
                     out = self.extract("--bmode", bmode, *args, code=2, stdin_text=raw)
                     self.assertEqual(out.stdout, "")
-                    self.assertEqual(
-                        out.stderr,
-                        "missing bmode skill directory (expected SKILL.md, scripts/assets.py, "
-                        "and scripts/capture_playbook.py); install byte-stack or pass --bmode DIR\n",
-                    )
+                    self.assertTrue(out.stderr.endswith(
+                        "missing bmode skill directory (expected SKILL.md and playbooks/); "
+                        "install byte-stack or pass --bmode DIR\n"
+                    ), out.stderr)
+                    self.assertNotIn("alice", out.stderr)
 
-        # The default sibling folder takes the same path.
-        (self.bmode_dir / "scripts/asset_safety.py").unlink()
-        self.assertIn("missing bmode", self.extract("inventory", code=2).stderr)
-
-    def test_force_write_serializes_concurrent_writers_without_sidecar(self):
-        try:
-            import fcntl  # noqa: F401
-        except ImportError:
-            self.skipTest("fcntl unavailable on this platform")
-
-        ref_dir = self.local / "references"
-        ref_dir.mkdir(parents=True)
-        shared = ref_dir / "shared.md"
-        shared.write_text("# Shared\n\nInitial version.\n", encoding="utf-8")
-
-        v1_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter one version.\n")
-        v2_cand = make_reference_candidate(key="shared.md", content="# Shared\n\nWriter two version.\n")
-        p1_at_replace = self.temp / "p1_at_replace"
-        p2_at_flock = self.temp / "p2_at_flock"
-
-        # Writer 1 pauses immediately before os.replace (after the byte comparison).
-        # Writer 2 completes preflight and signals immediately before entering flock.
-        # With the parent-directory lock held, Writer 2 blocks until Writer 1 replaces
-        # and releases, then detects the changed target and exits 3 (conflict).
-        p1_helper = (
-            "import os, runpy, sys, time\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, ready, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
-            "m = runpy.run_path(str(cli))\n"
-            "real_replace = os.replace\n"
-            "def slow_replace(src, dst):\n"
-            "    ready.write_text('1', encoding='utf-8')\n"
-            "    deadline = time.monotonic() + 5.0\n"
-            "    while not p2_waiting.exists() and time.monotonic() < deadline:\n"
-            "        time.sleep(0.005)\n"
-            "    return real_replace(src, dst)\n"
-            "with patch('os.replace', side_effect=slow_replace):\n"
-            "    args = m['build_parser']().parse_args(sys.argv[4:])\n"
-            "    sys.exit(m['cmd_write'](args))\n"
-        )
-        p2_helper = (
-            "import fcntl, runpy, sys\n"
-            "from pathlib import Path\n"
-            "from unittest.mock import patch\n"
-            "cli, p2_waiting = Path(sys.argv[1]), Path(sys.argv[2])\n"
-            "m = runpy.run_path(str(cli))\n"
-            "real_flock = fcntl.flock\n"
-            "def signal_flock(fd, op):\n"
-            "    if op == fcntl.LOCK_EX:\n"
-            "        p2_waiting.write_text('1', encoding='utf-8')\n"
-            "    return real_flock(fd, op)\n"
-            "with patch('fcntl.flock', side_effect=signal_flock):\n"
-            "    args = m['build_parser']().parse_args(sys.argv[3:])\n"
-            "    sys.exit(m['cmd_write'](args))\n"
-        )
-        p1 = subprocess.Popen(
-            [
-                sys.executable, "-I", "-c", p1_helper,
-                str(self.extract_script), str(p1_at_replace), str(p2_at_flock),
-                "write", "--stdin", "--json", "--cwd", str(self.repo),
-                "--approve", v1_cand["id"], "--force", v1_cand["id"],
-            ],
-            cwd=self.nested,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        p1.stdin.write(json.dumps(envelope(v1_cand)))
-        p1.stdin.close()
-
-        import time
-        deadline = time.monotonic() + 5.0
-        while not p1_at_replace.exists() and time.monotonic() < deadline:
-            time.sleep(0.005)
-        self.assertTrue(p1_at_replace.exists(), "Writer 1 did not reach os.replace")
-
-        p2 = subprocess.Popen(
-            [
-                sys.executable, "-I", "-c", p2_helper,
-                str(self.extract_script), str(p2_at_flock),
-                "write", "--stdin", "--json", "--cwd", str(self.repo),
-                "--approve", v2_cand["id"], "--force", v2_cand["id"],
-            ],
-            cwd=self.nested,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        p2.stdin.write(json.dumps(envelope(v2_cand)))
-        p2.stdin.close()
-
-        p1_out, p1_err = p1.communicate(timeout=10)
-        p2_out, p2_err = p2.communicate(timeout=10)
-
-        self.assertTrue(p2_at_flock.exists(), "Writer 2 did not reach flock")
-        self.assertEqual(p1.returncode, 0, p1_err + p1_out)
-        self.assertEqual(p2.returncode, 3, p2_err + p2_out)
-        self.assertEqual(json.loads(p2_out)["results"][0]["status"], "conflict")
-        self.assertEqual(shared.read_text(encoding="utf-8"), v1_cand["content"])
-        # No lockfile or sidecar remains in .byte-stack/references/.
-        self.assertEqual(sorted(p.name for p in ref_dir.iterdir()), ["shared.md"])
 
     def test_write_confirms_head_only_catalog_entries_via_resolver(self):
         ref_dir = self.local / "references"
@@ -2272,7 +1955,8 @@ class ExtractAssetsTests(unittest.TestCase):
                     approve = ("--approve", "playbooks/release-notes.md", "--approve", second["id"])
                     for args in (("--dry-run",), approve):
                         out = self.extract("write", "--stdin", *args, code=2, stdin_text=raw)
-                        self.assertIn(f"Permission denied: '<repo>/.byte-stack/{folder}'", out.stderr)
+                        self.assertIn("Permission denied", out.stderr)
+                        self.assertNotIn(str(self.temp), out.stderr)
                         self.assertEqual(out.stdout, "")
                     self.assertFalse((self.local / "playbooks").exists())
                     # A closed folder that no target is in gives only a warning.
@@ -2312,24 +1996,6 @@ class ExtractAssetsTests(unittest.TestCase):
         self.assertEqual([d["message"] for d in data["diagnostics"]], [f"{reason}: {name}"])
         raw = json.dumps(envelope(make_reference_candidate()))
         self.assertIn(f"warning: skipped {name}: {reason}", self.extract("write", "--stdin", "--dry-run", stdin_text=raw).stdout)
-
-    def test_a_linked_resolver_reads_the_assets_that_it_resolves(self):
-        linked = self.temp / "linked-bmode"
-        shutil.copytree(self.bmode_dir, linked)
-        (linked / "scripts/assets.py").unlink()
-        (linked / "scripts/assets.py").symlink_to(self.resolver)
-        mine = self.local / "references/mine.md"
-        mine.parent.mkdir(parents=True)
-        mine.write_text("# Mine\n", encoding="utf-8")
-        plain = json.loads(self.extract("inventory").stdout)["byte_stack"]
-        self.assertIn("mine.md", [e["key"] for e in plain["references"]])
-        self.assertEqual(json.loads(self.extract("--bmode", linked, "inventory").stdout)["byte_stack"], plain)
-
-    def test_an_older_bmode_is_refused(self):
-        resolver = self.resolver.read_text(encoding="utf-8")
-        self.resolver.write_text(resolver.replace("def parse_markdown(", "def parse_text("), encoding="utf-8")
-        out = self.extract("inventory", code=2)
-        self.assertEqual((out.stdout, out.stderr), ("", "bmode is older than extract-assets; update byte-stack or pass --bmode DIR\n"))
 
     def test_inventory_leaves_out_a_bundled_key_that_a_broken_repo_file_hides(self):
         override = self.local / "playbooks/investigation.md"

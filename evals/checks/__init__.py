@@ -266,13 +266,28 @@ def rewrite(ws, rel, old, new):
     path.write_text(text.replace(old, new), encoding="utf-8")
 
 
-BRIEFS = "plugins/byte-stack/skills/bmode/references/briefs"
+BMODE = "plugins/byte-stack/skills/bmode"
+BRIEFS = f"{BMODE}/references/briefs"
+
+
+def tool(bmode, name, script):
+    """The command that starts a byte-stack tool of the bmode skill in the folder `bmode`, or None when it has none.
+
+    A workspace that ships the compiled program starts it through bin/launch.sh. The cases' base commits come before
+    that program, so there the tool is the Python file `script`, relative to `bmode`."""
+    launch = Path(bmode) / "bin" / "launch.sh"
+    if launch.is_file():
+        return ["sh", launch, "byte-stack", name]
+    path = Path(bmode) / script
+    return [sys.executable, "-I", path] if path.is_file() else None
 
 
 def fill_brief(ws, role, scratch):
-    """The brief the workspace's fill-brief.py writes for role, or None when it cannot fill one."""
-    script = Path(ws) / BRIEFS / "fill-brief.py"
-    code, out = run([sys.executable, "-I", script, "--keys", role], ws)
+    """The brief the workspace's fill-brief tool writes for role, or None when it cannot fill one."""
+    command = tool(Path(ws) / BMODE, "fill-brief", "references/briefs/fill-brief.py")
+    if command is None:
+        return None
+    code, out = run([*command, "--keys", role], ws)
     keys = [line.split(":", 1)[0] for line in out.splitlines() if re.match(r"^[A-Z_]+:", line)]
     if code or not keys:
         return None
@@ -282,7 +297,7 @@ def fill_brief(ws, role, scratch):
     data = Path(scratch) / f"{role}.json"
     data.write_text(json.dumps(values))
     brief = Path(scratch) / f"{role}-brief.md"
-    code, _ = run([sys.executable, "-I", script, role, "--values", data, "--out", brief], ws)
+    code, _ = run([*command, role, "--values", data, "--out", brief], ws)
     return brief.read_text(encoding="utf-8") if code == 0 and brief.is_file() else None
 
 

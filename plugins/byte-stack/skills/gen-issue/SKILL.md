@@ -85,10 +85,10 @@ Add any other labels from Step 1 that clearly fit (type, area, priority). Never 
 
 ## Step 5 - Create
 
-Write the body to a temp file outside the repo. Beside it, write `<temp file>.claims` with one claim per checkable fact in the title and body: each URL, `#N`, advisory id, version, commit SHA and `path:line`, and each cited `path:line` as a `QUOTE` line with its quoted text (the Decider's proof when Step 1b ran). The format and examples are in bmode's `references/claims.md`; resolve it and `scripts/check_claims.py` with bmode's `assets.py`. From the target checkout, run:
+Write the body to a temp file outside the repo. Beside it, write `<temp file>.claims` with one claim per checkable fact in the title and body: each URL, `#N`, advisory id, version, commit SHA and `path:line`, and each cited `path:line` as a `QUOTE` line with its quoted text (the Decider's proof when Step 1b ran). The format and examples are in bmode's `references/claims.md`; find it with `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references claims.md`. From the target checkout, run:
 
 ```
-python3 "<check_claims.py>" --title "<title>" <temp file>
+sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <temp file>
 ```
 
 Fix the body or the claims until it prints PASS. A `JUDGEMENT` line needs a claims refuter first (see `claims.md`). Then:

@@ -203,12 +203,26 @@
       "expected_exit": 0
     },
     {
+      "id": "pre_pr_reminder",
+      "group": "HOOK_LIFECYCLE",
+      "runs": 200,
+      "warmup": 2,
+      "script": "{repo}/plugins/arch-skills/hooks/pre_pr_reminder.py",
+      "args": [],
+      "cwd": "{project}",
+      "stdin": "{events_dir}/pre_pr_reminder.json",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
       "id": "assets_list_playbooks",
       "group": "ASSETS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "assets",
         "--cwd",
         "{project}",
         "list-playbooks"
@@ -222,8 +236,10 @@
       "group": "ASSETS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "assets",
         "--cwd",
         "{project}",
         "resolve",
@@ -239,8 +255,10 @@
       "group": "ASSETS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "assets",
         "--cwd",
         "{project}",
         "record",
@@ -258,8 +276,10 @@
       "group": "ASSETS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "assets",
         "--cwd",
         "{project}",
         "check",
@@ -273,12 +293,29 @@
       "expected_exit": 0
     },
     {
+      "id": "run_dir_usage",
+      "group": "ASSETS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack",
+        "run-dir-usage",
+        "{runs_root}"
+      ],
+      "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
       "id": "brief_fill_scout",
       "group": "BRIEFS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/references/briefs/fill-brief.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "fill-brief",
         "scout",
         "--values",
         "{brief_values}",
@@ -294,8 +331,10 @@
       "group": "BRIEFS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/references/briefs/check-report.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "check-report",
         "scout",
         "{scout_report}"
       ],
@@ -308,8 +347,10 @@
       "group": "BRIEFS",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/references/briefs/check-report.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "check-report",
         "--summary",
         "{scout_report}"
       ],
@@ -318,12 +359,33 @@
       "expected_exit": 0
     },
     {
+      "id": "merge_gate",
+      "group": "BRIEFS",
+      "runs": 200,
+      "warmup": 2,
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack",
+        "merge-gate",
+        "{pull_request_url}",
+        "--manifest",
+        "{recorded_manifest}"
+      ],
+      "cwd": "{project}",
+      "env": {
+        "PATH": "{fake_bin}:{path}"
+      },
+      "expected_exit": 0
+    },
+    {
       "id": "capture_validate",
       "group": "CAPTURE",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/capture_playbook.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "capture-playbook",
         "validate",
         "{captured_playbook}"
       ],
@@ -336,8 +398,10 @@
       "group": "CAPTURE",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/capture_playbook.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "capture-playbook",
         "write",
         "--stdin",
         "--dry-run",
@@ -354,8 +418,10 @@
       "group": "CAPTURE",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/bmode/scripts/capture_playbook.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "capture-playbook",
         "schema"
       ],
       "cwd": "{project}",
@@ -367,8 +433,10 @@
       "group": "EXTRACT",
       "runs": 100,
       "warmup": 2,
-      "script": "skills/extract-assets/scripts/extract_assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "extract-assets",
         "inventory",
         "--cwd",
         "{repo300}"
@@ -382,11 +450,32 @@
       "group": "EXTRACT",
       "runs": 100,
       "warmup": 2,
-      "script": "skills/extract-assets/scripts/extract_assets.py",
+      "script": "skills/bmode/bin/launch.sh",
       "args": [
+        "byte-stack",
+        "extract-assets",
         "schema"
       ],
       "cwd": "{project}",
+      "env": {},
+      "expected_exit": 0
+    },
+    {
+      "id": "audit_plan",
+      "group": "EXTRACT",
+      "runs": 100,
+      "warmup": 2,
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack",
+        "audit",
+        "plan",
+        "bmode",
+        "--out",
+        "{audit_run}"
+      ],
+      "cwd": "{project}",
+      "prepare_case": "audit_plan",
       "env": {},
       "expected_exit": 0
     },
@@ -395,8 +484,11 @@
       "group": "INIT",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/init/scripts/init.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack",
+        "init"
+      ],
       "cwd": "{init_repo}",
       "prepare_case": "init_fresh",
       "env": {},
@@ -407,8 +499,11 @@
       "group": "INIT",
       "runs": 200,
       "warmup": 2,
-      "script": "skills/init/scripts/init.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack",
+        "init"
+      ],
       "cwd": "{project}",
       "env": {},
       "expected_exit": 0

@@ -12,7 +12,7 @@ Review group {{GROUP}} of the byte-stack snapshot. Change no file except the fin
 - Read only files inside the snapshot directory above. Never read the live checkout or another group's output.
 - In this first pass, read Markdown files only. Do not read scripts or helper code.
 - If you cannot write files, return only the JSON object in your final reply.
-- Copy every `quote` word for word from the snapshot file at `path`. Never paraphrase a quote.
+- Copy every `quote` word for word from the snapshot file at `path`. Never paraphrase a quote. Each quote needs at least 6 visible characters, not counting whitespace. The audit marks a finding with a shorter quote as `unverified`.
 - Keep `path` plugin-relative with forward slashes, for example `skills/docs-review/SKILL.md`.
 - Set `removal_candidate` to `true` only when a whole section or file looks unused by every task. `removal_scope` is required (`file` or `section`) whenever `removal_candidate` is `true`.
 - Report no speculation. Include only findings backed by an exact quote.

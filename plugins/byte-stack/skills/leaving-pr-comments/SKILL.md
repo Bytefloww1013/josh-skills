@@ -49,7 +49,7 @@ Save the final comment to `<file>` with `<file>.claims` per bmode's
 version token: cover it with a `PROPOSED <token>` line, using the token the
 checker reports (`2.1`). Use `--body-file <file>` for `gh pr comment`. Before
 any `gh api` post (including inline review comments) or when the hook is
-absent, run bmode's `check_claims.py <file>` by hand. Post only if it passes.
+absent, run `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims <file>` by hand. Post only if it passes.
 
 Preview the final Markdown before posting so quoting and blank lines render as
 shown. After posting, verify that GitHub returned the comment or review URL.

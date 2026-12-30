@@ -12,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
+LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
 BASE = "6bbe7bd206116eb1dc8a116be085ca99169fe0a8"
 ARCHIVE = ROOT / "archive/bphs-connect/byte-stack" / BASE[:7] / "source.tar"
 
@@ -83,7 +84,7 @@ class DistributionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
         self.env = dict(os.environ)
-        for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             path = self.temp / name.lower()
             path.mkdir()
             self.env[name] = str(path)
@@ -136,8 +137,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(len(term_hits(copy_root, pattern)), 1)
 
     def test_bundled_tree_has_no_pinned_cache_paths(self):
-        assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
-        check_out = self.command("python3", str(assets_py), "check", "--scan", str(ROOT / "plugins"))
+        check_out = self.command("sh", LAUNCH, "byte-stack", "assets", "check", "--scan", str(ROOT / "plugins"))
         self.assertIn("ok:", check_out)
         rg_pattern = r"plugins/cache/[^/<]+/[^/<]+/([0-9a-f]{7,12}|[0-9]+\.[0-9]+\.[0-9]+)/"
         rg_res = subprocess.run(["rg", "-n", rg_pattern, str(PLUGIN)], capture_output=True, text=True)
@@ -288,23 +288,21 @@ class DistributionTests(unittest.TestCase):
         cached = Path(installed["installedPath"])
         self.assertFalse((self.project / ".byte-stack").exists())
         self.assertEqual(json.loads((cached / ".codex-plugin/plugin.json").read_text())["hooks"], [])
-        self.assertTrue((cached / "skills/init/scripts/init.py").is_file())
-        self.assertTrue((cached / "skills/bmode/scripts/capture_playbook.py").is_file())
+        launch = cached / "skills/bmode/bin/launch.sh"
+        self.assertTrue(launch.is_file())
+        self.assertEqual(list(cached.rglob("*.py")), [])
         self.assertTrue((cached / "skills/capture-playbook/SKILL.md").is_file())
         self.assertTrue((cached / "skills/extract-assets/SKILL.md").is_file())
         self.assertTrue((cached / "skills/issue-queue/references/child-brief.md").is_file())
-        self.assertTrue((cached / "skills/extract-assets/scripts/extract_assets.py").is_file())
         self.assertTrue((cached / "skills/audit/SKILL.md").is_file())
-        self.assertTrue((cached / "skills/audit/scripts/audit.py").is_file())
         self.assertTrue((cached / "agents/auditor.md").is_file())
         self.assertTrue((cached / "agents/refuter.md").is_file())
         self.assertIn("ByteStackCapturePayload",
-                      self.command("python3", cached / "skills/bmode/scripts/capture_playbook.py", "schema"))
+                      self.command("sh", launch, "byte-stack", "capture-playbook", "schema"))
         self.assertIn("ByteStackExtractCandidates",
-                      self.command("python3", cached / "skills/extract-assets/scripts/extract_assets.py", "schema"))
-        self.assertIn("bundled\t", self.command("python3", cached / "skills/bmode/scripts/assets.py",
-                                              "resolve", "playbooks", "investigation.md"))
-        self.assertIn("ok:", self.command("python3", cached / "skills/bmode/scripts/assets.py", "check"))
+                      self.command("sh", cached / "skills/extract-assets/bin/launch.sh", "byte-stack", "extract-assets", "schema"))
+        self.assertIn("bundled\t", self.command("sh", launch, "byte-stack", "assets", "resolve", "playbooks", "investigation.md"))
+        self.assertIn("ok:", self.command("sh", launch, "byte-stack", "assets", "check"))
 
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI unavailable")
     def test_claude_install(self):

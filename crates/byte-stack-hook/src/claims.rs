@@ -40,10 +40,10 @@ const GIT_WRITES: [&str; 8] = [
 /// Parts of a REST endpoint that hold text for people.
 const DISCUSSIONS: [&str; 4] = ["issues", "pulls", "comments", "reviews"];
 
-const HOW_TO_POST: &str = "Run `python3 \"<bmode directory>/scripts/assets.py\" resolve references claims.md` to find the \
-    claims rules. Write the body to <file> and put one claim per fact in <file>.claims. Find the checker with `python3 \
-    \"<bmode directory>/scripts/assets.py\" resolve scripts check_claims.py`. Run `python3 <checker> <file>` until it \
-    passes, then post with `--body-file <literal path>`, or with `-F body=@<literal path>` for `gh api`.";
+const HOW_TO_POST: &str = "Run `sh \"<bmode directory>/bin/launch.sh\" byte-stack assets resolve references claims.md` to \
+    find the claims rules. Write the body to <file> and put one claim per fact in <file>.claims. Run `sh \
+    \"<bmode directory>/bin/launch.sh\" byte-stack check-claims <file>` until it passes, then post with \
+    `--body-file <literal path>`, or with `-F body=@<literal path>` for `gh api`.";
 
 const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the hook can't read it";
 
