@@ -20,7 +20,7 @@ Build a JSON document matching `references/extract-candidates.schema.json` (`byt
 - `playbooks` and `workflows` carry `payload` (the `byte-stack capture-playbook` fields minus `schema_version`, `kind`, and `key`: `title`, `steps`, `verification`, optional `prerequisites`/`guardrails`, and required `use_when` for `playbooks`). Keys must be lowercase kebab-case ending in `.md`.
 - `references` carry LF Markdown `content` (max 64 KiB) with a lowercase kebab-case `.md` key.
 - `scripts` carry LF `content` (max 64 KiB) with a lowercase key (optional extension) and optional `executable: true`.
-- Keep secrets, tokens, private keys, and machine-local home paths (`C:\Users\<user>`, or any non-web-URL path with a `home/<user>` or `Users/<user>` segment, including non-ASCII user names and flag prefixes such as `-I/home/<user>/...`) out of every field (`payload`, `content`, `key`, `rationale`, `provenance`). Absolute routes such as `/home/about` and CI runner paths such as `/home/runner/work` fail this check, so write them another way. Valid `http://` and `https://` URLs with a valid host, optional port `1..65535`, and unreserved path characters (such as `https://example.test/home/docs/`) pass across all four asset kinds in `inventory`, printed output, and `write`. Home paths paired with shell separators (`|`, `;`, `&&`, `||`, `$(...)`, backticks, `>`, `:`), empty or malformed hosts (`https:///home/<user>/x/`, `https://?next=/home/<user>/x/`), `file://` or other non-web schemes, query strings, fragments, or encoded characters fail everywhere, as do secrets inside any URL. All strings must be valid UTF-8 (no lone surrogates).
+- Keep secrets and local home-directory paths out of every field. A path that looks like a home directory passes only inside a plain `http://` or `https://` URL. For example, `/home/<user>/notes.md` fails and `https://example.test/home/docs/` passes.
 
 ## Provenance requirements
 
@@ -56,23 +56,24 @@ Both commands read the same catalog as `byte-stack assets`. A file that it can't
 
 When `write` skips a tracked steering file (because it is a symlink, is not a regular file, is missing from the worktree, or cannot be read), `write` reports each skipped repo-relative path in `skipped_steering_files` (JSON) and in a sanitized warning line (text) without failing the write.
 
-## Preview, approval, and write flow
+## `write` input, output, and exit codes
 
-1. Run `inventory` (compact JSON by default; pass `--pretty` for indented output; script files emit at most one comment/docstring summary signal).
-2. Preview every candidate without touching disk:
-   ```sh
-   sh "<extract-assets directory>/bin/launch.sh" byte-stack extract-assets write --stdin --dry-run --json <<'EOF'
-   { ... }
-   EOF
-   ```
-   All CLI output (stdout JSON, text mode, diffs, and stderr diagnostics) passes through one output sanitizer that redacts secrets, home paths, and whole-path repository-root prefixes. Invalid references (e.g., conflicting frontmatter/body triggers) and ancestor/descendant target collisions fail at preflight before any file is written.
-3. Present each candidate's `id`, `category`, `provenance`, `verdict`, `reason`, `similar_to`, and unified diff.
-4. Ask the user which IDs to write (and confirm any `--update`, `--override-bundled`, `--allow-duplicate`, or `--force` flags).
-5. Write only approved IDs:
-   ```sh
-   sh "<extract-assets directory>/bin/launch.sh" byte-stack extract-assets write --stdin --approve <id> --json <<'EOF'
-   { ... }
-   EOF
-   ```
-   Creates use no-clobber links (a hard link, or on filesystems without hard links an exclusive empty file that a rename then fills). Both `byte-stack extract-assets` and `byte-stack capture-playbook` hold an advisory `flock` lock on the target's parent directory (with no sidecar file) across the final check and the rename, so concurrent `byte-stack` writes serialize and return a conflict instead of overwriting each other. Because `flock` is advisory and unavailable on non-POSIX hosts, an external non-cooperating edit right before the rename can be lost; `--force <id>` is the user's approval to replace the file. Writes are atomic per file; an unexpected I/O error mid-run can leave earlier files written.
-6. Check exit codes: `0` ok, `1` invalid candidates or colliding targets (nothing written), `2` Git/path/symlink/`bmode` diagnostic (nothing written on preflight failure), `3` conflict on one or more IDs (conflicting IDs skipped; diff shown).
+`SKILL.md` Steps 5 and 6 give the preview, approval, and write order. Pass the envelope to `write --stdin` in a quoted heredoc, so that the shell does not expand it:
+
+```sh
+sh "<extract-assets directory>/bin/launch.sh" byte-stack extract-assets write --stdin --dry-run --json <<'EOF'
+{ ... }
+EOF
+```
+
+- `--json` prints one result for each candidate. After a write, the result also holds the validation and discovery fields that `SKILL.md` Step 6 lists.
+- All output is sanitized. It redacts secrets, home paths, and the repository root.
+- Creates are no-clobber, and each file write is atomic. Concurrent `byte-stack` writes to the same file report a conflict. An edit that another program makes during the write can be lost.
+- An unexpected I/O error during a run can leave earlier files written.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Every requested ID was written or was already identical, or the preview found no conflict. |
+| `1` | A candidate is invalid, an ID is unknown, `--approve` is missing without `--dry-run`, or targets collide. Nothing was written. |
+| `2` | A Git, path, symlink, or `bmode` check failed, or a check after the write failed. A failure before the first write leaves nothing written. |
+| `3` | At least one ID has a conflict. `write` skipped the conflicting IDs and shows their diffs. |

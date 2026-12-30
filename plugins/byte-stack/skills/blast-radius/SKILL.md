@@ -1,6 +1,6 @@
 ---
 name: blast-radius
-description: "Find what a change could break somewhere else before it ships, beyond the diff, and prove the one fact it's safe because of by running real code instead of writing it up. Use for 'blast radius of X', 'what could this break', before merging a change you don't fully trust, or when filling in a PR's Blast Radius line."
+description: "Find what a change could break beyond the diff and prove it safe with real code. Use for 'blast radius of X', 'what could this break', before merging, or a PR's Blast Radius."
 disable-model-invocation: false
 ---
 
