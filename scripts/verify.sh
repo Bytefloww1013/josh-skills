@@ -14,6 +14,9 @@
 # Left out: tests/check_byte_stack_claude_live.py. It spends model turns, so run it by hand.
 set -euo pipefail
 
+# Git sets these for its own hooks, where they would point this script and its checks at another repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
 # CDPATH is cleared so that `cd` can't land in another folder that also holds `scripts/`.
 CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
