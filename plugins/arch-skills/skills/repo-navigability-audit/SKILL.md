@@ -1,6 +1,7 @@
 ---
 name: repo-navigability-audit
-description: Audits how easily people and coding agents find, understand and extend code in a repo, and returns a scored report with ranked fixes and an AGENTS.md draft. Use to audit a repo's structure, make it agent-ready, or set up AGENTS.md or CLAUDE.md.
+description: "Audit how easily people and agents find and extend code in a repo. Use when asked to make a repo agent-ready, or to set up AGENTS.md or CLAUDE.md."
+disable-model-invocation: false
 ---
 
 # Repo Navigability Audit

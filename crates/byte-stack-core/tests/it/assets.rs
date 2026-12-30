@@ -8,11 +8,11 @@ use std::time::SystemTime;
 
 use byte_stack_core::assets::{
     CheckRequest, DriftReport, Hosts, InstallHost, Kind, Manifest, Owner, RecordRequest, Recorded,
-    Source, WriteStatus, byte_stack_pins, cache_path_components, catalog, check_drift,
+    Scalar, Source, WriteStatus, byte_stack_pins, cache_path_components, catalog, check_drift,
     collect_skill_hashes, diff_hashes, expand_playbook, find_pinned_cache_matches, is_capture_key,
-    parse_frontmatter, parse_markdown, parse_skill_list, plan_write, plugin_source_dir,
-    record_manifest, render_playbook, resolve, scan_paths, unified_diff, validate_payload,
-    validate_playbook_text, version_sort_key,
+    parse_frontmatter, parse_markdown, parse_scalar, parse_skill_list, plan_write,
+    plugin_source_dir, record_manifest, render_playbook, resolve, scan_paths, unified_diff,
+    validate_payload, validate_playbook_text, version_sort_key,
 };
 use byte_stack_core::fs_safe::AssetError;
 use byte_stack_core::git::Git;
@@ -78,8 +78,8 @@ impl World {
             "---\nname: how\n---\n# How\n\nHow text.\n",
         );
         self.0.write(
-            &format!("{root}/skills/principle-a/SKILL.md"),
-            "---\nname: a\n---\n# A\n\nRule text.\n",
+            &format!("{root}/skills/bmode/references/principles/principle-a.md"),
+            "---\nuse-when: Now.\n---\n# A\n\nRule text.\n",
         );
         let skill = format!("{root}/skills/bmode");
         self.0.write(&format!("{skill}/SKILL.md"), "# bmode\n");
@@ -281,6 +281,149 @@ fn frontmatter_is_flat_and_closed() {
 }
 
 #[test]
+fn a_scalar_is_one_value_on_one_line() {
+    for (value, text) in [
+        ("", ""),
+        ("# note", ""),
+        ("Sort files.", "Sort files."),
+        ("Sort files. # note", "Sort files."),
+        ("Sort files.\t# note", "Sort files."),
+        ("issue#12 and C#", "issue#12 and C#"),
+        ("it''s \"so\" 'odd' a:b -x", "it''s \"so\" 'odd' a:b -x"),
+        ("''", ""),
+        ("''''", "'"),
+        ("'it''s #1: C:\\n'", "it's #1: C:\\n"),
+        ("'Sort ''all'' # files' # don't", "Sort 'all' # files"),
+        ("\"\"", ""),
+        ("\"Fix #1: all\" # say \"when\"", "Fix #1: all"),
+        ("\"Fix all\"\t#", "Fix all"),
+        (r#""a \"b\" \\" # \"#, "a \"b\" \\"),
+        (r#""\x41\u00e9\U0001F600\uD83D\uDE00""#, "Aé😀😀"),
+        (
+            r#""\0\a\b\t\n\v\f\r\e\ \/\N\_\L\P""#,
+            "\0\x07\x08\t\n\x0b\x0c\r\x1b /\u{85}\u{a0}\u{2028}\u{2029}",
+        ),
+        ("\"a\tb\\\tc\"", "a\tb\tc"),
+    ] {
+        let found = parse_scalar(value);
+        assert_eq!(found.as_ref().map(Scalar::as_str), Ok(text), "{value}");
+    }
+    for value in [
+        "\"",
+        "'",
+        "\"no end",
+        "'no end",
+        "'it''s",
+        "'it''",
+        "\"no end\\\"",
+        "\"no end\\",
+        "\"no end # note",
+        "\"a\" b",
+        "\"a\"# note",
+        "'a' b",
+        "'a'# note",
+        r#""\q""#,
+        r#""\x4""#,
+        r#""\x+4""#,
+        r#""\xé""#,
+        r#""\uD83D""#,
+        r#""\uD83Dx""#,
+        r#""\uD83D\u0041""#,
+        r#""\uDE00""#,
+        r#""\U00110000""#,
+        "\"a\u{1}b\"",
+        "|",
+        ">-",
+        "[a, b]",
+        "{a: b}",
+        "&a b",
+        "*a",
+        "!!str a",
+        "@a",
+        "`a`",
+        "%a",
+        "- a",
+        "? a",
+        "a: b",
+        "a:",
+    ] {
+        assert!(parse_scalar(value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn a_repo_playbook_can_hold_a_value_that_yaml_refuses() {
+    let world = World::new();
+    let bmode = world.install(".claude", OLD, "rule");
+    let owner = Owner::new(&bmode, &bmode);
+    let repo = world.at("repo");
+    let hosts = world.hosts();
+    let load = |key: &str, value: &str| {
+        let other = if key == "use-when" {
+            ""
+        } else {
+            "use-when: Now.\n"
+        };
+        world.0.write(
+            "repo/.byte-stack/playbooks/p.md",
+            format!("---\n{other}{key}: {value}\n---\n# P\n"),
+        );
+        let list = catalog(hosts.git(), Some(&repo), Kind::Playbooks, &owner, None).unwrap();
+        let trigger = list.entries.get("p.md").map(|entry| entry.trigger.clone());
+        let expansion = expand_playbook(&hosts, &repo, "p", &owner, &repo);
+        assert_eq!(trigger.is_some(), expansion.is_ok(), "{key}: {value}");
+        trigger
+    };
+    for value in [
+        "Deploy: ship the app",
+        "Deploy:",
+        "`deploy` the app",
+        "@team deploys",
+        ", deploy",
+        "] deploy",
+        "} deploy",
+        "% deploy",
+        "* deploy",
+        "! deploy",
+        "& deploy",
+        "> deploy",
+        ">-",
+        "|",
+        "- deploy",
+        "? deploy",
+        "[deploy, ship]",
+        "{deploy: ship}",
+        "Deploy the app # note",
+        "# note",
+    ] {
+        for key in ["description", "trigger"] {
+            assert_eq!(load(key, value).as_deref(), Some("Now."), "{key}: {value}");
+        }
+        assert_eq!(load("use-when", value).as_deref(), Some(value));
+    }
+    for (value, text) in [
+        ("'it's'", "it's"),
+        ("'''", "'"),
+        ("''\t#''", "'\t#'"),
+        ("'a' # it's'", "a' # it's"),
+        ("'it''s' # note", "it's"),
+        ("\"Deploy: \\u00e9\" # note", "Deploy: é"),
+    ] {
+        assert_eq!(load("use-when", value).as_deref(), Some(text));
+    }
+    for value in [
+        "'",
+        "'no end",
+        "\"no end",
+        "\"a\" b",
+        r#""\x41""#,
+        "\"a\tb\"",
+    ] {
+        assert_eq!(load("description", value), None, "{value}");
+    }
+}
+
+#[test]
 fn skill_names_are_plain_slugs() {
     let list = parse_skill_list("how, arch-skills:review").unwrap();
     assert_eq!(
@@ -321,6 +464,50 @@ fn a_playbook_expands_to_its_skills() {
     playbook("../how");
     expand("p").unwrap_err();
     assert!(expand("absent").unwrap().is_none());
+}
+
+#[test]
+fn a_principle_is_a_reference_card_that_a_repo_can_override() {
+    let world = World::new();
+    let bmode = world.install(".claude", OLD, "rule");
+    world.register_version(OLD);
+    let owner = Owner::new(&bmode, &bmode);
+    let repo = world.at("repo");
+    let expand = |names: &str| {
+        world.0.write(
+            "repo/.byte-stack/playbooks/p.md",
+            format!("---\nuse-when: Now.\nprinciples: {names}\n---\n# P\n"),
+        );
+        expand_playbook(&world.hosts(), &repo, "p", &owner, &repo).map(Option::unwrap)
+    };
+    let bundled = bmode.join("references/principles/principle-a.md");
+
+    // Only the card counts: a skill folder of the same name is not a principle.
+    world.0.write(
+        &format!("home/.claude/{}/skills/principle-b/SKILL.md", pin(OLD)),
+        "# B\n\nSkill text.\n",
+    );
+    let expansion = expand("principle-a, byte-stack:principle-a, principle-b, other:principle-a");
+    let expansion = expansion.unwrap();
+    let paths: Vec<_> = expansion.skills.iter().map(|it| it.path.clone()).collect();
+    assert_eq!(paths, [Some(bundled.clone()), Some(bundled), None, None]);
+    let text = expansion.inline(u64::MAX).unwrap();
+    assert!(text.contains("Rule text.") && !text.contains("use-when: Now.\n---\n# A"));
+    assert!(!text.contains("Skill text."));
+
+    let card = world.0.write(
+        "repo/.byte-stack/references/principles/principle-a.md",
+        "# A\n\nRepo rule.\n",
+    );
+    let expansion = expand("principle-a").unwrap();
+    assert_eq!(expansion.skills[0].path.as_deref(), Some(card.as_path()));
+    let text = expansion.inline(u64::MAX).unwrap();
+    assert!(text.contains("Repo rule.") && !text.contains("Rule text."));
+
+    // A broken override is an error. The bundled card never hides it.
+    fs::remove_file(&card).unwrap();
+    symlink(world.at("repo/x"), &card).unwrap();
+    expand("principle-a").unwrap_err();
 }
 
 #[test]

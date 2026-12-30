@@ -1,0 +1,7 @@
+interface:
+  display_name: "Chase Card Ingest"
+  short_description: "Turn a Chase workbook into a bill-import CSV"
+  default_prompt: "Turn this Chase workbook into a bill-import CSV."
+
+policy:
+  allow_implicit_invocation: true

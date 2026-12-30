@@ -1,6 +1,7 @@
 ---
 name: byte-handoff
-description: Write a short, bullet-only handoff to ./handoff/handoff-<timestamp>.md and commit it unless gitignored. Use when you pause a coding session before a break, when a HANDOFF REQUIRED notice appears, when context is nearly full, or when asked for a handoff. Not for resuming earlier work (use session-pickup).
+description: "Write a short handoff for the next coding session. Use when a HANDOFF REQUIRED notice fires, context is nearly full, or you pause. Not for resuming work (use session-pickup)."
+disable-model-invocation: false
 ---
 
 # byte-handoff

@@ -176,7 +176,8 @@ class AccessibilityAuditSkillTests(unittest.TestCase):
     def test_skill_frontmatter_is_portable_and_minimal(self):
         self.assertTrue(SKILL_MD.is_file())
         meta, body = parse_skill_frontmatter(SKILL_MD.read_text(encoding="utf-8"), str(SKILL_MD))
-        self.assertEqual(set(meta.keys()), {"name", "description"})
+        self.assertEqual(set(meta.keys()), {"name", "description", "disable-model-invocation"})
+        self.assertIs(meta["disable-model-invocation"], False)
         self.assertEqual(meta["name"], "accessibility-audit")
         desc = str(meta["description"])
         self.assertIn("Not for", desc)

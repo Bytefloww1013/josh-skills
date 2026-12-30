@@ -1,10 +1,13 @@
 ---
 name: docs-review
-description: Verify documentation claims against their owning code, refute unsupported findings and report actionable drift for a change or a full directory.
+description: "Check documentation claims against the code and report drift. Use when the user asks to review docs, or when a change may make docs stale."
+disable-model-invocation: false
 argument-hint: "pr [<PR number>] | full [<folder>] [--base <ref>] [--no-post]"
 ---
 
 # Review docs
+
+If the repo has its own `byte-docs-review` skill, use that one there: it knows the repo's layout and rules. This skill is the portable version for every other repo.
 
 Resolve this skill's named assets from the target worktree. For example, for `references/KEY`, use `.byte-stack/references/docs-review/KEY` before the bundled `references/KEY`; use the same rule for workflows and scripts. With bmode installed, run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --owner "<this skill directory>" resolve references KEY`. For a standalone install, use `git rev-parse --show-toplevel` and check the same paths with the host's file tools. Use the bundle outside Git. For a missing optional asset continue; report unreadable, empty or symlinked overrides. Accept only relative keys within the asset directory. Inspect scripts before authorized use.
 

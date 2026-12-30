@@ -1,2 +1,7 @@
+interface:
+  display_name: "Correct"
+  short_description: "Make repeated agent mistakes impossible"
+  default_prompt: "Use $correct to find repeated mistakes in this repo and prevent them."
+
 policy:
   allow_implicit_invocation: false

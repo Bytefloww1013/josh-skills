@@ -1,0 +1,7 @@
+interface:
+  display_name: "PR Erosion Check"
+  short_description: "Check a diff for architecture erosion"
+  default_prompt: "Use $pr-erosion-check to review this branch before I merge it."
+
+policy:
+  allow_implicit_invocation: true

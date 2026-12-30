@@ -1,0 +1,7 @@
+interface:
+  display_name: "User Flow Mapper"
+  short_description: "Map a user's journey through an app"
+  default_prompt: "Use $user-flow-mapper to map this user flow."
+
+policy:
+  allow_implicit_invocation: true

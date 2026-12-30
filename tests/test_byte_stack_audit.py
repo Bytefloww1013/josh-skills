@@ -10,12 +10,24 @@ import subprocess
 import tempfile
 import unittest
 
+from test_byte_stack_routing import host_program
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/audit"
 LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
-[PROGRAM] = LAUNCH.parent.glob("*/byte-stack")
 AGENTS_DIR = PLUGIN / "agents"
+DOCS_REVIEW_LINES = (PLUGIN / "skills/docs-review/SKILL.md").read_text(encoding="utf-8").splitlines()
+
+
+def docs_review_line(quote: str) -> int:
+    """Return the number of the only line of docs-review that holds a quote."""
+    (line,) = [number for number, text in enumerate(DOCS_REVIEW_LINES, 1) if quote in text]
+    return line
+
+
+REFUTER_LINE = docs_review_line("Give an independent refuter the quotes and locations")
+POST_LINE = docs_review_line("Honor `--no-post` and omit empty reports from the tracker.")
 BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n"
 
 
@@ -44,7 +56,7 @@ def run_audit(launch: Path, *args: str, path: Path | None = None) -> subprocess.
         ["/bin/sh", str(launch), "byte-stack", "audit", *args],
         capture_output=True,
         text=True,
-        env={**os.environ, "BYTE_STACK_BIN": str(PROGRAM), "PATH": str(path or os.environ["PATH"])},
+        env={**os.environ, "BYTE_STACK_BIN": str(host_program()), "PATH": str(path or os.environ["PATH"])},
         check=False,
     )
 
@@ -191,11 +203,10 @@ class AuditContractTests(unittest.TestCase):
             self.assertIn(token, hint)
 
         desc = meta.get("description", "")
-        self.assertIn("/audit", desc)
+        self.assertTrue(desc.endswith("Manual only (/audit)."), desc)
+        self.assertNotRegex(desc, r"(?i)\buse (?:when|for|to|on)\b")
         self.assertRegex(desc, r"\bNot for\b")
-        self.assertIn("sharpen", desc)
         self.assertIn("docs-review", desc)
-        self.assertIn("/bmode eval", desc)
         self.assertIn("Only the user starts", body)
         self.assertIn("playbooks/eval.md", body)
         self.assertIn("references/plugin-evals.md", body)
@@ -466,9 +477,23 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         self.assertTrue(any(sev == "Low" and "byte-stack:ghost" in prob for sev, prob in dangling))
 
         size_probs = [f["problem"] for f in findings if f["kind"] == "size"]
-        self.assertTrue(any("1024" in p for p in size_probs))
+        self.assertTrue(any("1050 characters (limit 250)" in p for p in size_probs))
         self.assertTrue(any("500" in p for p in size_probs))
         self.assertTrue(any("111 lines" in p or "no contents list" in p for p in size_probs))
+
+        invocation = {(f["severity"], f["path"], f["problem"]) for f in findings if f["kind"] == "invocation"}
+        self.assertEqual({severity for severity, _, _ in invocation}, {"Low"})
+        for path, part in (
+            ("skills/alpha/SKILL.md", "does not set `disable-model-invocation`"),
+            ("skills/alpha/SKILL.md", "has no `agents/openai.yaml`"),
+            ("skills/audit/agents/openai.yaml", "has no `interface` block"),
+            ("skills/audit/SKILL.md", "does not end with `Manual only (/audit).`"),
+            ("skills/bmode/SKILL.md", "does not end with `Manual only (/bmode).`"),
+        ):
+            with self.subTest(path=path, part=part):
+                self.assertTrue(any(where == path and part in problem for _, where, problem in invocation), invocation)
+        self.assertEqual(data["model_invocable_description_chars"], 1050)
+        self.assertGreater(data["total_description_chars"], 1050)
 
     def test_real_plugin_plan_full_is_deterministic_balanced_and_relative(self):
         d1 = self.tmp / "full-1"
@@ -623,11 +648,18 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
     def test_playbook_mode_static_checks_scoped_to_playbook_and_bmode_skill(self):
         _repo, plugin = build_synthetic_plugin(self.tmp / "pbsyn", source_mode=False)
         (plugin / "skills/bmode/references/orphan-shared.md").write_text("# Orphan\n", encoding="utf-8")
+        cards = plugin / "skills/bmode/references/principles"
+        cards.mkdir()
+        (cards / "principle-real.md").write_text("# Real\n", encoding="utf-8")
+        # A skill folder with the name of a principle is not a card.
+        (plugin / "skills/principle-ghost").mkdir()
+        (plugin / "skills/principle-ghost/SKILL.md").write_text("# Ghost\n", encoding="utf-8")
         (plugin / "skills/bmode/scripts").mkdir(parents=True)
         (plugin / "skills/bmode/scripts/orphan_script.py").write_text("print('orphan')\n", encoding="utf-8")
         (plugin / "skills/bmode/playbooks/feature.md").write_text(
             "---\n"
             "skills: alpha, ghost-fm\n"
+            "principles: principle-real, principle-ghost\n"
             "optional-companions: ghost-opt, arch-skills:something\n"
             "---\n\n"
             "# Feature\n\n"
@@ -662,6 +694,8 @@ class AuditInvocationAndStaticTests(unittest.TestCase):
         self.assertTrue(any(p == pb_path and sev == "Low" and "byte-stack:ghost" in prob for p, sev, prob in dangling))
         self.assertTrue(any(p == pb_path and sev == "Low" and "ghost-fm" in prob for p, sev, prob in dangling))
         self.assertTrue(any(p == pb_path and sev == "Info" and "ghost-opt" in prob for p, sev, prob in dangling))
+        self.assertIn((pb_path, "Low", "Declared principle `principle-ghost` is not bundled."), dangling)
+        self.assertFalse(any("principle-real" in prob for _, _, prob in dangling))
 
         report_md = (run_dir / "report.md").read_text(encoding="utf-8")
         coverage = section_text(report_md, "Coverage and passes not run")
@@ -722,7 +756,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "low",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": valid_quote,
                         "claim": "Low duplicate claim.",
                         "proposed": "Fix step 3.",
@@ -733,7 +767,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Medium",
                         "confidence": "high",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": valid_quote,
                         "claim": "Second duplicate claim.",
                         "proposed": "Name refuter brief in step 3.",
@@ -755,7 +789,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "medium",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 15,
+                        "line": POST_LINE,
                         "quote": "Honor `--no-post` and omit empty reports from the tracker.",
                         "claim": "Will be refuted.",
                         "proposed": "Remove --no-post sentence.",
@@ -783,8 +817,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
                 "status": "COMPLETE",
                 "inline": False,
                 "verdicts": [
-                    {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "No brief path named."},
-                    {"id": "J-03", "verdict": "refuted", "where": "skills/docs-review/SKILL.md:15", "evidence": "Matches argument-hint."},
+                    {"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "No brief path named."},
+                    {"id": "J-03", "verdict": "refuted", "where": f"skills/docs-review/SKILL.md:{POST_LINE}", "evidence": "Matches argument-hint."},
                 ],
             }),
             encoding="utf-8",
@@ -922,7 +956,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "High",
                         "confidence": "high",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": "NOT IN FILE",
                         "claim": "bad high",
                         "proposed": "p1",
@@ -933,7 +967,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "low",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": "Give an independent refuter the quotes and locations",
                         "claim": "good low",
                         "proposed": "p2",
@@ -1045,7 +1079,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             ("blast-radius", True, ("pr85-fires", "pr87-fires"), "$12.00"),
             ("architect", True, ("pr35-fires", "pr95-fires"), "$12.00"),
             ("unslop", False, (), ""),
-            ("principle-type-system-discipline", False, (), ""),
+            ("docs-review", False, (), ""),
         )
         for skill_name, reachable, expected_cases, expected_cost in cases:
             with self.subTest(skill=skill_name):
@@ -1078,7 +1112,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "medium",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": "Give an independent refuter the quotes and locations",
                         "claim": "c1",
                         "proposed": "p1",
@@ -1089,7 +1123,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "medium",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 15,
+                        "line": POST_LINE,
                         "quote": "Honor `--no-post` and omit empty reports from the tracker.",
                         "claim": "c2",
                         "proposed": "p2",
@@ -1102,17 +1136,17 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(LAUNCH, "report", str(run_dir)).returncode, 0)
         bad_payloads = {
             "missing": [
-                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
+                {"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "ok"},
             ],
             "extra": [
-                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
-                {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+                {"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "ok"},
+                {"id": "J-02", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{POST_LINE}", "evidence": "ok"},
                 {"id": "J-99", "verdict": "refuted", "where": "skills/docs-review/SKILL.md:1", "evidence": "extra"},
             ],
             "duplicate": [
-                {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
-                {"id": "J-01", "verdict": "refuted", "where": "skills/docs-review/SKILL.md:14", "evidence": "dup"},
-                {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+                {"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "ok"},
+                {"id": "J-01", "verdict": "refuted", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "dup"},
+                {"id": "J-02", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{POST_LINE}", "evidence": "ok"},
             ],
         }
         for label, verdicts in bad_payloads.items():
@@ -1181,7 +1215,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Low",
                         "confidence": "medium",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 14,
+                        "line": REFUTER_LINE,
                         "quote": "Give an independent refuter the quotes and locations",
                         "claim": "actionable item",
                         "proposed": "Name the brief.",
@@ -1192,7 +1226,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                         "severity": "Info",
                         "confidence": "low",
                         "path": "skills/docs-review/SKILL.md",
-                        "line": 15,
+                        "line": POST_LINE,
                         "quote": "Honor `--no-post` and omit empty reports from the tracker.",
                         "claim": "no proposal item",
                         "proposed": "",
@@ -1221,8 +1255,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
                 "status": "COMPLETE",
                 "inline": False,
                 "verdicts": [
-                    {"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"},
-                    {"id": "J-02", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:15", "evidence": "ok"},
+                    {"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "ok"},
+                    {"id": "J-02", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{POST_LINE}", "evidence": "ok"},
                 ],
             }),
             encoding="utf-8",
@@ -1912,7 +1946,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
                     "severity": "Low",
                     "confidence": "medium",
                     "path": "skills/docs-review/SKILL.md",
-                    "line": 14,
+                    "line": REFUTER_LINE,
                     "quote": "Give an independent refuter the quotes and locations",
                     "claim": "c1",
                     "proposed": "p1",
@@ -1927,7 +1961,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
             json.dumps({
                 "status": "COMPLETE",
                 "inline": False,
-                "verdicts": [{"id": "J-01", "verdict": "upheld", "where": "skills/docs-review/SKILL.md:14", "evidence": "ok"}],
+                "verdicts": [{"id": "J-01", "verdict": "upheld", "where": f"skills/docs-review/SKILL.md:{REFUTER_LINE}", "evidence": "ok"}],
             }),
             encoding="utf-8",
         )

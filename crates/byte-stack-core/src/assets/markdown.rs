@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use crate::rx::{is_printable, lines, strip};
 use crate::safety::FixedError;
 
+use super::scalar::{BadScalar, Scalar, parse_scalar};
+
 /// A folder of assets in a skill or a repo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -143,7 +145,7 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         if !is_slug(key) {
             return Err(FixedError::new("invalid frontmatter key"));
         }
-        let value = scalar(strip(value)).ok_or(FixedError::new("invalid frontmatter string"))?;
+        let value = flat_value(value).ok_or(FixedError::new("invalid frontmatter string"))?;
         if meta.insert(key.to_owned(), value).is_some() {
             return Err(FixedError::new("duplicate frontmatter key"));
         }
@@ -154,15 +156,23 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
     })
 }
 
-/// Reads one value. `None` means a quoted text without its end or with a bad escape.
-fn scalar(value: &str) -> Option<String> {
-    if value.starts_with('"') {
-        return serde_json::from_str(value).ok();
+/// Reads one value. `None` means a broken quoted text.
+///
+/// Repos write these files, and no reader ever asked them for strict YAML. So a value without quotes keeps all its text,
+/// also a ` # note`, a value between two `'` can hold a lone `'`, and only the escapes of JSON work between two `"`.
+fn flat_value(value: &str) -> Option<String> {
+    let value = strip(value);
+    if let Some(text) = value
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        return Some(text.replace("''", "'"));
     }
-    let Some(rest) = value.strip_prefix('\'') else {
-        return Some(value.to_owned());
-    };
-    Some(rest.strip_suffix('\'')?.replace("''", "'"))
+    match parse_scalar(value) {
+        Ok(Scalar::Plain(_)) | Err(BadScalar::NotPlain) => Some(value.to_owned()),
+        Ok(Scalar::Quoted(text)) => Some(text),
+        Ok(Scalar::YamlQuoted(_)) | Err(BadScalar::Broken) => None,
+    }
 }
 
 /// Matches `[a-z0-9][a-z0-9-]*`, the form of a frontmatter key, a plugin name and a skill name.

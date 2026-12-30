@@ -1,0 +1,7 @@
+interface:
+  display_name: "Sharpen"
+  short_description: "Compress and deepen a prompt or skill file"
+  default_prompt: "Use $sharpen to tighten this prompt."
+
+policy:
+  allow_implicit_invocation: true

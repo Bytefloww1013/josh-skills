@@ -1,6 +1,7 @@
 ---
 name: security-hardening
-description: "Apply implementation-time security hardening for trust-boundary threat modeling, derived-path destructive checks, SSRF DNS and redirect controls, and lockfile install-script gating. Use when writing code that crosses privilege boundaries, deletes or overwrites derived paths, fetches remote URLs, or changes dependencies. Not for diff security review (use `review-team` and its security-abuse reviewer) or boundary input validation (use `principle-boundary-discipline`)."
+description: "Harden code at trust boundaries: threat modeling, SSRF, derived-path deletes and install scripts. Use when code fetches URLs, deletes paths or changes dependencies."
+disable-model-invocation: false
 ---
 
 # Security hardening

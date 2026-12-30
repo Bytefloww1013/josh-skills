@@ -1,2 +1,7 @@
+interface:
+  display_name: "Catch Up"
+  short_description: "Resume an old thread or clear it out"
+  default_prompt: "Use $catch-up to help me resume or drop this thread."
+
 policy:
   allow_implicit_invocation: false

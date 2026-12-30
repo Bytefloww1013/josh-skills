@@ -1,0 +1,7 @@
+interface:
+  display_name: "Architect"
+  short_description: "Compare two designs and pick the better one"
+  default_prompt: "Use $architect to plan this change before I build it."
+
+policy:
+  allow_implicit_invocation: false

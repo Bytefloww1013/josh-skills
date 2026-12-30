@@ -1,13 +1,14 @@
 ---
 name: file-pr
-description: File a concise pull request. Use when the user asks to file, open, or create a PR.
+description: "Write and file a concise pull request. Use when the user asks to file, open, create, make, or draft a PR or pull request."
 disable-model-invocation: false
 ---
 
 # File PR
 
-Run inside `/bmode opening-a-pr`. The playbook handles `review-loop`, repo
-checks and claims. You write the title and body.
+This skill works on its own: check the branch, write the title and body, and file
+the PR. When bmode's `opening-a-pr` playbook runs it, the playbook handles
+`review-loop`, repo checks and claims. On its own, run the repo's checks first.
 
 Before filing, check whether a PR for this branch already exists. Review the
 diff locally against the base branch (usually `origin/main`) to make sure its

@@ -1,6 +1,7 @@
 ---
 name: "bphs-ingest-cc"
-description: "Turn a BPHS Chase credit-card workbook (Transactions + Accounts tabs) into a Chase Bank bill-import CSV (Bill Numbers CHS-#####), totals per short-code and program 600-611. Use on bphs-ingest-cc, Chase statement, credit card bill."
+description: "Turn a Chase credit-card workbook into a Chase Bank bill-import CSV with totals per program. Use when given a Chase statement or credit card bill."
+disable-model-invocation: false
 ---
 
 # BPHS Ingest CC (Chase)

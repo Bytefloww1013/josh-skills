@@ -1,0 +1,7 @@
+interface:
+  display_name: "Accessibility Audit"
+  short_description: "Run a live WCAG 2.2 AA audit on a page"
+  default_prompt: "Use $accessibility-audit to audit this URL."
+
+policy:
+  allow_implicit_invocation: true

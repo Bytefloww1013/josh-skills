@@ -1,8 +1,8 @@
 ---
 name: gen-issue
-description: Create a GitHub issue in the current repo with the gh CLI - a typed, verb-first title, a concise Markdown body (Why, Requirements, Changes, General Steps, Definition of Done, References) and fitting existing labels. Use when the user asks to file, open or create a GitHub issue, or to turn a request into one.
-argument-hint: "[--grill] <what the issue is about>"
+description: "File, open, create, or make a GitHub issue or ticket with gh. Use when the user asks for one, or to turn a request into an issue with requirements and labels."
 disable-model-invocation: false
+argument-hint: "[--grill] <what the issue is about>"
 ---
 
 # /byte-stack:gen-issue

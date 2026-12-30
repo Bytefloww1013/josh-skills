@@ -569,18 +569,18 @@ pub(super) fn is_hidden_asset(name: &str) -> bool {
     name.starts_with('.') || name == "__pycache__"
 }
 
-/// One skill that a playbook names.
+/// One skill or principle that a playbook names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expanded {
     /// The frontmatter field, one of [`EXPAND_SECTIONS`].
     pub section: &'static str,
-    /// The skill as the playbook names it.
+    /// The skill or principle as the playbook names it.
     pub skill: SkillRef,
-    /// Its installed `SKILL.md`, or `None` when it is missing.
+    /// Its installed `SKILL.md`, or the reference card of a principle. `None` means that it is missing.
     pub path: Option<PathBuf>,
 }
 
-/// A playbook with the skills it names.
+/// A playbook with the skills and principles it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expansion {
     /// Where the playbook comes from.
@@ -589,7 +589,7 @@ pub struct Expansion {
     pub path: PathBuf,
     /// The playbook's text.
     pub content: String,
-    /// The skills, in the order of [`EXPAND_SECTIONS`].
+    /// The skills and principles, in the order of [`EXPAND_SECTIONS`].
     pub skills: Vec<Expanded>,
 }
 
@@ -623,7 +623,7 @@ impl Expansion {
     }
 }
 
-/// Drops the frontmatter of a skill file. It can hold YAML that is not flat, so nothing in it is read.
+/// Drops the frontmatter of a skill file or a principle card. It can hold YAML that is not flat, so nothing in it is read.
 fn after_frontmatter(text: &str) -> &str {
     text.strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
@@ -632,9 +632,12 @@ fn after_frontmatter(text: &str) -> &str {
 
 /// Finds a playbook and the skills that its frontmatter names. `None` means an unknown key.
 ///
+/// A principle of the owner's own plugin is the reference `principles/<name>`, so a repo can override it.
+///
 /// # Errors
 ///
-/// Returns an [`AssetError`] for a playbook that can't be used or that names a skill badly.
+/// Returns an [`AssetError`] for a playbook that can't be used or that names a skill badly, and for a principle
+/// whose file can't be used.
 pub fn expand_playbook(
     hosts: &Hosts,
     cwd: &Path,
@@ -653,10 +656,17 @@ pub fn expand_playbook(
     for section in EXPAND_SECTIONS {
         let listed = front.get(section).unwrap_or("");
         for skill in parse_skill_list(listed).map_err(invalid)? {
+            let path = if section == "principles" && finder.is_own(&skill) {
+                let key = format!("principles/{}", skill.slug);
+                resolve(hosts.git(), Some(cwd), Kind::References, &key, owner)?
+                    .map(|(_, path)| path)
+            } else {
+                finder.find(&skill)
+            };
             skills.push(Expanded {
                 section,
-                path: finder.find(&skill),
                 skill,
+                path,
             });
         }
     }
@@ -691,14 +701,17 @@ impl<'a> SkillFinder<'a> {
         }
     }
 
+    /// Reports whether a name belongs to the owner's own plugin. Without a plugin root, every name does.
+    fn is_own(&self, skill: &SkillRef) -> bool {
+        skill.plugin.is_none() || self.plugin_root.is_none() || skill.plugin == self.own_plugin
+    }
+
     fn find(&mut self, skill: &SkillRef) -> Option<PathBuf> {
-        let siblings = self.owner.parent()?;
-        let (Some(plugin), Some(plugin_root)) = (&skill.plugin, &self.plugin_root) else {
-            return skill_file(siblings, &skill.slug);
-        };
-        if self.own_plugin.as_ref() == Some(plugin) {
-            return skill_file(siblings, &skill.slug);
+        if self.is_own(skill) {
+            return skill_file(self.owner.parent()?, &skill.slug);
         }
+        let plugin = skill.plugin.as_ref()?;
+        let plugin_root = self.plugin_root.as_ref()?;
         let next_to_it = plugin_root.parent()?.join(plugin);
         if let Some(found) = plugin_skill(&next_to_it, &skill.slug) {
             return Some(found);

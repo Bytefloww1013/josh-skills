@@ -1,0 +1,7 @@
+interface:
+  display_name: "TypeScript Best Practices"
+  short_description: "Apply TypeScript rules for types and tests"
+  default_prompt: "Use $typescript-best-practices to review these TypeScript files."
+
+policy:
+  allow_implicit_invocation: true

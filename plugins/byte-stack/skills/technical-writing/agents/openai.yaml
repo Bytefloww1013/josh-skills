@@ -1,0 +1,7 @@
+interface:
+  display_name: "Technical Writing"
+  short_description: "Write clear docs, issues, PRs and commits"
+  default_prompt: "Use $technical-writing to review this document."
+
+policy:
+  allow_implicit_invocation: true

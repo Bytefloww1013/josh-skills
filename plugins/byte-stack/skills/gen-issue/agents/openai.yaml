@@ -1,0 +1,7 @@
+interface:
+  display_name: "Gen Issue"
+  short_description: "File a structured GitHub issue"
+  default_prompt: "Use $gen-issue to file a GitHub issue for this request."
+
+policy:
+  allow_implicit_invocation: true

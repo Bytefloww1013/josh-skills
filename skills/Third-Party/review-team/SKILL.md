@@ -1,6 +1,7 @@
 ---
 name: review-team
-description: Use when the user asks for a code review by a fleet of specialized reviewer agents, wants multiple independent reviewer perspectives, or asks to run reviewers in single-pass or iterative fix-until-clean mode. Launches focused subagents for correctness, security, architecture, conventions, simplicity, UX, reliability, telemetry, testing, compatibility, and documentation review, plus the repo's own reviewer agents.
+description: "Review code with a fleet of specialized reviewer agents. Use when the user asks for several independent reviewers, in one pass or until the change is clean."
+disable-model-invocation: false
 ---
 
 # Review Team

@@ -1,0 +1,7 @@
+interface:
+  display_name: "In Your Own Words"
+  short_description: "Restate the goal before work starts"
+  default_prompt: "Use $in-your-own-words to restate what I am asking for."
+
+policy:
+  allow_implicit_invocation: true

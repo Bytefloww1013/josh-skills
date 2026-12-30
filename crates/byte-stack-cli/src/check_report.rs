@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::io::ErrorKind;
 
 use byte_stack_core::claims::refuter_problems;
 use byte_stack_core::report::{ReportSpec, check_report, summary_block};
@@ -53,18 +54,18 @@ fn summary(context: &Context, path: &str) -> Result<Outcome, FixedError> {
     })
 }
 
-/// The principles that are installed beside bmode.
+/// The principles that bmode bundles as reference cards. A copy of bmode without the folder has none.
 fn installed_principles(context: &Context) -> Result<BTreeSet<String>, FixedError> {
-    let skills = context
-        .bmode()?
-        .parent()
-        .ok_or(FixedError::new("the bmode skill has no parent folder"))?;
-    Ok(skills
-        .read_dir()
-        .map_err(|error| FixedError::from_io(&error))?
+    let cards = match context.bmode()?.join("references/principles").read_dir() {
+        Ok(cards) => cards,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(FixedError::from_io(&error)),
+    };
+    Ok(cards
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().join("SKILL.md").is_file())
+        .filter(|entry| entry.path().is_file())
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".md").map(str::to_owned))
         .filter(|name| name.starts_with("principle-"))
         .collect())
 }

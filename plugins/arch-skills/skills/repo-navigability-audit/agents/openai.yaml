@@ -1,0 +1,7 @@
+interface:
+  display_name: "Repo Navigability Audit"
+  short_description: "Score how easy a repo is to navigate"
+  default_prompt: "Use $repo-navigability-audit to audit this repository."
+
+policy:
+  allow_implicit_invocation: true

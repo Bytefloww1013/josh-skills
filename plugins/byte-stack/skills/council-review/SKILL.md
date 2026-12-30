@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: "Review code, a plan, an architecture decision, or a feature idea with an independent council and reconcile its evidence. Use only when the user invokes /council-review."
+description: "Review code, a plan, a decision or a feature idea with an independent council. Manual only (/council-review)."
 disable-model-invocation: true
 ---
 
@@ -27,7 +27,7 @@ One council reviews one thing. Pick its kind:
 | Kind | The packet holds |
 | --- | --- |
 | Code | The base and head SHAs, `git diff --stat`, the yardstick, the checks you ran and their results. Seats read the diff themselves. |
-| UI change | Screenshots before and after at each width and account that `references/criteria.md` names, each with its address, plus the code diff. Without that asset, use one phone width, one desktop width and each account type that sees the change, and name them in the packet. Give the absolute PNG paths. |
+| UI change | Screenshots before and after at each width and account that the optional `references/criteria.md` names, each with its address, plus the code diff. Without that asset, use one phone width, one desktop width and each account type that sees the change, and name them in the packet. Give the absolute PNG paths. |
 | Plan | The plan's absolute path or full text, the yardstick and what the plan may not change. |
 | Architecture decision | The options, the constraints, the proposed decision, and how hard it is to undo. Omit the author's argument and self-assessment. |
 | Feature idea | The problem, who it is for, the ideas so far, and the limits on time, data, access, and cost. Omit the author's argument and self-assessment. |

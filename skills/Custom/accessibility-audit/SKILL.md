@@ -1,6 +1,7 @@
 ---
 name: accessibility-audit
-description: "Run live WCAG 2.2 AA accessibility audits against rendered web pages with axe-core and pa11y using a fail-closed script, and track manual keyboard, zoom, contrast, and screen-reader checks separately. Use when auditing a running URL or rendered DOM for WCAG 2.2 AA defects. Not for static UI code review (use `web-design-guidelines`), multi-dimension design audits (use `impeccable`), or PR diff UX review (use `review-team`)."
+description: "Audit a running URL for WCAG 2.2 AA with axe-core and pa11y. Use when auditing a rendered page. Not for UI code (web-design-guidelines), design (impeccable) or PRs (review-team)."
+disable-model-invocation: false
 ---
 
 # Accessibility audit

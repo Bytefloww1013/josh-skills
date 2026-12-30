@@ -1,6 +1,6 @@
 //! The text of `report.md`.
 
-use super::checks::{DESCRIPTION_BUDGET, UNREFERENCED};
+use super::checks::{DESCRIPTION_BUDGET, MODEL_INVOCABLE_BUDGET, UNREFERENCED};
 use super::judgment::{Group, Refuted};
 use super::report::TestLog;
 use super::state::{Applied, Coverage, Finding, Phase, Plan, Severity, Static};
@@ -469,6 +469,10 @@ fn coverage(report: &Report<'_>) -> Vec<String> {
         out.push(format!(
             "- Total description characters: {} across {} skills (budget {DESCRIPTION_BUDGET}).",
             report.checks.description_chars, report.checks.total_skills
+        ));
+        out.push(format!(
+            "- Model-invocable description characters: {} (budget {MODEL_INVOCABLE_BUDGET}).",
+            report.checks.model_invocable_chars
         ));
         let collisions = report.before.map_or(&[][..], |log| &log.collisions);
         if !collisions.is_empty() {

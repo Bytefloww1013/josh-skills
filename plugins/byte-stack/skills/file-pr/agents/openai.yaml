@@ -1,0 +1,7 @@
+interface:
+  display_name: "File PR"
+  short_description: "Write and file a concise pull request"
+  default_prompt: "Use $file-pr to open a pull request for this branch."
+
+policy:
+  allow_implicit_invocation: true

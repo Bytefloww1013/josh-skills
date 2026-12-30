@@ -1,6 +1,6 @@
 ---
 name: technical-writing
-description: "Layered technical-writing standard: Diátaxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use when writing or reviewing any Markdown file (docs, plans, RFCs, READMEs, ADRs, skill docs), issue and PR bodies, or commit messages, or when asked for technical writing, then run unslop on the result. Not for product UI strings, which go through unslop alone."
+description: "Write docs, issue and PR bodies and commit messages to a technical-writing standard. Use when writing or reviewing Markdown, then run unslop. Not for UI strings (use unslop)."
 disable-model-invocation: false
 ---
 

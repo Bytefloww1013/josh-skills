@@ -1,0 +1,7 @@
+interface:
+  display_name: "Review Loop"
+  short_description: "Review and fix a change before you push it"
+  default_prompt: "Use $review-loop to review my changes before I push."
+
+policy:
+  allow_implicit_invocation: true

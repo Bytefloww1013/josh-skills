@@ -1363,7 +1363,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertEqual(by_ref["principle-laziness-protocol"][2], "installed")
         self.assertEqual(
             Path(by_ref["principle-laziness-protocol"][3]),
-            SKILLS / "principle-laziness-protocol/SKILL.md",
+            SKILLS / "bmode/references/principles/principle-laziness-protocol.md",
         )
         self.assertEqual(by_ref["arch-skills:state-machine-audit"][0], "optional-companions")
         self.assertEqual(by_ref["arch-skills:state-machine-audit"][2], "installed")
@@ -1386,7 +1386,13 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertEqual(lines[0], f"bundled\t{self.selective / 'playbooks/refactoring.md'}")
         rows = [line.split("\t") for line in lines[1:]]
         self.assertTrue(rows)
-        self.assertTrue(all(row[2] == "missing" and len(row) == 3 for row in rows), rows)
+        # bmode bundles the principles. Everything else is another skill, and none is installed beside it.
+        for row in rows:
+            if row[0] == "principles":
+                self.assertEqual(row[2:], ["installed", str(self.selective / f"references/principles/{row[1]}.md")])
+            else:
+                self.assertEqual(row[2:], ["missing"], row)
+        self.assertEqual({row[0] for row in rows}, {"skills", "principles", "optional-companions"})
 
         inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
         self.assertEqual(inv_out.splitlines()[0], f"bundled\t{self.selective / 'playbooks/investigation.md'}")
@@ -1460,9 +1466,23 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertIn("unslop", strict_err)
 
         # A regular file where a sibling skill directory is expected is also reported as missing.
-        (self.selective.parent / "principle-experience-first").write_text("not a dir\n", encoding="utf-8")
-        out_file, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "visual-parity", code=0)
-        self.assertIn("principles\tprinciple-experience-first\tmissing", out_file.splitlines())
+        (self.selective.parent / "how").write_text("not a dir\n", encoding="utf-8")
+        out_file, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "refactoring", code=0)
+        self.assertIn("skills\thow\tmissing", out_file.splitlines())
+
+        # A principle without its card is missing, also when a skill folder has its name.
+        card = self.selective / "references/principles/principle-experience-first.md"
+        card.unlink()
+        old_skill = self.selective.parent / "principle-experience-first"
+        old_skill.mkdir()
+        (old_skill / "SKILL.md").write_text("# Old\n", encoding="utf-8")
+        out_card, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "visual-parity", code=0)
+        self.assertIn("principles\tprinciple-experience-first\tmissing", out_card.splitlines())
+
+        # A symlinked card fails instead of being followed.
+        card.symlink_to(old_skill / "SKILL.md")
+        _, card_err = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "visual-parity", code=2)
+        self.assertIn("symlink in asset path", card_err)
 
         # A symlink in the playbook's own path still exits 2 through resolve.
         outside_pb = self.temp / "outside-pb.md"

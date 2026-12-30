@@ -1,0 +1,7 @@
+interface:
+  display_name: "Session Report"
+  short_description: "Report on Claude Code session usage"
+  default_prompt: "Use $session-report to report on my recent sessions."
+
+policy:
+  allow_implicit_invocation: false

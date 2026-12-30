@@ -6,6 +6,7 @@ mod drift;
 mod installs;
 mod markdown;
 mod pins;
+mod scalar;
 
 pub use capture::{
     ListSpec, PayloadRules, SCHEMA_VERSION, WritePlan, WriteStatus, is_capture_key, plan_write,
@@ -30,3 +31,4 @@ pub use markdown::{
     parse_skill_list, validate_key,
 };
 pub use pins::{PinHit, PinMatch, PinScan, byte_stack_pins, find_pinned_cache_matches, scan_paths};
+pub use scalar::{BadScalar, Scalar, parse_scalar};

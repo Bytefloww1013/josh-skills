@@ -1,6 +1,7 @@
 ---
 name: pr-erosion-check
-description: Checks a PR, branch or diff for architecture erosion, agent shortcuts and scope beyond the linked issue, and returns a merge verdict with file:line findings. Use to review a PR or diff, before a merge, and before a coding agent reports done.
+description: "Check a PR, branch or diff for architecture erosion, agent shortcuts and scope creep. Use before a merge, or before a coding agent reports done."
+disable-model-invocation: false
 ---
 
 # PR Erosion Check

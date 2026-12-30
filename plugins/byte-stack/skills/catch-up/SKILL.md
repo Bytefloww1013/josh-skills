@@ -1,6 +1,6 @@
 ---
 name: catch-up
-description: Get the user back into flow on an old thread, or clear the thread out if the work is no longer needed. Use only when the user invokes /catch-up.
+description: "Get back into flow on an old thread, or clear it out if the work is no longer needed. Manual only (/catch-up)."
 disable-model-invocation: true
 ---
 

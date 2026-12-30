@@ -1,0 +1,7 @@
+interface:
+  display_name: "Docs Review"
+  short_description: "Check docs against the code they describe"
+  default_prompt: "Use $docs-review to check the docs that this change affects."
+
+policy:
+  allow_implicit_invocation: true

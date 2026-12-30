@@ -1,8 +1,8 @@
 ---
 name: typescript-best-practices
-description: TypeScript rules for types, narrowing, boundaries and tests, with examples. Use when writing, editing or reviewing any .ts or .tsx file, or when designing a TypeScript type or signature.
-paths: ["**/*.ts", "**/*.tsx"]
+description: "TypeScript rules for types, narrowing, boundaries and tests. Use when writing, editing or reviewing .ts or .tsx files, or designing a TypeScript type."
 disable-model-invocation: false
+paths: ["**/*.ts", "**/*.tsx"]
 ---
 
 # TypeScript best practices
@@ -10,7 +10,7 @@ disable-model-invocation: false
 Resolve this skill's named assets from the target worktree. For example, for `references/KEY`, use `.byte-stack/references/typescript-best-practices/KEY` before the bundled `references/KEY`; use the same rule for workflows and scripts. With bmode installed, run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --owner "<this skill directory>" resolve references KEY`. For a standalone install, use `git rev-parse --show-toplevel` and check the same paths with the host's file tools. Use the bundle outside Git. For a missing optional asset continue; report unreadable, empty or symlinked overrides. Accept only relative keys within the asset directory. Inspect scripts before authorized use.
 
 
-When installed, load the `byte-stack:principle-type-system-discipline` skill first: it says why these rules exist. Where the repo's lint config, AGENTS.md or directives set a different rule, follow the repo.
+These rules make the compiler reject impossible states, mixed-up primitives and unhandled variants. With bmode installed, `byte-stack assets resolve references principles/<name>` finds the cards named below. `principle-type-system-discipline` gives the reasons for every language. Where the repo's lint config, AGENTS.md or directives set a different rule, follow the repo.
 
 | Rule | Summary |
 |------|---------|
@@ -25,10 +25,10 @@ When installed, load the `byte-stack:principle-type-system-discipline` skill fir
 | Type guards | Must verify the claim. A lying guard is worse than `as` because the bug hides behind a name that says it's safe. Name them `isX` or `hasX`. |
 | Exhaustiveness | Inline `const _exhaustive: never = x;` in default arms so the compiler errors when a new variant is added. |
 | `satisfies` over `as` | Validates the value without widening literal types. |
-| Boundary validation | Parse where data crosses in, into a named domain type. `Record<string, unknown>` (however spelled) stops at that parse. Trust types inside. See the `byte-stack:principle-boundary-discipline` skill. |
+| Boundary validation | Parse where data crosses in, into a named domain type. `Record<string, unknown>` (however spelled) stops at that parse. Trust types inside. See `principle-boundary-discipline`. |
 | Schema-derived types | Reach for `Pick`/`Omit`/`Parameters`/`ReturnType`/`Awaited`/`typeof` before declaring a new interface. |
 | Object args | Pass objects, not positional, so argument order is self-documenting. Skip on hot paths (per-frame render, tokenizers, parsers). |
-| Real tests | Don't mock what you can run. Prefer the framework's real test primitives with leak/disposable checks, and verify UI in a running build. Mock only what you can't run locally. See the `byte-stack:principle-test-behavior-not-implementation` skill. |
+| Real tests | Don't mock what you can run. Prefer the framework's real test primitives with leak/disposable checks, and verify UI in a running build. Mock only what you can't run locally. See `principle-test-behavior-not-implementation`. |
 | Structured telemetry | Prefer structured logger diagnostics with enough context to debug from an id. No `console.log` in shipped code, unless the repo has no logger and its lint rules allow `console`. |
 
 Examples for each rule: [references/patterns.md](references/patterns.md).

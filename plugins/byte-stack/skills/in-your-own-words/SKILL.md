@@ -1,6 +1,7 @@
 ---
 name: in-your-own-words
-description: "Restate in your own words the user's goal and the problem behind it, so they can correct you before work starts. Use for /in-your-own-words, at the start of a plan's first question round, or when a request is large, vague or could be read more than one way. Not for a small, clear task."
+description: "Restate the user's goal and the problem behind it, so they can correct you. Use when a request is large, vague or ambiguous. Not for a small, clear task."
+disable-model-invocation: false
 ---
 
 Restate in your own words what you think the user's goals are and what problem they're trying to solve.

@@ -9,23 +9,26 @@ from collections import Counter
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 CUSTOM_SKILLS = ROOT / "skills/Custom"
+STANDALONE_ROOTS = tuple(sorted(path for path in (ROOT / "skills").iterdir() if path.is_dir()))
 BYTE_STACK_SKILLS = ROOT / "plugins/byte-stack/skills"
 ARCH_SKILLS = ROOT / "plugins/arch-skills/skills"
 BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
-CONTEXT_GUARD_SKILL = BYTE_STACK_SKILLS / "principle-guard-the-context-window/SKILL.md"
+PRINCIPLE_CARDS = BYTE_STACK_SKILLS / "bmode/references/principles"
+CONTEXT_GUARD_CARD = PRINCIPLE_CARDS / "principle-guard-the-context-window.md"
 LAUNCH = BYTE_STACK_SKILLS / "bmode/bin/launch.sh"
-PRINCIPLES_GENERATOR = ROOT / "tests/gen_bmode_principles.py"
 PLUGIN_SKILL_ROOTS = (
     ("byte-stack", BYTE_STACK_SKILLS),
     ("arch-skills", ARCH_SKILLS),
@@ -49,18 +52,22 @@ CONTEXT_GUARD_SIGNALS = re.compile(
 )
 NOT_FOR_BOUNDARY = re.compile(r"\bnot for\b", re.IGNORECASE)
 
+# The most characters for the model-invocable descriptions of all roots together. The audit holds the other limits.
+ALL_ROOTS_MODEL_BUDGET = 4500
+
 EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
+    "architect",
     "audit",
     "bmode",
-    "bro",
+    "byte-swarm",
     "capture-playbook",
     "catch-up",
     "correct",
     "council-review",
     "extract-assets",
+    "figure-it-out",
     "init",
     "issue-queue",
-    "swarm",
 })
 
 # Explicit allowlist of byte-stack skills intentionally not referenced by bmode/SKILL.md,
@@ -68,11 +75,7 @@ EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
 BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
     "audit": "Standalone user-only plugin audit (/audit) invoked directly by the user.",
     "catch-up": "Only the user starts /catch-up to resume or drop an old thread.",
-    "bro": "Standalone user-only jargon translator (/bro) invoked directly by the user.",
-    "correct": "Standalone user-only mistake-hardening workflow (/correct) invoked directly by the user.",
     "init": "Standalone user-only repository initializer (/init) invoked directly by the user.",
-    "issue-queue": "Standalone user-only issue-queue coordinator (/issue-queue) invoked directly by the user.",
-    "typescript-best-practices": "Path-scoped TypeScript rules (paths glob) loaded automatically by the host on .ts/.tsx work.",
 }
 
 COLLISION_ERROR_THRESHOLD = 0.75
@@ -181,21 +184,6 @@ GOLDEN_POSITIVE_FIXTURES = (
         max_rank=1,
     ),
     PositiveFixture(
-        query="webhook handler retries duplicate deliveries after a crash and must converge safely",
-        expected_owner="skill:principle-make-operations-idempotent",
-        max_rank=1,
-    ),
-    PositiveFixture(
-        query="debug a failing symptom by tracing back to where the system first broke",
-        expected_owner="skill:principle-fix-root-causes",
-        max_rank=3,
-    ),
-    PositiveFixture(
-        query="verify the running feature output and actual diff before claiming the task is finished",
-        expected_owner="skill:principle-prove-it-works",
-        max_rank=3,
-    ),
-    PositiveFixture(
         query="pause this coding session cleanly when a handoff notice fires",
         expected_owner="skill:byte-handoff",
         max_rank=1,
@@ -208,26 +196,6 @@ GOLDEN_POSITIVE_FIXTURES = (
     PositiveFixture(
         query="check what downstream callers this patch could break beyond the diff before merging",
         expected_owner="skill:blast-radius",
-        max_rank=1,
-    ),
-    PositiveFixture(
-        query="delete dead stubs and redundant validators ahead of refactoring",
-        expected_owner="skill:principle-subtract-before-you-add",
-        max_rank=1,
-    ),
-    PositiveFixture(
-        query="assert observable user outcomes in a test so internal refactors keep passing",
-        expected_owner="skill:principle-test-behavior-not-implementation",
-        max_rank=1,
-    ),
-    PositiveFixture(
-        query="delegate large log files and bulk reads to subagents so main context stays small",
-        expected_owner="skill:principle-guard-the-context-window",
-        max_rank=1,
-    ),
-    PositiveFixture(
-        query="update all callers to the new internal api and remove the old compatibility shim",
-        expected_owner="skill:principle-migrate-callers-then-delete-legacy-apis",
         max_rank=1,
     ),
     PositiveFixture(
@@ -280,21 +248,36 @@ GOLDEN_POSITIVE_FIXTURES = (
         expected_owner="skill:sharpen",
         max_rank=1,
     ),
+    PositiveFixture(
+        query="make a draft PR from these commits",
+        expected_owner="skill:file-pr",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="create a ticket on GitHub for this bug",
+        expected_owner="skill:gen-issue",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="review my changes before I push them",
+        expected_owner="skill:review-loop",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="write a new how-to guide for the docs folder",
+        expected_owner="skill:docs-add",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="check whether the documentation still matches the code",
+        expected_owner="skill:docs-review",
+        max_rank=1,
+    ),
 )
 
 # Negative near-miss prompts: the forbidden skill must compete (score > 0),
 # must NOT win rank 1, and the expected owner must outrank the forbidden skill.
 GOLDEN_NEGATIVE_FIXTURES = (
-    NegativeNearMissFixture(
-        query="simplify this over-engineered abstraction and trim unnecessary layers during a refactor",
-        forbidden_owner="skill:principle-subtract-before-you-add",
-        expected_owner="skill:principle-laziness-protocol",
-    ),
-    NegativeNearMissFixture(
-        query="make this hard to trace module simpler by collapsing one-caller wrappers",
-        forbidden_owner="skill:principle-migrate-callers-then-delete-legacy-apis",
-        expected_owner="skill:principle-minimize-reader-load",
-    ),
     NegativeNearMissFixture(
         query="stop work and write a pause handoff before context runs out or a break",
         forbidden_owner="playbook:session-pickup.md",
@@ -304,11 +287,6 @@ GOLDEN_NEGATIVE_FIXTURES = (
         query="pick up unfinished work after a break using the latest handoff notes",
         forbidden_owner="skill:byte-handoff",
         expected_owner="playbook:session-pickup.md",
-    ),
-    NegativeNearMissFixture(
-        query="delete dead stubs and redundant validators before refactoring the layers",
-        forbidden_owner="skill:principle-laziness-protocol",
-        expected_owner="skill:principle-subtract-before-you-add",
     ),
     NegativeNearMissFixture(
         query="build two competing architectural plans for a large non-trivial design choice before coding",
@@ -375,19 +353,58 @@ def run_assets(launch: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def _openai_yaml_blocks_implicit(text: str) -> bool:
-    """Return True iff allow_implicit_invocation: false is nested under top-level policy:."""
-    in_policy = False
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if not raw_line.startswith((" ", "\t")):
-            in_policy = stripped == "policy:"
-            continue
-        if in_policy and stripped == "allow_implicit_invocation: false":
-            return True
-    return False
+def host_program(programs: Path = LAUNCH.parent) -> Path:
+    """Return the committed byte-stack program for this computer, from the folder that `launch.sh` picks."""
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    program = programs / f"{platform.system().lower()}-{machine}/byte-stack"
+    if not program.is_file():
+        raise FileNotFoundError(f"no byte-stack program for this computer: {program}")
+    return program
+
+
+def audit_skills(skills_dir: Path) -> dict:
+    """Run the shipped `byte-stack audit` on a folder of skills, and return its static checks.
+
+    The audit holds the only copy of the rules for invocation, `agents/openai.yaml`, description length and host
+    commands. It reads just the plugin around it, so the skills of each root go into a temporary byte-stack plugin.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        plugin = Path(tmp) / "plugin"
+        for source in (*skills_dir.glob("*/SKILL.md"), *skills_dir.glob("*/agents/openai.yaml")):
+            target = plugin / "skills" / source.relative_to(skills_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        skills = len(list(plugin.glob("skills/*/SKILL.md")))
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin/plugin.json").write_text('{"name": "byte-stack"}\n', encoding="utf-8")
+        for needed in ("bmode/bin/launch.sh", "audit/references/reviewer.md", "audit/references/refuter.md"):
+            (plugin / "skills" / needed).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(BYTE_STACK_SKILLS / needed, plugin / "skills" / needed)
+        if not (plugin / "skills/bmode/SKILL.md").exists():
+            # The program looks for bmode to find its plugin. An empty description adds nothing to the budgets.
+            (plugin / "skills/bmode/SKILL.md").write_text("---\nname: bmode\n---\n", encoding="utf-8")
+            skills += 1
+        launch = plugin / "skills/bmode/bin/launch.sh"
+        proc = subprocess.run(
+            ["/bin/sh", str(launch), "byte-stack", "audit", "plan", "--full", "--out", f"{tmp}/run"],
+            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(host_program())}, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"byte-stack audit failed: {proc.stderr}")
+        static = json.loads(Path(tmp, "run/static.json").read_text(encoding="utf-8"))
+    if static["total_skills"] != skills:
+        raise RuntimeError("byte-stack audit read another plugin")
+    return static
+
+
+def find_audit_errors(skills_dir: Path) -> list[str]:
+    """List what the shipped audit reports about invocation and size, one line for each finding."""
+    has_bmode = (skills_dir / "bmode").is_dir()
+    return [
+        f"{found['path'].removeprefix('skills/')}: {found['problem']}"
+        for found in audit_skills(skills_dir)["findings"]
+        if found["kind"] in ("invocation", "size") and (has_bmode or not found["path"].startswith("skills/bmode/"))
+    ]
 
 
 def _parse_yaml_scalar(raw_val: str, path: str) -> object:
@@ -428,8 +445,13 @@ def _parse_yaml_scalar(raw_val: str, path: str) -> object:
     return val
 
 
-def parse_skill_frontmatter(content: str, path: str = "<skill>") -> tuple[dict[str, object], str]:
-    """Parse YAML frontmatter from a SKILL.md document using stdlib only."""
+def parse_skill_frontmatter(
+    content: str, path: str = "<skill>", *, allow_nested: bool = False
+) -> tuple[dict[str, object], str]:
+    """Parse YAML frontmatter from a SKILL.md document using stdlib only.
+
+    With `allow_nested`, a one-level block of `key: value` lines (such as `metadata:` in a vendored skill) becomes a dict.
+    """
     lines = content.splitlines()
     if not lines or lines[0] != "---":
         raise ValueError(f"missing opening frontmatter delimiter '---' in {path}")
@@ -450,13 +472,22 @@ def parse_skill_frontmatter(content: str, path: str = "<skill>") -> tuple[dict[s
             raise ValueError(f"tab indentation in YAML frontmatter in {path}")
         if line.startswith(" "):
             stripped = line.lstrip(" ")
+            if allow_nested and active_list_key is not None and re.match(r"[A-Za-z0-9_/-]+:\s", stripped):
+                nested = meta[active_list_key] or {}
+                if not isinstance(nested, dict):
+                    raise ValueError(f"mixed YAML list and mapping in {path}")
+                nested_key, nested_val = stripped.split(":", 1)
+                nested[nested_key] = _parse_yaml_scalar(nested_val, path)
+                meta[active_list_key] = nested
+                continue
             if active_list_key is None or not stripped.startswith("- "):
                 raise ValueError(f"unexpected indented YAML line in {path}")
             item_raw = stripped[2:].strip()
             if not item_raw:
                 raise ValueError(f"empty YAML sequence item in {path}")
             target_list = meta[active_list_key]
-            assert isinstance(target_list, list)
+            if not isinstance(target_list, list):
+                raise ValueError(f"mixed YAML list and mapping in {path}")
             target_list.append(_parse_yaml_scalar(item_raw, path))
             continue
 
@@ -483,7 +514,7 @@ def parse_skill_frontmatter(content: str, path: str = "<skill>") -> tuple[dict[s
     return meta, body
 
 
-def validate_skill_tree(skills_dir: Path) -> list[str]:
+def validate_skill_tree(skills_dir: Path, *, allow_nested: bool = False) -> list[str]:
     """Run Tier-1 frontmatter, invocation-guard, body-guard, and sibling-link checks on a skills dir."""
     errors: list[str] = []
     if not skills_dir.is_dir():
@@ -503,7 +534,9 @@ def validate_skill_tree(skills_dir: Path) -> list[str]:
             errors.append(f"{skill_name}: missing SKILL.md")
             continue
         try:
-            meta, body = parse_skill_frontmatter(skill_md.read_text(encoding="utf-8"), str(skill_md))
+            meta, body = parse_skill_frontmatter(
+                skill_md.read_text(encoding="utf-8"), str(skill_md), allow_nested=allow_nested
+            )
         except ValueError as exc:
             errors.append(f"{skill_name}: {exc}")
             continue
@@ -516,33 +549,13 @@ def validate_skill_tree(skills_dir: Path) -> list[str]:
         if not isinstance(fm_desc, str) or not fm_desc.strip():
             errors.append(f"{skill_name}: frontmatter description must be a non-empty string")
 
-        dmi_raw = meta.get("disable-model-invocation")
-        if dmi_raw is not None and not isinstance(dmi_raw, bool):
-            errors.append(f"{skill_name}: disable-model-invocation must be boolean true/false, got {dmi_raw!r}")
-        dmi_disabled = dmi_raw is True
-
-        openai_yaml = skill_dir / "agents/openai.yaml"
-        openai_blocked = False
-        if openai_yaml.is_file():
-            openai_blocked = _openai_yaml_blocks_implicit(openai_yaml.read_text(encoding="utf-8"))
-
-        if dmi_disabled and not openai_blocked:
-            errors.append(
-                f"{skill_name}: disable-model-invocation: true requires agents/openai.yaml "
-                "with exact line 'allow_implicit_invocation: false'"
-            )
-        if openai_blocked and not dmi_disabled:
-            errors.append(
-                f"{skill_name}: agents/openai.yaml has 'allow_implicit_invocation: false' "
-                "without disable-model-invocation: true in SKILL.md"
-            )
-
-        if USER_ONLY_BODY_RE.search(body) and not dmi_disabled:
+        if USER_ONLY_BODY_RE.search(body) and meta.get("disable-model-invocation") is not True:
             errors.append(
                 f"{skill_name}: SKILL.md body contains a user-only invocation guard phrase "
                 "without disable-model-invocation: true"
             )
 
+    errors.extend(find_audit_errors(skills_dir))
     errors.extend(find_broken_sibling_links(skills_dir))
     return errors
 
@@ -630,6 +643,7 @@ def find_unresolved_bmode_skill_refs(
         files.extend(sorted(playbooks_dir.glob("*.md")))
 
     byte_stack_skills = {p.parent.name for p in byte_stack_dir.glob("*/SKILL.md")}
+    principle_cards = {p.stem for p in (bmode_dir / "references/principles").glob("*.md")}
     arch_skills = {p.parent.name for p in arch_skills_dir.glob("*/SKILL.md")} if arch_skills_dir.is_dir() else set()
     bmode_playbooks = {p.stem for p in playbooks_dir.glob("*.md")} if playbooks_dir.is_dir() else set()
     known_bmode_targets = byte_stack_skills | bmode_playbooks
@@ -640,8 +654,8 @@ def find_unresolved_bmode_skill_refs(
         text = md_file.read_text(encoding="utf-8")
 
         for slug in dict.fromkeys(PRINCIPLE_SLUG_RE.findall(text)):
-            if slug not in byte_stack_skills:
-                errors.append(f"{rel}: unresolved principle skill '{slug}'")
+            if slug not in principle_cards:
+                errors.append(f"{rel}: unresolved principle card '{slug}'")
 
         for name in dict.fromkeys(ARCH_SKILL_REF_RE.findall(text)):
             if name not in arch_skills:
@@ -814,6 +828,106 @@ class Tier1StructuralTests(unittest.TestCase):
             with self.subTest(plugin=plugin_name):
                 errors = validate_skill_tree(skills_dir)
                 self.assertEqual(errors, [], "\n".join(errors))
+        for skills_dir in STANDALONE_ROOTS:
+            with self.subTest(root=skills_dir.name):
+                # A vendored skill can have a nested `metadata:` block.
+                errors = validate_skill_tree(skills_dir, allow_nested=True)
+                self.assertEqual(errors, [], "\n".join(errors))
+
+    def test_model_invocable_descriptions_of_all_roots_stay_within_one_budget(self):
+        chars = {
+            root.relative_to(ROOT): audit_skills(root)["model_invocable_description_chars"]
+            for root in (BYTE_STACK_SKILLS, ARCH_SKILLS, *STANDALONE_ROOTS)
+        }
+        self.assertLess(sum(chars.values()), ALL_ROOTS_MODEL_BUDGET, chars)
+
+    def test_every_skill_in_the_repository_is_in_a_checked_root(self):
+        roots = {BYTE_STACK_SKILLS, ARCH_SKILLS, *STANDALONE_ROOTS}
+        for base in (ROOT / "plugins", ROOT / "skills"):
+            for skill_md in base.rglob("SKILL.md"):
+                self.assertIn(skill_md.parent.parent, roots, skill_md)
+
+    def test_nested_frontmatter_is_read_only_where_it_is_allowed(self):
+        text = "---\nname: x\nmetadata:\n  author: someone\n  version: \"1\"\ndescription: X.\n---\nBody.\n"
+        with self.assertRaisesRegex(ValueError, "unexpected indented YAML line"):
+            parse_skill_frontmatter(text)
+        meta, body = parse_skill_frontmatter(text, allow_nested=True)
+        self.assertEqual(meta, {"name": "x", "metadata": {"author": "someone", "version": "1"}, "description": "X."})
+        self.assertEqual(body, "Body.")
+        for bad in ("metadata:\n  - a\n  b: c", "metadata:\n  b: c\n  - a", "name2: x\n  b: c"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_skill_frontmatter(f"---\nname: x\n{bad}\n---\n", allow_nested=True)
+
+    def test_the_audit_runs_the_program_for_this_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in ("linux-x86_64", "linux-aarch64", "darwin-aarch64"):
+                (Path(tmp) / folder).mkdir()
+                (Path(tmp) / folder / "byte-stack").touch()
+            for system, machine, folder in (
+                ("Linux", "x86_64", "linux-x86_64"),
+                ("Linux", "aarch64", "linux-aarch64"),
+                ("Darwin", "arm64", "darwin-aarch64"),
+                ("Darwin", "x86_64", None),
+            ):
+                with (
+                    self.subTest(system=system, machine=machine),
+                    mock.patch("platform.system", return_value=system),
+                    mock.patch("platform.machine", return_value=machine),
+                ):
+                    if folder is None:
+                        with self.assertRaisesRegex(FileNotFoundError, "darwin-x86_64/byte-stack"):
+                            host_program(Path(tmp))
+                    else:
+                        self.assertEqual(host_program(Path(tmp)), Path(tmp) / folder / "byte-stack")
+
+    def test_each_rule_of_the_shipped_audit_reaches_the_skill_checks(self):
+        # The unit tests in crates/byte-stack-cli/src/audit/checks.rs cover the hostile forms of each rule.
+        model, manual = (f"disable-model-invocation: {value}\n" for value in ("false", "true"))
+        interface = 'interface:\n  display_name: "D"\n  short_description: "S"\n  default_prompt: "P"\n'
+        allow, block = (interface + f"policy:\n  allow_implicit_invocation: {value}\n" for value in ("true", "false"))
+        use = "Sort files. Use when asked to sort."
+        cases = {
+            # name: description, mode line, openai.yaml, the one expected error or None
+            "good-model": (use, model, allow, None),
+            "good-manual": ("Sort files. Manual only (/good-manual).", manual, block, None),
+            "no-mode": (use, "", allow, "does not set `disable-model-invocation`"),
+            "quoted-mode": (use, 'disable-model-invocation: "false"\n', allow, "does not set `disable-model-invocation`"),
+            "no-metadata": (use, model, None, "has no `agents/openai.yaml`"),
+            "no-interface": (use, model, allow.removeprefix(interface), "has no `interface` block"),
+            "empty-name": (use, model, allow.replace('"D"', '""'), "has no text for `display_name`"),
+            "mismatch": (use, model, block, "`policy.allow_implicit_invocation` is not `true`"),
+            "no-trigger": ("Sort files.", model, allow, "has no trigger phrase"),
+            "command": ("Sort. Use for /command.", model, allow, "names a slash command"),
+            "no-ending": ("Sort files.", manual, block, "does not end with `Manual only (/no-ending).`"),
+            "manual-trigger": ("Use to sort. Manual only (/manual-trigger).", manual, block, "has a trigger phrase"),
+            "at-limit": ("Use when " + "x" * 241, model, allow, None),
+            "over-limit": ("Use when " + "x" * 242, model, allow, "Description is 251 characters"),
+            "swarm": (use, model, allow, "is a command that a host already has"),
+        }
+
+        def errors_for(cases: dict[str, tuple[str, str, str | None, str | None]]) -> list[str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, (desc, mode, codex, _) in cases.items():
+                    skill = Path(tmp) / name
+                    (skill / "agents").mkdir(parents=True)
+                    front = f"---\nname: {name}\ndescription: {json.dumps(desc)}\n{mode}---\nBody.\n"
+                    (skill / "SKILL.md").write_text(front, encoding="utf-8")
+                    if codex is not None:
+                        (skill / "agents/openai.yaml").write_text(codex, encoding="utf-8")
+                return validate_skill_tree(Path(tmp))
+
+        errors = errors_for(cases)
+        for name, (*_, expected) in cases.items():
+            with self.subTest(name=name):
+                found = [error for error in errors if error.startswith(f"{name}/")]
+                self.assertEqual(len(found), expected is not None, found)
+                self.assertIn(expected or "", "".join(found))
+
+        # 21 descriptions of 250 characters are over both budgets of a plugin.
+        over = errors_for({f"skill-{number}": cases["at-limit"] for number in range(21)})
+        self.assertEqual(len(over), 2, over)
+        self.assertIn("Model-invocable description text is 5250 characters (budget 3000)", over[0])
+        self.assertIn("Total description text is 5250 characters", over[1])
 
     def test_expected_byte_stack_user_only_skills_and_council_review_description(self):
         actual_user_only: set[str] = set()
@@ -823,6 +937,9 @@ class Tier1StructuralTests(unittest.TestCase):
                 actual_user_only.add(skill_md.parent.name)
 
         self.assertEqual(EXPECTED_BYTE_STACK_USER_ONLY - actual_user_only, set())
+
+        # The guard reminds the model to write a handoff, so the model must be able to start this one.
+        self.assertNotIn("byte-handoff", actual_user_only)
 
         council_md = BYTE_STACK_SKILLS / "council-review/SKILL.md"
         council_meta, _ = parse_skill_frontmatter(council_md.read_text(encoding="utf-8"), str(council_md))
@@ -975,7 +1092,7 @@ class Tier1StructuralTests(unittest.TestCase):
             reverse_oai = skills_dir / "reverse-oai"
             (reverse_oai / "agents").mkdir(parents=True)
             (reverse_oai / "SKILL.md").write_text(
-                "---\nname: reverse-oai\ndescription: Missing frontmatter flag.\n---\nBody.\n",
+                "---\nname: reverse-oai\ndescription: Missing frontmatter flag.\ndisable-model-invocation: false\n---\nBody.\n",
                 encoding="utf-8",
             )
             (reverse_oai / "agents/openai.yaml").write_text(
@@ -1029,10 +1146,10 @@ class Tier1StructuralTests(unittest.TestCase):
             joined = "\n".join(errors)
             self.assertIn("bad-meta: frontmatter name 'wrong-name' does not match directory name", joined)
             self.assertIn("bad-meta: frontmatter description must be a non-empty string", joined)
-            self.assertIn("missing-oai: disable-model-invocation: true requires agents/openai.yaml", joined)
-            self.assertIn("commented-oai: disable-model-invocation: true requires agents/openai.yaml", joined)
-            self.assertIn("unnested-oai: disable-model-invocation: true requires agents/openai.yaml", joined)
-            self.assertIn("reverse-oai: agents/openai.yaml has 'allow_implicit_invocation: false'", joined)
+            self.assertIn("missing-oai/SKILL.md: The skill has no `agents/openai.yaml`", joined)
+            self.assertIn("commented-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `false`", joined)
+            self.assertIn("unnested-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `false`", joined)
+            self.assertIn("reverse-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `true`", joined)
             self.assertIn("body-guard: SKILL.md body contains a user-only invocation guard phrase", joined)
             self.assertIn("never-self: SKILL.md body contains a user-only invocation guard phrase", joined)
             self.assertIn("malformed: unterminated double-quoted YAML value", joined)
@@ -1105,13 +1222,16 @@ class Tier1StructuralTests(unittest.TestCase):
             bmode_dir = byte_stack_dir / "bmode"
             (bmode_dir / "playbooks").mkdir(parents=True)
 
-            for name in ("bmode", "how", "swarm", "blast-radius", "principle-fix-root-causes"):
+            for name in ("bmode", "how", "swarm", "blast-radius", "principle-not-a-card"):
                 sdir = byte_stack_dir / name
                 sdir.mkdir(parents=True, exist_ok=True)
                 (sdir / "SKILL.md").write_text(
                     f"---\nname: {name}\ndescription: Desc for {name}.\n---\nBody.\n",
                     encoding="utf-8",
                 )
+            cards = bmode_dir / "references/principles"
+            cards.mkdir(parents=True)
+            (cards / "principle-fix-root-causes.md").write_text("# Fix root causes\n", encoding="utf-8")
             arch_sdir = arch_skills_dir / "state-machine-audit"
             arch_sdir.mkdir(parents=True)
             (arch_sdir / "SKILL.md").write_text(
@@ -1122,7 +1242,7 @@ class Tier1StructuralTests(unittest.TestCase):
             (bmode_dir / "SKILL.md").write_text(
                 "---\nname: bmode\ndescription: Router.\ndisable-model-invocation: true\n---\n"
                 "Delegate to `byte-agent`. Optionally use `arch-skills`. "
-                "Apply `byte-stack:principle-fix-root-causes`.\n",
+                "Apply `principle-fix-root-causes`.\n",
                 encoding="utf-8",
             )
             (bmode_dir / "playbooks/good.md").write_text(
@@ -1135,89 +1255,45 @@ class Tier1StructuralTests(unittest.TestCase):
 
             (bmode_dir / "playbooks/bug-fix.md").write_text(
                 "# Bug fix\n\nUse when: testing typos.\n\n"
-                "Apply `principle-fix-root-cause`, principle-bare-typo, and `byte-stack:missing-helper`. "
+                "Apply `principle-fix-root-cause`, principle-bare-typo, `principle-not-a-card` and "
+                "`byte-stack:missing-helper`. "
                 "Optionally run `arch-skills:state-machines-audit` if installed. "
                 "Run `blast-radious` or `/typo-skill`, use `howw`, or start `/swrm`.\n",
                 encoding="utf-8",
             )
             errors = find_unresolved_bmode_skill_refs(byte_stack_dir, arch_skills_dir)
             joined = "\n".join(errors)
-            self.assertIn("playbooks/bug-fix.md: unresolved principle skill 'principle-fix-root-cause'", joined)
-            self.assertIn("playbooks/bug-fix.md: unresolved principle skill 'principle-bare-typo'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved principle card 'principle-fix-root-cause'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved principle card 'principle-bare-typo'", joined)
+            self.assertIn("playbooks/bug-fix.md: unresolved principle card 'principle-not-a-card'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved byte-stack reference 'byte-stack:missing-helper'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved arch-skills reference 'arch-skills:state-machines-audit'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved skill or playbook reference 'blast-radious'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved skill or playbook reference 'typo-skill'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved one-word skill or playbook reference 'howw'", joined)
             self.assertIn("playbooks/bug-fix.md: unresolved one-word skill or playbook reference 'swrm'", joined)
-            self.assertEqual(len(errors), 8, joined)
-
-
-def run_principles_generator(skills_dir: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, str(PRINCIPLES_GENERATOR), "--skills-dir", str(skills_dir), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-class BmodePrinciplesTableTests(unittest.TestCase):
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.skills = Path(tmp.name) / "skills"
-        for leaf in sorted(BYTE_STACK_SKILLS.glob("principle-*")):
-            shutil.copytree(leaf, self.skills / leaf.name)
-        (self.skills / "bmode").mkdir(parents=True)
-        shutil.copy2(BMODE_SKILL, self.skills / "bmode/SKILL.md")
-
-    def test_bmode_table_matches_leaf_descriptions_within_line_cap(self):
-        result = run_principles_generator(BYTE_STACK_SKILLS, "--check")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLessEqual(len(BMODE_SKILL.read_text(encoding="utf-8").splitlines()), 70)
-
-    def test_edited_leaf_trigger_fails_check_until_regenerated(self):
-        leaf = self.skills / "principle-migrate-callers-then-delete-legacy-apis/SKILL.md"
-        old = "Apply when introducing a new internal API while old callers still exist."
-        new = "Apply when replacing an internal API that old callers still use."
-        leaf.write_text(leaf.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-
-        stale = run_principles_generator(self.skills, "--check")
-        self.assertEqual(stale.returncode, 1)
-        self.assertIn("python3 tests/gen_bmode_principles.py", stale.stderr)
-
-        self.assertEqual(run_principles_generator(self.skills).returncode, 0)
-        bmode_text = (self.skills / "bmode/SKILL.md").read_text(encoding="utf-8")
-        self.assertIn(f"`byte-stack:principle-migrate-callers-then-delete-legacy-apis` | {new} |", bmode_text)
-        self.assertNotIn(old, bmode_text)
-        self.assertEqual(len(bmode_text.splitlines()), len(BMODE_SKILL.read_text(encoding="utf-8").splitlines()))
-        self.assertEqual(run_principles_generator(self.skills, "--check").returncode, 0)
-
-    def test_unlisted_principle_skill_fails_check(self):
-        extra = self.skills / "principle-new-idea/SKILL.md"
-        extra.parent.mkdir()
-        extra.write_text(
-            '---\nname: principle-new-idea\ndescription: "Apply when testing."\n---\n\n# New Idea\n',
-            encoding="utf-8",
-        )
-        result = run_principles_generator(self.skills, "--check")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("principle-new-idea", result.stderr)
+            self.assertEqual(len(errors), 9, joined)
 
 
 class CustomDuplicateTests(unittest.TestCase):
-    def test_bmode_routes_context_guard_to_single_canonical_skill(self):
-        self.assertTrue(CONTEXT_GUARD_SKILL.is_file())
-        meta, _ = parse_skill_frontmatter(
-            CONTEXT_GUARD_SKILL.read_text(encoding="utf-8"), str(CONTEXT_GUARD_SKILL)
-        )
-        self.assertEqual(meta.get("name"), "principle-guard-the-context-window")
-        self.assertTrue(meta.get("description"))
+    def test_the_context_guard_is_one_principle_card(self):
+        meta, _ = parse_skill_frontmatter(CONTEXT_GUARD_CARD.read_text(encoding="utf-8"), str(CONTEXT_GUARD_CARD))
+        self.assertTrue(meta.get("use-when"))
+        self.assertNotIn("keep-context-lean", BMODE_SKILL.read_text(encoding="utf-8"))
 
-        bmode_text = BMODE_SKILL.read_text(encoding="utf-8")
-        self.assertIn("byte-stack:principle-guard-the-context-window", bmode_text)
-        self.assertNotIn("keep-context-lean", bmode_text)
+    def test_principles_are_cards_with_a_trigger_and_not_skills(self):
+        self.assertEqual(list(BYTE_STACK_SKILLS.glob("principle-*")), [])
+        cards = sorted(PRINCIPLE_CARDS.iterdir())
+        self.assertTrue(cards)
+        listed = run_assets(LAUNCH, "list", "references")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        for card in cards:
+            with self.subTest(card=card.name):
+                self.assertRegex(card.name, r"\Aprinciple-[a-z0-9-]+\.md\Z")
+                meta, body = parse_skill_frontmatter(card.read_text(encoding="utf-8"), str(card))
+                self.assertEqual(set(meta), {"use-when"})
+                self.assertTrue(body.strip())
+                self.assertIn(f"principles/{card.name}\t{meta['use-when']}", listed.stdout)
 
     def test_no_unguarded_duplicate_between_custom_and_byte_stack(self):
         findings = find_unguarded_custom_duplicates(CUSTOM_SKILLS, BYTE_STACK_SKILLS)
@@ -1303,12 +1379,12 @@ class Tier2RoutingTests(unittest.TestCase):
 
     def test_synthetic_duplicated_description_fails_collision_check(self):
         synthetic = dict(self.corpus)
-        synthetic["skill:duplicate-copy"] = synthetic["skill:principle-make-operations-idempotent"]
+        synthetic["skill:duplicate-copy"] = synthetic["skill:blast-radius"]
         idx = TfidfRoutingIndex(synthetic)
         errors, _ = idx.pairwise_collisions()
         self.assertTrue(
             any(
-                {c.left, c.right} == {"skill:duplicate-copy", "skill:principle-make-operations-idempotent"}
+                {c.left, c.right} == {"skill:duplicate-copy", "skill:blast-radius"}
                 and c.similarity >= COLLISION_ERROR_THRESHOLD
                 for c in errors
             ),
@@ -1441,12 +1517,12 @@ class CustomSkillRoutingTests(unittest.TestCase):
             "threat model the trust boundaries before writing this handler",
         ):
             self.assertEqual(index.rank(query)[0][1], "custom:security-hardening", query)
-        boundary = index.rank("wire input validation and error handling at the API boundary")
-        self.assertEqual(boundary[0][1], "skill:principle-boundary-discipline", boundary[:5])
+        unrelated = index.rank("check what this patch could break beyond the diff")
+        self.assertEqual(unrelated[0][1], "skill:blast-radius", unrelated[:5])
 
     def test_synthetic_custom_skill_collision_fails_tfidf_check(self):
         base_corpus, _ = load_byte_stack_routing_corpus(BYTE_STACK_SKILLS, custom_dir=None)
-        target_desc = base_corpus["skill:principle-make-operations-idempotent"]
+        target_desc = base_corpus["skill:blast-radius"]
         with tempfile.TemporaryDirectory() as tmp:
             custom_dir = Path(tmp) / "Custom"
             dup_dir = custom_dir / "duplicate-custom"
@@ -1460,7 +1536,7 @@ class CustomSkillRoutingTests(unittest.TestCase):
             errors, _ = index.pairwise_collisions(user_only_ids=user_only)
             self.assertTrue(
                 any(
-                    {c.left, c.right} == {"custom:duplicate-custom", "skill:principle-make-operations-idempotent"}
+                    {c.left, c.right} == {"custom:duplicate-custom", "skill:blast-radius"}
                     and c.similarity >= COLLISION_ERROR_THRESHOLD
                     for c in errors
                 ),
@@ -1631,7 +1707,7 @@ class PlaybookMetadataTests(unittest.TestCase):
                     self.assertTrue(Path(skill_path).is_file(), f"missing SKILL.md for {ref}: {skill_path}")
 
     def test_verification_baseline_is_stated_once_in_bmode(self):
-        self.assertIn("`byte-stack:principle-prove-it-works` says", BMODE_SKILL.read_text(encoding="utf-8"))
+        self.assertIn("`references/principles/principle-prove-it-works.md` says", BMODE_SKILL.read_text(encoding="utf-8"))
         for playbook in sorted((BYTE_STACK_SKILLS / "bmode/playbooks").glob("*.md")):
             head = playbook.read_text(encoding="utf-8").split("---\n")[1]
             self.assertNotIn("principle-prove-it-works", head, playbook.name)

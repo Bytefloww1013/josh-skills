@@ -1,6 +1,6 @@
 ---
 name: capture-playbook
-description: Capture a verified repo-specific workflow into .byte-stack/ using the deterministic Byte Stack scaffolder.
+description: "Capture a verified repo-specific workflow into .byte-stack/. Manual only (/capture-playbook)."
 disable-model-invocation: true
 argument-hint: "[key] [--update]"
 ---

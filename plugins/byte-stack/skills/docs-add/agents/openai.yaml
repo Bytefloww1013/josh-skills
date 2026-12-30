@@ -1,0 +1,7 @@
+interface:
+  display_name: "Docs Add"
+  short_description: "Add a doc in the repo's own format"
+  default_prompt: "Use $docs-add to write a how-to for this procedure."
+
+policy:
+  allow_implicit_invocation: true

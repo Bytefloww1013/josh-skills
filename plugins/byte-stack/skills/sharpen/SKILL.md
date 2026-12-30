@@ -1,6 +1,7 @@
 ---
 name: sharpen
-description: Sharpen, compress, and deepen prompts using ASD-STE100 grammar, token-hygiene rules, repo GLOSSARY.md terms, Leading Words (Leitwörter), and a 4-point depth audit (--deep). Use when the user invokes /sharpen or asks to clean, compress, deepen, rewrite, or optimize a prompt, agent instruction, or skill file. Not for building a skill (use /bmode authoring-a-skill) or baseline evals (use /bmode eval).
+description: "Compress, clean or deepen a prompt, agent instruction or skill file. Use when asked to sharpen one. Not for new skills (use bmode authoring-a-skill) or evals (use bmode eval)."
+disable-model-invocation: false
 argument-hint: "[--in <file>] [--out <file>] [--deep] [--noguard] [<raw prompt>]"
 ---
 

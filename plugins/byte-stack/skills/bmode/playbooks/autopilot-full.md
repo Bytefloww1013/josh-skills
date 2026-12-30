@@ -23,4 +23,4 @@ Keep the coordinator to the queue and one result line per issue. Run each issue 
 
 **One task.** Skip the queue and child steps. Work in verifiable slices, rerun the checks after each, and track changed assumptions. Stop at the exit condition, or at a concrete dependency that needs the user. If interrupted, write a handoff with `byte-handoff`.
 
-**Parallel writers.** Map ownership, dependencies and acceptance tests first. Give each writer an isolated checkout, a bounded brief and an absolute target worktree. Check the actual patch and rerun the reported checks before you integrate dependent work. For parallel fan-out or races that return one report, the user starts `/swarm` instead.
+**Parallel writers.** Map ownership, dependencies and acceptance tests first. Give each writer an isolated checkout, a bounded brief and an absolute target worktree. Check the actual patch and rerun the reported checks before you integrate dependent work. For parallel fan-out or races that return one report, the user starts `/byte-swarm` instead.

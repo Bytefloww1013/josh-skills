@@ -1,0 +1,7 @@
+interface:
+  display_name: "Review Team"
+  short_description: "Review code with several specialist agents"
+  default_prompt: "Use $review-team to review this change."
+
+policy:
+  allow_implicit_invocation: true
