@@ -40,7 +40,7 @@ Let its own triage choose quick or full mode. Save its caller summary and ADR to
 Apply these rules in order. Stop at the first rule that decides.
 
 1. **"Do nothing" wins.** If the decision review recommends the current way or "do nothing", stop and report that with its reason. That is a valid outcome. Don't build either plan.
-2. **The decision review's recommendation.** Otherwise, the plan the decision review recommends wins. If it recommends an ineligible plan, run it once more, restate the Critical finding that rules the plan out, and save the new answer to `decision.md`. If it still recommends that plan, stop and report the contradiction to the user. Don't pick.
+2. **The decision review's recommendation.** Otherwise, the plan the decision review recommends wins. If it recommends an ineligible plan, run it once more, restate the Critical finding that rules the plan out, and save the new answer to `decision.md`. If the new answer recommends the current way or "do nothing", apply rule 1. If it still recommends the ineligible plan, stop and report the contradiction to the user. Don't pick.
 
 After a plan wins, always run the **disagreement check**. If the winner has more High findings than the loser, the decision review's deciding reason must explain why those findings matter less. If it doesn't, run the decision review once more, ask that question directly, and save the new answer to `decision.md`. If the new answer changes the recommendation, apply the two rules above to it, but don't repeat this check. If the answer keeps the recommendation and still doesn't explain it, keep the winner and record the disagreement under **Open questions and risks** in `final-plan.md`.
 

@@ -49,7 +49,7 @@ On a fix attempt, skip steps 1 to 3 and do these steps in order:
 4. Do step 6 to review the new head.
 5. Update the `Review findings` list in the PR body. Do the claims check and the public scan in step 7 again, then post the body with `gh pr edit <URL> --body-file <body file>`.
 6. Push the commits to the PR branch. From a detached checkout, use `git push origin HEAD:<head branch>`.
-7. Run `gh pr view <URL> --json headRefOid` until it shows the SHA you pushed. Only then do step 9, so that it reads the checks of the new head.
+7. Check `gh pr view <URL> --json headRefOid` once. Under T3, if it shows the SHA you pushed, do step 9. Otherwise, don't poll and return `checks and reviews pending` with the pushed SHA. Outside T3, retry up to a few times until it shows the SHA you pushed (or return `BLOCKED` if it does not update), then do step 9 so that it reads the checks of the new head.
 
 ## Check for a stop
 
@@ -58,7 +58,7 @@ Do this check after each fix pass and before you return, per steps 6 through 8 o
 - **Escalation stop.** Stop if you abandoned a fix, left a finding `open`, deferred a finding without the user's approval, accepted a behavioral regression, turned a finding into a documented limit or test expectation, or narrowed a contract.
 - **Fresh review.** If a fix pass changed runtime behavior or changed test expectations to accept a limit, the new head needs a review from a new reviewer subagent. On a fix attempt, the review in step 6 is that review. Go on when its verdict is `PASS`, or `PASS_WITH_CHANGES` and you can clear every finding without changing behavior or test expectations again. Stop on any other result.
 
-On a stop, don't fix further. Push the commits and open or update the PR so that the user can decide, then return the `BLOCKED` line with the PR URL and the decision needed in its reason.
+On a stop, don't fix further. Complete steps 7 and 8 (or steps 5 and 6 on a fix attempt) to check claims, run the public scan, push the commits, and open or update the PR so that the user can decide. Then return the `BLOCKED` line with the PR URL and the decision needed in its reason.
 
 ## Return one line
 
