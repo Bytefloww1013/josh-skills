@@ -427,6 +427,19 @@ class CommandLine(unittest.TestCase):
             self.assertNotIn(marker, err.getvalue())
             self.assertTrue(err.getvalue().startswith("evals: "), err.getvalue())
 
+    @unittest.skipUnless(has_commits(grade.load_cases()["pr99-quiet"]["base"]), "needs the case's base commit")
+    def test_a_git_hook_does_not_move_a_command_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. This checkout holds the cases (#217)."""
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], check=True)
+            redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": f"{other}/.git/index",
+                         "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+            for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                out = io.StringIO()
+                with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    self.assertEqual(run.main(["check-cases", "--case", "pr99-quiet"]), 0, out.getvalue())
+
 
 class Selection(unittest.TestCase):
     """Finding 13: a selection says what it leaves out."""
