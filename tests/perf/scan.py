@@ -276,12 +276,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         bid = str(bench["id"])
         anchors[bid] = {}
         for metric in score_mod.METRICS:
-            pooled_rounds = [
-                list(round_vals)
+            per_run_rounds = [
+                rs.get(metric, ()) if isinstance(rs, Mapping) else ()
                 for samples in run_samples
-                for round_vals in samples[bid].get("round_samples", {}).get(metric, ())
+                for rs in (samples[bid].get("round_samples"),)
             ]
-            if pooled_rounds:
+            if per_run_rounds and all(per_run_rounds):
+                pooled_rounds = [list(rv) for run_r in per_run_rounds for rv in run_r]
                 anchors[bid][metric] = score_mod.anchors_from_rounds(pooled_rounds, metric)
             else:
                 pooled = [float(v) for samples in run_samples for v in samples[bid]["samples"][metric]]

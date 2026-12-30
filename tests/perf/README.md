@@ -85,7 +85,7 @@ Each timed benchmark runs across 4 rounds in rotating order (`200` runs at `50` 
 
 ## Detectable slowdown and measured pass rate
 
-A uniform slowdown factor `r` lowers every benchmark score by `100 * ln(r) / ln(k / g)`. The gate fails a category when its optimistic score `opt` falls below `H_c - eps_c`.
+A uniform slowdown factor `r` lowers every benchmark score by `100 * ln(r) / ln(k / g)`. The gate fails a category when its optimistic score `opt` falls below `H_c - eps_c`, so the slowdown must drop the score by `eps_c + (opt - point)` to trigger a regression.
 
 Measured on a quiet Linux 7 laptop (Intel Core Ultra 7 255U, `powersave` governor, Python 3.14.4, `hyperfine` 1.19.0), 4 of 4 consecutive fresh 8-run calibrations passed (3 unpinned in 1237 s, 1313 s, and 1348 s, plus 1 pinned with `taskset -c 0` in 1190 s). On those same four sample sets, the previous pooled-p95 rule failed 4 of 4 times (19, 40, 55, and 6 pair violations).
 
