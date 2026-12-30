@@ -2,6 +2,13 @@
 
 Use these before/after pairs to calibrate compression, logic protection, Leading Words, `--deep` upgrades, and Draft Guard pivots.
 
+## Contents
+- Example 1: Bloated, hedged technical prompt (Chat Mode)
+- Example 2: Quoted source data and thresholds (`--in` and `--out`)
+- Example 3: Leading Words and a Draft Guard rejection pivot
+- Example 4: Repo `GLOSSARY.md` alignment and open-domain Leading Words
+- Example 5: Deep Mode (`--deep`)
+
 ---
 
 ## Example 1: Bloated, Hedged Technical Prompt (Chat Mode)

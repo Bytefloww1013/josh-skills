@@ -2,6 +2,24 @@
 
 Code examples for each rule in `SKILL.md`. The underlying principles are language-agnostic. See the `byte-stack:principle-type-system-discipline` and `byte-stack:principle-boundary-discipline` skills.
 
+## Contents
+- Branded types
+- Discriminated unions
+- Constructive modeling
+- Simplest total type
+- `unknown` over `any`
+- Schemas before hand-rolled guards
+- No `as` casts
+- Narrowing hierarchy
+- Type guards
+- Exhaustiveness
+- `satisfies` over `as`
+- Boundary validation
+- Schema-derived types
+- Object args
+- Real tests
+- Structured telemetry
+
 ## Branded types
 
 Brand primitives so they can't be mixed up. Validate once at the boundary. Downstream code trusts the type.
@@ -75,17 +93,23 @@ Even length, as pairs:
 type Pairs<T> = [T, T][];
 ```
 
-A time range, as start plus duration:
+A time range, as a start plus a branded duration:
 
 ```ts
 // Don't: a comment holds the invariant
 type TimeRange = { start: Date; end: Date }; // start <= end
 
-// Do: a negative range can't be written; derive end when needed
-type TimeRange = { start: Date; durationMs: number };
+// Do: no end to contradict start, and one check for the limit that TypeScript can't express
+type DurationMs = number & { readonly __brand: "DurationMs" };
+
+const isDurationMs = (ms: number): ms is DurationMs => Number.isFinite(ms) && ms >= 0;
+
+type TimeRange = { start: Date; durationMs: DurationMs };
 ```
 
-Keep `durationMs` a plain number. Brand it (per Branded types) only if a raw number could be passed where a duration is expected, not by reflex. Pick the representation that makes the bad state unconstructable, then expose the reading you need on top (`pairs.flat()`, a `rangeEnd()` helper).
+The shape alone does not forbid a negative range. A plain `durationMs: number` still accepts `-1` and `NaN`, because TypeScript has no type for non-negative numbers. Check the duration once where it enters, and the brand (per Branded types) carries that fact.
+
+Where the type system can express the limit, as in the first two examples, pick the representation that makes the bad state unconstructable. Then expose the reading you need on top (`pairs.flat()`, a `rangeEnd()` helper).
 
 ## Simplest total type
 
@@ -326,3 +350,38 @@ openFile({
 ```
 
 Skip on hot paths: per-frame render, tokenizers, parsers, anything in a tight loop where the allocation cost matters.
+
+## Real tests
+
+Run the real dependency when it can run locally. Assert what a caller can observe, and dispose of the dependency even when the test fails.
+
+```ts
+// Don't. The mock returns the expected answer, so a broken query still passes.
+test("findUser returns the saved user", async () => {
+  const db = { query: async () => [{ id: "u1", role: "admin" }] } as unknown as Database;
+  assert.deepEqual(await findUser(db, "u1"), { id: "u1", role: "admin" });
+});
+
+// Do. A real database runs the real query.
+test("findUser returns the saved user", async () => {
+  await using db = await openTestDatabase();
+  await saveUser(db, { id: "u1", role: "admin" });
+  assert.deepEqual(await findUser(db, "u1"), { id: "u1", role: "admin" });
+});
+```
+
+`await using` needs TypeScript 5.2 or later and a value with `Symbol.asyncDispose`. Without them, close the database in a `finally` block. Mock only what you can't run locally, such as a third-party payment API. Check UI changes in a running build.
+
+## Structured telemetry
+
+Log a fixed message with the ids as fields, so that one id finds every related line.
+
+```ts
+// Don't. No id to search for, and the text is the only structure.
+console.log("could not load user: " + error);
+
+// Do. Each field can be searched.
+logger.error("load user failed", { userId, requestId, error });
+```
+
+Match the argument order of the repository's logger. Use `console` only when the repository has no logger and its lint rules allow it.
