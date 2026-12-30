@@ -327,6 +327,7 @@ fn nothing_that_runs_beside_the_post_may_change_its_files() {
             "gh pr comment 3 --body-file {B} |\n tee '{H}/post.md.claims'",
             "gh pr comment 3 --body-file {B} | cat | tee '{H}/post.md.refuter.md'",
             "gh pr comment 3 --body-file {B} | if true; then tee {B}; fi",
+            "gh pr comment 3 --body-file {B} | case x in x) cat;; esac > {B}",
             "(gh pr comment 3 --body-file {B}; true) | tee {B}",
             "gh pr comment 3 --body-file {B} | { true || false; cat; } > {B}",
             "bash -c \"gh pr comment 3 --body-file {B} | tee {B}\"",

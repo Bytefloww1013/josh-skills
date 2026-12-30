@@ -620,7 +620,9 @@ impl Reader {
             }
             "case" => {
                 tokens.next();
+                let first = self.out.commands.len();
                 self.case_block(tokens, scope, input);
+                self.block_redirects(first, tokens, scope);
             }
             "function" => {
                 tokens.next();
@@ -654,22 +656,27 @@ impl Reader {
         if matches!(end, End::Close | End::Word(_))
             && !matches!(&end, End::Word(word) if matches!(word.as_str(), "then" | "do" | "else" | "elif"))
         {
-            let mut parts = Parts::default();
-            while let Some(token) =
-                tokens.next_if(|token| matches!(token, Token::Redirect(_) | Token::Heredoc(_)))
-            {
-                self.part(token, &mut parts, scope);
-            }
-            let writes: Vec<WriteTarget> = self.redirect_writes(&parts.redirects, scope);
-            for command in &mut self.out.commands[first..] {
-                if let (Input::Inherited, Some(input)) = (&command.input, &parts.input) {
-                    command.input = input.clone();
-                }
-                command.redirects.extend(parts.redirects.iter().cloned());
-                command.writes.extend(writes.iter().cloned());
-            }
+            self.block_redirects(first, tokens, scope);
         }
         end
+    }
+
+    /// Reads the redirections after a block. They hold for each command from `first` on.
+    fn block_redirects(&mut self, first: usize, tokens: &mut Tokens<'_>, scope: &Scope) {
+        let mut parts = Parts::default();
+        while let Some(token) =
+            tokens.next_if(|token| matches!(token, Token::Redirect(_) | Token::Heredoc(_)))
+        {
+            self.part(token, &mut parts, scope);
+        }
+        let writes: Vec<WriteTarget> = self.redirect_writes(&parts.redirects, scope);
+        for command in &mut self.out.commands[first..] {
+            if let (Input::Inherited, Some(input)) = (&command.input, &parts.input) {
+                command.input = input.clone();
+            }
+            command.redirects.extend(parts.redirects.iter().cloned());
+            command.writes.extend(writes.iter().cloned());
+        }
     }
 
     fn if_block(&mut self, tokens: &mut Tokens<'_>, scope: &mut Scope, input: &Input) {
