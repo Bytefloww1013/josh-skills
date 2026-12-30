@@ -6,7 +6,7 @@ Use this reference to decide what to delete, what to rewrite, and what to protec
 
 Cut noise from largest scope to smallest scope:
 
-1. **Irrelevant passages and semantic distractors:** Remove off-topic backstory, corporate mission fluff, duplicate paragraphs, and anecdotes that do not alter execution.
+1. **Irrelevant passages and semantic distractors:** Remove off-topic backstory, corporate mission fluff, duplicate paragraphs and rules, and anecdotes that do not alter execution.
 2. **Convoluted prose and passive chains:** Break multi-clause sentences into single-rule active statements.
 3. **Conversational fillers and command hedges:** Strip social padding and uncertain phrasing from directives.
 4. **Redundant explanations:** Replace multi-sentence descriptions of known patterns with exact Technical Names or Leading Words.
