@@ -21,6 +21,7 @@ DIFF_MAX = 2_000_000
 
 
 def main(argv):
+    checks.drop_git_env()
     ws = Path(argv[0])
     paths, patch = checks.changes(ws, diff=True)
     out = {"changed_files": paths, "diff": patch[:DIFF_MAX]}

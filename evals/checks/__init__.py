@@ -38,6 +38,15 @@ TIMEOUT = 300
 # The runner also gives a check a PATH that cannot resolve them, which covers calls through helpers.
 AGENT_CLI = re.compile(r"""(['"])(claude|codex|agy)\1|which\(\s*['"](claude|codex|agy)['"]""")
 GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+# Git sets these for its own hooks, where they would point every Git call at another repository. The list is here and
+# not in evals/__init__.py, because the runner's copy of this package has an empty one.
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
+def drop_git_env():
+    """Each command of evals/ calls this first. changes() then sets some of the variables for its own Git calls."""
+    for name in GIT_ENV_DROP:
+        os.environ.pop(name, None)
 
 
 class CheckBroken(Exception):

@@ -15,9 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-# Git sets these for its own hooks, where they would point the Git calls below at another repository.
-for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-    os.environ.pop(_name, None)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # noqa: E402  drops the variables that Git sets for its own hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -426,8 +425,7 @@ class Regrade(unittest.TestCase):
             folder.mkdir()
             subprocess.run(["git", "init", "-q", str(other)], check=True)
             self.write_run(folder, last_commit("evals/cases"))
-            redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": f"{other}/.git/index",
-                         "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+            redirects = git_env.redirects(other)
             for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
                 with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
                         contextlib.redirect_stdout(io.StringIO()):
@@ -456,13 +454,32 @@ class CommandLine(unittest.TestCase):
         """Git sets GIT_DIR and others for its own hooks. This checkout holds the cases (#217)."""
         with tempfile.TemporaryDirectory() as other:
             subprocess.run(["git", "init", "-q", other], check=True)
-            redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": f"{other}/.git/index",
-                         "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+            redirects = git_env.redirects(other)
             for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
                 out = io.StringIO()
                 with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                     self.assertEqual(run.main(["check-cases", "--case", "pr99-quiet"]), 0, out.getvalue())
+
+    def test_a_git_hook_does_not_move_a_direct_check_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. The checks inspect the workspace they are given (#217)."""
+        with tempfile.TemporaryDirectory() as temp:
+            ws, other = Path(temp) / "ws", Path(temp) / "other"
+            for repo, name in ((ws, "right.txt"), (other, "wrong.txt")):
+                repo.mkdir()
+                (repo / name).write_text("base\n")
+                for args in (["init", "-q"], ["add", "-A"],
+                             ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+                    subprocess.run(["git", *args], cwd=repo, check=True)
+            (ws / "right.txt").write_text("changed\n")
+            redirects = git_env.redirects(other)
+            for variables in (*({name: value} for name, value in redirects.items()), redirects):
+                with self.subTest(variables=list(variables)):
+                    out = subprocess.run([sys.executable, "-m", "evals.checks", str(ws)], cwd=ROOT, text=True,
+                                         env={**os.environ, **variables}, capture_output=True)
+                    got = json.loads(out.stdout)
+                    self.assertEqual(got.get("changed_files"), ["right.txt"], got)
+                    self.assertIn("-base\n+changed\n", got["diff"])
 
 
 class Selection(unittest.TestCase):

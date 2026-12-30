@@ -827,9 +827,7 @@ def main(argv=None):
     ab.add_argument("--out", type=Path, help="results folder (default evals/runs/<time>)")
     ab.add_argument("--no-sandbox", action="store_true", help="diagnostic run without Landlock: graded, but not a comparison")
     args = parser.parse_args(argv)
-    # Git sets these for its own hooks, where they would point every Git call at another repository than this checkout.
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-        os.environ.pop(name, None)
+    checks.drop_git_env()
     try:
         return cmd_ab(args) if args.command == "ab" else cmd_check_cases(args)
     except SetupError as e:
