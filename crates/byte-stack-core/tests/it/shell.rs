@@ -800,6 +800,9 @@ fn hidden_gh_api_writes_are_found() {
     }
     let call = parse_gh_api(&args(["api", "-if", "body=hi", "repos/o/r/issues"])).expect("a call");
     assert_eq!(call.fields, [Arg::literal("body=hi")]);
+    let unknown = read("gh api -$FLAG user").commands[0].clone();
+    let unknown = parse_gh_api(unknown.args()).expect("a call");
+    assert!(unknown.unsure && unknown.fields.is_empty());
     assert_eq!(call.endpoint, Some(Arg::literal("repos/o/r/issues")));
 }
 

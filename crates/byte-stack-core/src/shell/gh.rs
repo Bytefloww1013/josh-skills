@@ -338,18 +338,18 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
 }
 
 impl GhApiCommand {
-    /// Reads one flag. Returns whether it takes a value.
+    /// Reads one flag, and its value when it takes one.
     fn flag<'a>(
         &mut self,
         name: &str,
         attached: Option<Arg>,
         words: &mut impl Iterator<Item = &'a Arg>,
-    ) -> bool {
+    ) {
         let is_method = API_METHOD.contains(&name);
         let is_field = API_FIELDS.contains(&name);
         if !is_method && !is_field && !API_VALUES.contains(&name) {
             self.unsure |= !API_SWITCHES.contains(&name);
-            return false;
+            return;
         }
         let value = attached.or_else(|| words.next().cloned());
         if is_method {
@@ -359,7 +359,6 @@ impl GhApiCommand {
         } else if name == "--input" {
             self.input = value;
         }
-        true
     }
 
     /// Reads one word of short flags, such as `-iX`. The first flag with a value takes the rest or the next word.
@@ -369,7 +368,10 @@ impl GhApiCommand {
             // `-X=POST` and `-XPOST` mean the same.
             let value = rest.strip_prefix('=').unwrap_or(rest);
             let attached = (!rest.is_empty()).then(|| word.after(word.text.len() - value.len()));
-            if self.flag(&format!("-{letter}"), attached, words) {
+            let name = format!("-{letter}");
+            self.flag(&name, attached, words);
+            // After an unknown letter, the rest of the word can mean anything.
+            if !API_SWITCHES.contains(&name.as_str()) {
                 return;
             }
         }
