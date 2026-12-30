@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from evals.checks import drop_git_env
+
 HERE = Path(__file__).resolve().parent
 CASES = HERE / "cases"
 CONTROLS = HERE / "controls"
@@ -1003,6 +1005,7 @@ def main(argv=None):
     parser.add_argument("--current-cases", action="store_true",
                         help="grade a run folder with the checkout's case files, not the recorded commit's")
     args = parser.parse_args(argv)
+    drop_git_env()
     if args.table or args.controls:
         cases = load_cases()
         if args.table:

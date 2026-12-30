@@ -827,6 +827,7 @@ def main(argv=None):
     ab.add_argument("--out", type=Path, help="results folder (default evals/runs/<time>)")
     ab.add_argument("--no-sandbox", action="store_true", help="diagnostic run without Landlock: graded, but not a comparison")
     args = parser.parse_args(argv)
+    checks.drop_git_env()
     try:
         return cmd_ab(args) if args.command == "ab" else cmd_check_cases(args)
     except SetupError as e:

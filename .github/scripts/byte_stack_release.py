@@ -775,6 +775,9 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv)
+    # Git sets these for its own hooks, where they would point git and gh at another repository than --root.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        os.environ.pop(name, None)
     handler = {"tag-repair": cmd_tag_repair, "prepare": cmd_prepare, "merge": cmd_merge}[args.command]
     try:
         return handler(args)

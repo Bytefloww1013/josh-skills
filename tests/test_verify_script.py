@@ -8,9 +8,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ("scripts/verify.sh", "scripts/check_arch_skills_version.py")
@@ -275,6 +279,44 @@ class ArchSkillsVersionTests(RepoCase):
             with self.subTest(version=version):
                 self.set_version(version)
                 self.assertIn("no version of the form", self.version_check()[1])
+
+
+class GitVariableTests(RepoCase):
+    """Git sets GIT_DIR and others for its own hooks. They must not point the scripts at another repository (#217)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(SKILL, "changed without a new version\n")
+        self.commit()
+        self.linked = self.repo.parent / "linked"
+        self.git("worktree", "add", "--quiet", "-b", "linked", str(self.linked))
+        # The base of the other repository has a lower version, and its topic branch changes no skill.
+        other = self.repo.parent / "other"
+        shutil.copytree(self.repo, other)
+        in_other = ["git", "-C", str(other)]
+        subprocess.run([*in_other, "checkout", "--quiet", "main"], check=True, capture_output=True)
+        for path in MANIFESTS:
+            (other / path).write_text(json.dumps({"name": "arch-skills", "version": "0.1.0"}), encoding="utf-8")
+        subprocess.run([*in_other, "commit", "--quiet", "-am", "lower"], check=True, capture_output=True)
+        subprocess.run([*in_other, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, capture_output=True)
+        self.redirects = git_env.redirects(other)
+
+    def assert_refuses_the_old_version(self, *command):
+        for root in (self.repo, self.linked):
+            for variables in ({"GIT_DIR": self.redirects["GIT_DIR"]}, self.redirects):
+                with self.subTest(root=root.name, variables=list(variables)):
+                    result = subprocess.run(
+                        [command[0], str(root / command[1]), *command[2:]], cwd=root / "tests",
+                        env={**os.environ, **variables}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("version is 0.9.0 and the base branch already has 0.9.0", result.stdout + result.stderr)
+
+    def test_verify_measures_the_change_of_its_own_checkout(self):
+        self.assert_refuses_the_old_version("bash", "scripts/verify.sh", "--ci")
+
+    def test_the_version_check_reads_the_base_of_its_own_checkout(self):
+        self.assert_refuses_the_old_version("python3", VERSION_CHECK, "origin/main")
 
 
 class ListTests(unittest.TestCase):

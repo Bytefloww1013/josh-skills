@@ -15,6 +15,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # noqa: E402  drops the variables that Git sets for its own hooks
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -410,6 +413,25 @@ class Regrade(unittest.TestCase):
                 self.assertEqual(grade.main([temp, "--current-cases"]), 0)
             self.assertEqual(json.loads((Path(temp) / "results.json").read_text())["cases_from"], "checkout")
 
+    def test_a_git_hook_does_not_move_the_grader_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. This checkout holds the cases and the grader (#217)."""
+        def last_commit(*paths):
+            return subprocess.run(["git", "log", "-1", "--format=%H", "--", *paths], cwd=ROOT, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        expected = last_commit("evals/grade.py", "evals/checks")
+        with tempfile.TemporaryDirectory() as temp:
+            other, folder = Path(temp) / "other", Path(temp) / "run"
+            folder.mkdir()
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            self.write_run(folder, last_commit("evals/cases"))
+            redirects = git_env.redirects(other)
+            for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(grade.main([str(folder), "--current-cases"]), 0)
+                    self.assertEqual(json.loads((folder / "results.json").read_text())["grader"]["commit"], expected)
+
 
 class CommandLine(unittest.TestCase):
     """Finding 12: rejected values never reach the output."""
@@ -427,6 +449,59 @@ class CommandLine(unittest.TestCase):
             self.assertNotIn(marker, err.getvalue())
             self.assertTrue(err.getvalue().startswith("evals: "), err.getvalue())
 
+    @unittest.skipUnless(has_commits(grade.load_cases()["pr99-quiet"]["base"]), "needs the case's base commit")
+    def test_a_git_hook_does_not_move_a_command_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. This checkout holds the cases (#217)."""
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], check=True)
+            redirects = git_env.redirects(other)
+            for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                out = io.StringIO()
+                with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    self.assertEqual(run.main(["check-cases", "--case", "pr99-quiet"]), 0, out.getvalue())
+
+    def workspace_and_other(self, temp):
+        """A workspace with a change to its base commit, and another repository for the variables to name."""
+        ws, other = Path(temp) / "ws", Path(temp) / "other"
+        for repo, name in ((ws, "right.txt"), (other, "wrong.txt")):
+            repo.mkdir()
+            (repo / name).write_text("base\n")
+            for args in (["init", "-q"], ["add", "-A"],
+                         ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+        (ws / "right.txt").write_text("changed\n")
+        redirects = git_env.redirects(other)
+        return ws, other, (*({name: value} for name, value in redirects.items()), redirects)
+
+    def test_a_git_hook_does_not_move_a_direct_check_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. The checks inspect the workspace they are given (#217)."""
+        with tempfile.TemporaryDirectory() as temp:
+            ws, _other, cases = self.workspace_and_other(temp)
+            for variables in cases:
+                with self.subTest(variables=list(variables)):
+                    out = subprocess.run([sys.executable, "-m", "evals.checks", str(ws)], cwd=ROOT, text=True,
+                                         env={**os.environ, **variables}, capture_output=True)
+                    got = json.loads(out.stdout)
+                    self.assertEqual(got.get("changed_files"), ["right.txt"], got)
+                    self.assertIn("-base\n+changed\n", got["diff"])
+
+    def test_the_check_functions_ignore_the_variables_on_each_call(self):
+        """A caller from Python need not drop the variables first, and neither does a program that a check starts."""
+        show = "import os; print(sorted(set(os.environ) & set(%r)))" % (git_env.GIT_ENV_DROP,)
+        with tempfile.TemporaryDirectory() as temp:
+            ws, other, cases = self.workspace_and_other(temp)
+            before = checks.fs_state(other)
+            for variables in cases:
+                for name, call, expected in (
+                    ("git", lambda: checks.git(ws, "ls-files"), "right.txt\n"),
+                    ("changes", lambda: checks.changes(ws)[0], ["right.txt"]),
+                    ("base_bytes", lambda: checks.base_bytes(ws, "right.txt"), b"base\n"),
+                    ("run", lambda: checks.run([sys.executable, "-c", show], ws), (0, "[]\n")),
+                ):
+                    with self.subTest(function=name, variables=list(variables)), mock.patch.dict(os.environ, variables):
+                        self.assertEqual(call(), expected)
+            self.assertEqual(checks.fs_state(other), before)
 
 class Selection(unittest.TestCase):
     """Finding 13: a selection says what it leaves out."""

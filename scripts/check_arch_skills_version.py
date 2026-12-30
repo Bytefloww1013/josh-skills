@@ -8,6 +8,7 @@ the tip of the base branch, not the merge base, so a run that starts after anoth
 fails. GitHub does not start that run by itself: run the checks again before you merge.
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = [f"plugins/arch-skills/.{host}-plugin/plugin.json" for host in ("claude", "codex", "antigravity")]
+# Git sets these for its own hooks, where they would point the check at another repository than this one.
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 ADVICE = "Set the same higher version in these files:\n  " + "\n  ".join(MANIFESTS)
 
 
@@ -34,7 +37,8 @@ def show(version):
 
 
 def at_base(commit, path):
-    result = subprocess.run(["git", "-C", str(ROOT), "show", f"{commit}:{path}"], capture_output=True)
+    env = {name: value for name, value in os.environ.items() if name not in GIT_ENV_DROP}
+    result = subprocess.run(["git", "-C", str(ROOT), "show", f"{commit}:{path}"], env=env, capture_output=True)
     if result.returncode != 0:
         sys.exit(f"{path} can't be read at the base commit.")
     return parse(result.stdout, f"{path} at the base commit")

@@ -38,17 +38,32 @@ TIMEOUT = 300
 # The runner also gives a check a PATH that cannot resolve them, which covers calls through helpers.
 AGENT_CLI = re.compile(r"""(['"])(claude|codex|agy)\1|which\(\s*['"](claude|codex|agy)['"]""")
 GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+# Git sets these for its own hooks, where they would point every Git call at another repository. The list is here and
+# not in evals/__init__.py, because the runner's copy of this package has an empty one.
+GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
+def drop_git_env():
+    """For evals.run and evals.grade, whose own Git calls inherit the environment."""
+    for name in GIT_ENV_DROP:
+        os.environ.pop(name, None)
+
+
+def clean_env():
+    """The environment without the variables. Every command of a check starts from this one."""
+    return {name: value for name, value in os.environ.items() if name not in GIT_ENV_DROP}
 
 
 class CheckBroken(Exception):
     """A check could not finish a command or read its input. Its message is fixed text."""
 
 
-def run(argv, cwd, **kw):
-    """Run a command with a time limit. Return (exit code, stdout + stderr). Raise CheckBroken when
-    the command does not start or does not finish in time."""
+def run(argv, cwd, env=None, **kw):
+    """Run a command with a time limit, in clean_env() unless env is given. Return (exit code, stdout
+    + stderr). Raise CheckBroken when the command does not start or does not finish in time."""
     try:
-        result = subprocess.run([str(a) for a in argv], cwd=cwd, capture_output=True, text=True, errors="replace",
+        result = subprocess.run([str(a) for a in argv], cwd=cwd, env=clean_env() if env is None else env,
+                                capture_output=True, text=True, errors="replace",
                                 timeout=kw.pop("timeout", TIMEOUT), **kw)
     except subprocess.TimeoutExpired:
         raise CheckBroken("a command timed out") from None
@@ -81,7 +96,7 @@ def changes(ws, diff=False):
     agent's own index as it was."""
     git_dir, sha = base(ws)
     with tempfile.TemporaryDirectory(prefix="evals-index-") as tmp:
-        env = {**os.environ, "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(ws), "GIT_INDEX_FILE": f"{tmp}/index"}
+        env = {**clean_env(), "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(ws), "GIT_INDEX_FILE": f"{tmp}/index"}
         if git_dir != Path(ws) / ".git":
             # The base copy stays read-only: new objects go to a scratch store beside it.
             (Path(tmp) / "objects").mkdir()
@@ -139,7 +154,7 @@ def base_bytes(ws, rel):
     git_dir, sha = base(ws)
     try:
         result = subprocess.run([*GIT, "--git-dir", str(git_dir), "cat-file", "blob", f"{sha}:{rel}"],
-                                cwd=ws, capture_output=True, timeout=TIMEOUT)
+                                cwd=ws, env=clean_env(), capture_output=True, timeout=TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckBroken("git failed on the base commit") from None
     return result.stdout if result.returncode == 0 else None

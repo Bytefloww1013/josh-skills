@@ -20,6 +20,9 @@ import types
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
+
 try:
     import jsonschema  # type: ignore
 except ImportError:  # pragma: no cover
@@ -1387,6 +1390,17 @@ class ScanCliSyntheticTests(unittest.TestCase):
         self.assertIn(f"{first[:12]} is 2 commits behind {third[:12]}", warning(first, third))
         self.assertIn(f"is not in the history of {first[:12]}", warning(third, first))
         self.assertIn(f"is not in the history of {third[:12]}", warning("f" * 40, third))
+
+        # Git sets GIT_DIR and others for its own hooks. The folder decides, and not the variables (#217).
+        linked, other = self.tmp / "linked", self.tmp / "other"
+        git("worktree", "add", "-q", "--detach", str(linked), second)
+        git("init", "-q", str(other))
+        git("-C", str(other), "commit", "-q", "--allow-empty", "-m", "other")
+        redirects = git_env.redirects(other)
+        for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+            with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables):
+                self.assertEqual([scan_mod._git_head_sha(folder) for folder in (repo, linked)], [third, second])
+                self.assertIn(f"{second[:12]} is 1 commit behind {third[:12]}", warning(second, third))
 
     def test_unfit_host_load_and_canary_drift_exit_2(self) -> None:
         orig_hash = base_mod.file_sha256(self.base_file)

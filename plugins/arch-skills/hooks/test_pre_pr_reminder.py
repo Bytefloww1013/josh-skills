@@ -574,6 +574,26 @@ class GitEnvironmentTest(unittest.TestCase):
                 raw = run_claude("gh pr create --base main", subfolder, env=env)
                 self.assertEqual("pr-erosion-check" in raw, reminded, repo.name)
 
+    def test_the_linked_worktree_decides_and_not_the_variables(self):
+        """The main worktree and the repository of the variables both hold the kind of change with the other answer."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, changed, elsewhere, reminded in (("docs", "docs/a.md", "src/app.py", False),
+                                                       ("code", "src/app.py", "docs/a.md", True)):
+                repo, linked, other = (Path(tmp) / f"{name}-{kind}" for kind in ("repo", "linked", "other"))
+                make_branch(repo, [elsewhere])
+                make_branch(other, [elsewhere])
+                git(repo, "worktree", "add", "-q", "-b", "linked", str(linked), "main")
+                (linked / changed).parent.mkdir()
+                (linked / changed).write_text("x\n", encoding="utf-8")
+                git(linked, "add", ".")
+                git(linked, "commit", "-m", "change")
+                values = (other / ".git", other, other / ".git/index", other / ".git", other / ".git/objects")
+                together = {key: str(value) for key, value in zip(GIT_VARIABLES, values, strict=True)}
+                for variables in (*({key: value} for key, value in together.items()), together):
+                    with self.subTest(change=name, variables=list(variables)):
+                        raw = run_claude("gh pr create --base main", (linked / changed).parent, env={**ENV, **variables})
+                        self.assertEqual("pr-erosion-check" in raw, reminded)
+
 
 def make_two_bases(root):
     """A repo whose branch `topic` changes code against `main` and only docs against `same-code`."""

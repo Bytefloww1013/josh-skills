@@ -19,6 +19,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
 GIT_ENV = {
@@ -441,6 +444,26 @@ class TagRepairTests(RepoCase):
         code, out, _ = self.run_cli("prepare", "--base", head)
         self.assertEqual(code, 0)
         self.assertIn("release=false", out)
+
+
+class GitVariableTests(RepoCase):
+    """Git sets GIT_DIR and others for its own hooks. They must not point a release at another repository (#217)."""
+
+    def test_the_tag_goes_to_the_root_and_not_to_the_repository_of_the_variables(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        other, linked = Path(temp.name) / "other", Path(temp.name) / "linked"
+        shutil.copytree(self.repo, other)  # it holds the same commit, so the command would succeed there too
+        self.git("worktree", "add", "--quiet", "--detach", str(linked))
+        redirects = git_env.redirects(other)
+        for root in (self.repo, linked):
+            for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                with self.subTest(root=root.name, variables=list(variables)):
+                    with mock.patch.dict(os.environ, variables), contextlib.redirect_stdout(io.StringIO()):
+                        code = release.main(["--root", str(root), "tag-repair", "--head", self.v1])
+                    in_other = subprocess.run(["git", "-C", str(other), "tag"], capture_output=True, text=True)
+                    self.assertEqual((code, self.git("tag"), in_other.stdout), (0, "byte-stack-v1.0.0", ""))
+                    self.git("tag", "-d", "byte-stack-v1.0.0")
 
 
 class TagRepairPushTests(RepoCase):

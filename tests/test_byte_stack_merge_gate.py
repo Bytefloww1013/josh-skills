@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 from test_byte_stack_pr_review_status import HEAD, check_run, contexts, pull_request, thread
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -7,9 +7,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 from test_byte_stack_routing import host_program
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +67,7 @@ def run_audit(launch: Path, *args: str, path: Path | None = None) -> subprocess.
 
 def git_cmd(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+    for key in git_env.GIT_ENV_DROP:
         env.pop(key, None)
     env.setdefault("GIT_AUTHOR_NAME", "Test")
     env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -249,6 +253,23 @@ class AuditContractTests(unittest.TestCase):
                 self.assertEqual(other.returncode, 0)
                 self.assertEqual(other.stdout, help_text)
                 self.assertEqual(other.stderr, "")
+
+
+class GitHelperTests(unittest.TestCase):
+    def test_git_cmd_writes_to_the_folder_and_not_to_the_repository_of_the_variables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, other = Path(tmp) / "repo", Path(tmp) / "other"
+            for folder in (repo, other):
+                folder.mkdir()
+                self.assertEqual(git_cmd(folder, "init", "-q").returncode, 0)
+            (repo / "a.txt").write_text("a\n", encoding="utf-8")
+            before = sorted(other.rglob("*"))
+            redirects = git_env.redirects(other)
+            with mock.patch.dict(os.environ, redirects):
+                self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+                self.assertEqual(git_cmd(repo, "commit", "-qm", "init").returncode, 0)
+            self.assertEqual(git_cmd(repo, "ls-tree", "--name-only", "HEAD").stdout, "a.txt\n")
+            self.assertEqual(sorted(other.rglob("*")), before)
 
 
 class AuditBriefTemplateTests(unittest.TestCase):

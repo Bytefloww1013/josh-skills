@@ -27,6 +27,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
+
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_PREREQ_MISSING = 2
