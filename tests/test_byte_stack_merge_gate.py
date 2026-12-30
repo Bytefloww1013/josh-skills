@@ -267,7 +267,7 @@ class BlockTests(GateTest):
         for name in ("pr7-gate.log", "pr7-gate.txt"):
             with self.subTest(name=name):
                 saved = self.run_dir / name
-                saved.write_text("/home/u/.claude/plugins/cache/m/p/1.2.3/x", encoding="utf-8")
+                saved.write_text("/srv/u/.claude/plugins/cache/m/p/1.2.3/x", encoding="utf-8")
                 out = self.gate(URL, "--manifest", str(manifest), code=1).stdout
                 self.assertIn("- blocked: pinned plugin cache paths found: 1", out)
                 self.assertIn(RECOVERY, out)
