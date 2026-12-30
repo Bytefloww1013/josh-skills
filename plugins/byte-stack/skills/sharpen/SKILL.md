@@ -2,12 +2,6 @@
 name: sharpen
 description: Sharpen, compress, and deepen prompts using ASD-STE100 grammar, token-hygiene rules, repo GLOSSARY.md terms, Leading Words (Leitwörter), and a 4-point depth audit (--deep). Use when the user invokes /sharpen or asks to clean, compress, deepen, rewrite, or optimize a prompt, agent instruction, or skill file. Not for building a skill (use /bmode authoring-a-skill) or baseline evals (use /bmode eval).
 argument-hint: "[--in <file>] [--out <file>] [--deep] [--noguard] [<raw prompt>]"
-allowed-tools:
-  - Read
-  - Write
-  - Glob
-  - Bash(sh "${CLAUDE_PLUGIN_ROOT}/skills/bmode/bin/launch.sh" byte-stack assets *)
-  - Bash(git rev-parse --show-toplevel)
 ---
 
 # sharpen
