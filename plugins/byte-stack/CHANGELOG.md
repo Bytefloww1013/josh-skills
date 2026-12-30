@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.11
+
+- Port pre-PR reminder hook to Rust with Antigravity deny-once. <!-- #273 -->
+
 ## 1.10.10
 
 - Consolidate bmode playbooks and extract workflows. <!-- #271 -->
