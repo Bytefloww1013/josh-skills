@@ -424,6 +424,14 @@ struct Parts {
     input: Option<Input>,
 }
 
+impl Parts {
+    /// Returns where the words are in the command line.
+    fn span(&self) -> Range<usize> {
+        self.words.first().map_or(0, |word| word.span.start)
+            ..self.words.last().map_or(0, |word| word.span.end)
+    }
+}
+
 /// Why a list of commands ended.
 #[derive(Debug, PartialEq, Eq)]
 enum End {
@@ -596,7 +604,9 @@ impl Reader {
             }
             "if" => {
                 tokens.next();
+                let first = self.out.commands.len();
                 self.if_block(tokens, scope, input);
+                self.block_redirects(first, tokens, scope);
             }
             "while" | "until" => {
                 tokens.next();
@@ -643,7 +653,8 @@ impl Reader {
         }
     }
 
-    /// Reads a block and the redirections after it, which hold for each command in it.
+    /// Reads a block and the redirections after it, which hold for each command in it. The caller reads the ones after
+    /// `fi`, because they hold for every branch.
     fn block(
         &mut self,
         tokens: &mut Tokens<'_>,
@@ -654,7 +665,7 @@ impl Reader {
         let first = self.out.commands.len();
         let end = self.list(tokens, scope, input, ends);
         if matches!(end, End::Close | End::Word(_))
-            && !matches!(&end, End::Word(word) if matches!(word.as_str(), "then" | "do" | "else" | "elif"))
+            && !matches!(&end, End::Word(word) if matches!(word.as_str(), "then" | "do" | "else" | "elif" | "fi"))
         {
             self.block_redirects(first, tokens, scope);
         }
@@ -668,6 +679,11 @@ impl Reader {
             tokens.next_if(|token| matches!(token, Token::Redirect(_) | Token::Heredoc(_)))
         {
             self.part(token, &mut parts, scope);
+        }
+        if self.out.commands.len() == first {
+            // The shell opens the files of an empty block too.
+            let input = parts.input.take().unwrap_or(Input::Inherited);
+            return self.only_redirects(parts, scope, &input);
         }
         let writes: Vec<WriteTarget> = self.redirect_writes(&parts.redirects, scope);
         for command in &mut self.out.commands[first..] {
@@ -982,6 +998,23 @@ impl Reader {
             .flatten()
     }
 
+    /// Records the files that redirections without a program write.
+    fn only_redirects(&mut self, parts: Parts, scope: &Scope, input: &Input) {
+        let writes = self.redirect_writes(&parts.redirects, scope);
+        if !writes.is_empty() {
+            self.out.commands.push(SimpleCommand {
+                argv: Vec::new(),
+                span: parts.span(),
+                raw_argv: parts.words,
+                env: Vars::new(),
+                cwd: scope.cwd.clone(),
+                input: input.clone(),
+                redirects: parts.redirects,
+                writes,
+            });
+        }
+    }
+
     /// Peels one command and records it.
     fn run(&mut self, parts: Parts, scope: &mut Scope, input: &Input) {
         if let Some(raw) = arithmetic(&parts.words) {
@@ -991,10 +1024,9 @@ impl Reader {
                     scope.set(name, None);
                 }
             }
-            return;
+            return self.only_redirects(parts, scope, input);
         }
-        let span = parts.words.first().map_or(0, |word| word.span.start)
-            ..parts.words.last().map_or(0, |word| word.span.end);
+        let span = parts.span();
         let mut env = Vars::new();
         let mut words = parts.words.iter().peekable();
         while let Some((name, value)) = words.peek().and_then(|word| assignment(word)) {
@@ -1005,26 +1037,15 @@ impl Reader {
         let argv: Vec<Arg> = words
             .filter_map(|word| self.arg(word, &scope.vars))
             .collect();
-        let mut writes = self.redirect_writes(&parts.redirects, scope);
         if argv.is_empty() {
+            self.only_redirects(parts, scope, input);
             // Without a program, the assignments stay in the shell.
             for (name, value) in env {
                 scope.set(&name, value);
             }
-            if !writes.is_empty() {
-                self.out.commands.push(SimpleCommand {
-                    argv,
-                    raw_argv: parts.words,
-                    env: Vars::new(),
-                    cwd: scope.cwd.clone(),
-                    input: input.clone(),
-                    redirects: parts.redirects,
-                    writes,
-                    span,
-                });
-            }
             return;
         }
+        let mut writes = self.redirect_writes(&parts.redirects, scope);
         let mut call = Peeled {
             argv,
             env,

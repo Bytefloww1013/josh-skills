@@ -370,11 +370,12 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
     while let Some(word) = words.next() {
         let text = word.text.as_str();
         if !in_flags || !text.starts_with('-') || text == "-" {
-            if call.endpoint.is_none() {
-                call.endpoint = Some(word.clone());
+            if let Some(endpoint) = &call.endpoint {
+                // A second endpoint is an error in gh, unless one of the two comes from an expansion.
+                call.unsure |= endpoint.known().is_none() || word.known().is_none();
             } else {
-                // A second endpoint is an error in gh, unless it comes from an expansion.
-                call.unsure |= word.known().is_none();
+                call.unsure |= word.splits;
+                call.endpoint = Some(word.clone());
             }
         } else if text == "--" {
             in_flags = false;
@@ -410,6 +411,8 @@ impl GhApiCommand {
             return;
         }
         let value = attached.or_else(|| words.next().cloned());
+        // Without quotes, the value can hold more flags.
+        self.unsure |= value.as_ref().is_some_and(|value| value.splits);
         if is_method {
             self.method = value;
         } else if is_field {

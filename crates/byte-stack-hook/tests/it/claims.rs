@@ -304,12 +304,24 @@ fn the_same_command_must_not_change_what_the_gate_has_read() {
             "gh pr comment 3 --body-file {B} > {B}",
             "echo hi > {B} && gh pr comment 3 --body \"$(cat {B})\"",
             "echo hi > {B} && gh api repos/o/r/issues/3/comments -F body=@{B}",
+            // A block that runs nothing still empties its file.
+            "case x in x) ;; esac > {B} && gh pr comment 3 --body-file {B}",
+            "case x in x) ;; esac > '{H}/post.md.claims'; gh pr comment 3 --body-file {B}",
+            "case x in x) ;; esac > \"$TARGET\"; gh pr comment 3 --body-file {B}",
+            "((1)) > {B}; gh pr comment 3 --body-file {B}",
+            // The shell empties the file before the first branch runs.
+            "if true; then gh pr comment 3 --body-file {B}; else true; fi > {B}",
+            "if gh pr comment 3 --body-file {B}; then true; fi > {B}",
         ],
     );
     desk.allows(&[
         "gh pr comment 3 --body-file {B} && rm {B}",
         "gh pr comment 3 --body-file {B} 2>&1 | tail -1",
         "echo hi > '{H}/other.md' && gh pr comment 3 --body-file {B}",
+        "case x in x) ;; esac > '{H}/other.md'; gh pr comment 3 --body-file {B}",
+        "case x in x) ;; esac < {B}; gh pr comment 3 --body-file {B}",
+        "gh pr comment 3 --body-file {B}; case x in x) ;; esac > {B}",
+        "if true; then gh pr comment 3 --body-file {B}; else true; fi > '{H}/log'",
         "python3 check_claims.py {B} && gh pr comment 3 --body-file {B}",
         "git add -A && git commit -qm x && gh pr comment 3 --body-file {B}",
     ]);
@@ -328,6 +340,8 @@ fn nothing_that_runs_beside_the_post_may_change_its_files() {
             "gh pr comment 3 --body-file {B} | cat | tee '{H}/post.md.refuter.md'",
             "gh pr comment 3 --body-file {B} | if true; then tee {B}; fi",
             "gh pr comment 3 --body-file {B} | case x in x) cat;; esac > {B}",
+            "gh pr comment 3 --body-file {B} | case x in x) ;; esac > {B}",
+            "gh pr comment 3 --body-file {B} | if true; then true; else case a in b) ;; esac; fi > {B}",
             "(gh pr comment 3 --body-file {B}; true) | tee {B}",
             "gh pr comment 3 --body-file {B} | { true || false; cat; } > {B}",
             "bash -c \"gh pr comment 3 --body-file {B} | tee {B}\"",
@@ -375,9 +389,22 @@ fn a_rest_call_that_posts_text_is_gated() {
         &[
             "gh api repos/o/r/issues/3/comments -f body=\"$BODY\"",
             "gh api repos/o/r/issues/3/comments $ARGS",
+            "gh api $ARGS",
+            "gh api $ARGS repos/o/r/issues/3/comments",
+            "gh api \"$FLAG\" repos/o/r/issues/3/comments",
+            "gh api repos/$REPO/issues/3/comments -f body='Thanks'",
+            "gh api repos/o/r/issues/3/comments -f id=$ID",
+            "gh api repos/o/r/issues/3/comments -H $HDR",
+            "gh api repos/o/r/issues/3/comments --jq=$QUERY",
+            "gh api -X GET repos/o/r/issues/3/comments -H $HDR",
+            "gh api -X $METHOD repos/o/r/issues/3/comments",
+            "gh api repos/o/r/issues/3/comments --input $FILE",
         ],
     );
     desk.allows(&[
+        "gh api repos/o/r/issues/3/comments -H \"$HDR\" -f body='Thanks'",
+        "gh api \"repos/$REPO/issues/3/comments\" -f body='Thanks'",
+        "gh api -H \"$AUTH\" user",
         "gh api repos/o/r/issues/3/comments",
         "gh api repos/o/r/issues/3/comments -f body='Thanks, done.'",
         "gh api repos/o/r/issues/3/comments -f body='@dev thanks'",
@@ -479,9 +506,14 @@ fn a_graphql_call_can_not_hide_its_mutation() {
             // Without quotes, an ID can hold more fields.
             "gh api graphql -f query='mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"Thanks\"}) { id } }' \
              -f id=$ID",
+            &format!("gh api graphql {read} -f id=$ID"),
+            &format!("gh api graphql {read} -H $HDR"),
+            "gh api graphql -f query='mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { \
+             thread { isResolved } } }' -f threadId=$T",
         ],
     );
     let fact = "-f 'req[body]=Fixed in 2.1.0'";
+    let noted = |input: &str| format!("{} -f 'req[note]=Fixed in 2.1.0'", whole(input));
     desk.refuses(
         "version `2.1.0`",
         &[
@@ -489,6 +521,16 @@ fn a_graphql_call_can_not_hide_its_mutation() {
             &format!("{} {fact}", whole("input:$req")),
             &format!("{} {fact}", whole("input : # the text\n , $req")),
             &format!("{} -f 'req[note]=Fixed in 2.1.0'", whole("input:\n$req")),
+            // A `#` in a string starts no comment.
+            &noted("a: \"x # y\", input: $req"),
+            &noted("a: \"x \\\" # y\", input: $req"),
+            &noted("a: \"\\\\\", input: # \"\n $req"),
+            &noted("a: \"\", input: # \"\n $req"),
+            &noted("a: \"\"\"x \" # y\"\"\", input: $req"),
+            &noted("a: \"\"\"x \\\"\"\" # y\"\"\", input: $req"),
+            // A quote in a comment starts no string, and a carriage return ends a comment.
+            &noted("# it is 5\" wide\n input: # \"\n $req"),
+            &noted("# note\r input: $req"),
             "gh api graphql -f query='mutation($p: UpdatePullRequestInput!) { updatePullRequest(input: $p) { pullRequest { id \
              } } }' -f 'p[title]=Release 2.1.0'",
             // gh sends a query from `-F` even when a later one comes from `-f`.
@@ -504,6 +546,8 @@ fn a_graphql_call_can_not_hide_its_mutation() {
         &format!("gh api graphql/ {read}"),
         &format!("gh api graphql {read} -f owner=\"$OWNER\" -F number=\"$PR\""),
         &format!("{} -f 'req[body]=Thanks'", whole("input: $req")),
+        &noted("# input: $req\n input: {id: 3}"),
+        &noted("a: \"x\" # input: $req\n input: {id: 3}"),
         "gh api graphql -f query='mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { thread { \
          isResolved } } }' -f threadId=\"$T\"",
     ]);

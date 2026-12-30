@@ -27,6 +27,9 @@ const MAX_REQUEST: u64 = 1 << 20;
 /// Programs that write what their arguments say, in ways that the shell analysis has no list for.
 const FETCHERS: [&str; 5] = ["curl", "wget", "patch", "tar", "unzip"];
 
+/// The quotes around a GraphQL string that can span lines.
+const BLOCK_QUOTE: &str = "\"\"\"";
+
 const INTERPRETERS: [&str; 5] = ["python", "python3", "node", "ruby", "perl"];
 
 /// The Git commands that change files.
@@ -520,10 +523,8 @@ fn is_id(field: &Arg) -> bool {
 fn changes_text(query: &str) -> bool {
     let query = query.to_lowercase();
     // GraphQL ignores comments, white space and commas.
-    let compact: String = query
-        .lines()
-        .filter_map(|line| line.split('#').next())
-        .flat_map(str::chars)
+    let compact: String = without_comments(&query)
+        .chars()
         .filter(|c| !c.is_whitespace() && *c != ',')
         .collect();
     // A variable for the whole input can carry any field.
@@ -532,6 +533,54 @@ fn changes_text(query: &str) -> bool {
             .iter()
             .any(|word| query.contains(word))
             || compact.contains("input:$"))
+}
+
+/// Removes the comments of a GraphQL document. A `#` inside a string starts none.
+fn without_comments(document: &str) -> String {
+    let mut kept = String::with_capacity(document.len());
+    let mut rest = document;
+    while let Some(at) = rest.find(['"', '#']) {
+        let (before, found) = rest.split_at(at);
+        kept.push_str(before);
+        if found.starts_with('#') {
+            rest = found.find(['\n', '\r']).map_or("", |end| &found[end..]);
+        } else {
+            let (string, after) = found.split_at(string_len(found));
+            kept.push_str(string);
+            rest = after;
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// Returns the length of the GraphQL string at the start of a text, with its quotes. An open string takes the whole text.
+fn string_len(text: &str) -> usize {
+    let quote = if text.starts_with(BLOCK_QUOTE) {
+        BLOCK_QUOTE
+    } else {
+        "\""
+    };
+    let mut at = quote.len();
+    while let Some(next) = text[at..].find(['"', '\\']) {
+        at += next;
+        if text[at..].starts_with(quote) {
+            return at + quote.len();
+        }
+        let is_escape = text[at..].starts_with('\\');
+        at += 1;
+        // A block string has one escape, `\"""`. A plain string can escape any character.
+        if is_escape && quote == BLOCK_QUOTE {
+            at += if text[at..].starts_with(quote) {
+                quote.len()
+            } else {
+                0
+            };
+        } else if is_escape {
+            at += text[at..].chars().next().map_or(0, char::len_utf8);
+        }
+    }
+    text.len()
 }
 
 /// Collects the texts that a request posts: each title and body, and everything that goes with a GraphQL query.

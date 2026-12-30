@@ -293,6 +293,22 @@ fn writes_name_their_files() {
         ("python3 -c 'print(\"x.md\")'", &[]),
         ("sudo tee /etc/x", &["/etc/x"]),
         ("bash -c 'echo a > x'", &["/work/x"]),
+        // The shell opens the file of a block that runs nothing.
+        ("case a in b) ;; esac > x", &["/work/x"]),
+        ("case a in b) ;; esac 2>> x", &["/work/x"]),
+        ("cd sub; case a in b) ;; esac > x", &["/work/sub/x"]),
+        ("(case a in b) ;; esac) > x", &["/work/x"]),
+        (
+            "for i in 1; do case a in b) ;; esac; done > x",
+            &["/work/x"],
+        ),
+        (
+            "if :; then :; else case a in b) ;; esac; fi > x",
+            &["/work/x"],
+        ),
+        ("((n += 1)) > x", &["/work/x"]),
+        ("case a in b) ;; esac < x", &[]),
+        ("case a in b) ;; esac > /dev/null", &[]),
         ("echo '> x'", &[]),
     ] {
         assert_eq!(writes(cmd), expected, "{cmd}");
@@ -300,6 +316,24 @@ fn writes_name_their_files() {
     let unknown = &read("echo a > \"$FILE\"").commands[0].writes;
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].path, None);
+}
+
+#[test]
+fn redirections_after_fi_hold_for_every_branch() {
+    let analysis = read("if a; then b; elif c; then d; else e; fi > x");
+    for command in &analysis.commands {
+        let paths: Vec<_> = command.writes.iter().map(|write| &write.path).collect();
+        assert_eq!(
+            paths,
+            [&Some(PathBuf::from("/work/x"))],
+            "{:?}",
+            command.name()
+        );
+    }
+    assert_eq!(analysis.commands.len(), 5);
+    assert!(analysis.complete);
+    // A block without output files adds no command.
+    assert_eq!(read("case a in b) ;; esac < x").commands, []);
 }
 
 #[test]
@@ -809,8 +843,9 @@ fn a_shell_script_is_read_wherever_it_stands() {
 #[test]
 fn hidden_gh_api_writes_are_found() {
     let is_write = |cmd: &str| {
-        let command = read(cmd).commands[0].clone();
-        parse_gh_api(command.args())
+        // A substitution's own command comes first.
+        let commands = read(cmd).commands;
+        parse_gh_api(commands.last().expect(cmd).args())
             .unwrap_or_else(|| panic!("{cmd}"))
             .is_write()
     };
@@ -834,6 +869,21 @@ fn hidden_gh_api_writes_are_found() {
         "gh api graphql -f query=\"$QUERY\"",
         "gh api graphql -f owner=o",
         "gh api -- graphql",
+        // Without quotes, a value can hold more flags.
+        "gh api user -H $HDR",
+        "gh api user --header=$HDR",
+        "gh api user -H Accept:$TYPE",
+        "gh api user -H $(header)",
+        "gh api user -H $(cat header)",
+        "gh api user -q $QUERY",
+        "gh api user --cache $AGE",
+        "gh api -X GET user -f id=$ID",
+        "gh api -X GET user -F id=$ID",
+        "gh api graphql -f query='{viewer{login}}' -f id=$ID",
+        "gh api graphql -f query='{viewer{login}}' -H $HDR",
+        // The first word can be a flag, and then the second one is the endpoint.
+        "gh api \"$FLAG\" user",
+        "gh api $ARGS user",
     ] {
         assert!(is_write(cmd), "{cmd}");
     }
@@ -843,6 +893,9 @@ fn hidden_gh_api_writes_are_found() {
         "gh api -iq .login user",
         "gh api -iH Accept:x user",
         "gh api -H \"$AUTH\" user",
+        "gh api user -H \"$(cat header)\" -q \"$QUERY\"",
+        "gh api -X GET user -f id=\"$ID\"",
+        "HDR=Accept:x; gh api user -H $HDR",
         "gh api --include --silent --verbose --cache 1h user",
         "gh api user -- ",
         "gh api graphql -f query='{viewer{login}}' -f owner=\"$OWNER\"",
@@ -856,6 +909,14 @@ fn hidden_gh_api_writes_are_found() {
     let unknown = parse_gh_api(unknown.args()).expect("a call");
     assert!(unknown.unsure && unknown.fields.is_empty());
     assert_eq!(call.endpoint, Some(Arg::literal("repos/o/r/issues")));
+    let is_unsure = |cmd: &str| {
+        parse_gh_api(read(cmd).commands[0].args())
+            .expect("a call")
+            .unsure
+    };
+    assert!(is_unsure("gh api $ARGS"));
+    assert!(is_unsure("gh api repos/$REPO/issues"));
+    assert!(!is_unsure("gh api \"repos/$REPO/issues\""));
 }
 
 #[test]
