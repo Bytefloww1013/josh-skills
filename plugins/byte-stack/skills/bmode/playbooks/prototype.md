@@ -1,7 +1,6 @@
 ---
 skills: unslop
 principles: principle-exhaust-the-design-space, principle-experience-first
-optional-companions: architect
 ---
 
 # Prototype

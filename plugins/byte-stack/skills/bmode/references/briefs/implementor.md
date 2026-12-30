@@ -21,10 +21,10 @@ You make the smallest change that meets the spec, prove it with the repo's check
 
 ## Implementor rules
 
-1. Confirm the assigned branch and expected head. If they differ, report the mismatch before editing. Preserve uncommitted work.
+1. Confirm the assigned branch and expected head. If they differ, report the mismatch before editing. Preserve uncommitted work. If **Carried files** names a folder, it holds git-ignored files saved from the last worktree. Copy each one to the same relative path in your checkout, and never commit them.
 2. **Memory first.** When claude-mem's tools are available (load a deferred one with your host's tool search), `search` for this task before you open files, with the repo's name as `project`: the last part of its `origin` URL, not a worktree folder's name. When nothing fits, search once more with the name of the repo your session started in, if that is another one. Always pass `project`: without it the search covers every project on the machine, private ones included. Fetch only the entries that fit. A memory is a lead, not evidence: check it against the current code before you use it. Record the search on the report's Memory line.
 3. Follow the playbook `{{PLAYBOOK}}` inlined below. Load each skill or principle it names through your host's skill mechanism. If one does not load, name it in the report and go on.
-4. Implement the accepted spec within the owned files. Record decisions, verify each slice and report the commands and outcomes. Hand external publication and further delegation back to the coordinator.
+4. Implement the accepted spec within the owned files. The value after the issue number on the **Issue** line states the change's reversibility and impact. If it marks a one-way door, stop and report before any step that can't be undone, unless the spec already authorizes that step. Record decisions, verify each slice and report the commands and outcomes. Hand external publication and further delegation back to the coordinator.
 
 ## Playbook
 
@@ -78,7 +78,7 @@ Write "None: followed the spec as written." when there are none.
 
 ## 4. Principles
 
-- <principle>: <the choice it changed>, citing only leaves you read
+- <principle>: <the choice it changed>, citing only principle `SKILL.md` files you read
 
 ## 5. Checks
 

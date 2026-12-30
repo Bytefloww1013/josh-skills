@@ -50,7 +50,7 @@ Keep secrets, tokens, private keys, and machine-local home paths (`/home/...`, `
    { ... }
    EOF
    ```
-4. Verify strict schema compliance and `$bmode` discovery from the worktree:
+4. Verify strict schema compliance and `bmode` discovery from the worktree:
    ```sh
    sh "<bmode directory>/bin/launch.sh" byte-stack capture-playbook validate "<written path>"
    sh "<bmode directory>/bin/launch.sh" byte-stack assets list-playbooks

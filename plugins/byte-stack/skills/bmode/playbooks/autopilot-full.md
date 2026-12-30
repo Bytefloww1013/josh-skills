@@ -1,7 +1,6 @@
 ---
 skills: technical-writing, unslop
 principles: principle-separate-before-serializing-shared-state, principle-guard-the-context-window, principle-prove-it-works
-optional-companions: byte-handoff
 ---
 
 # Autopilot full

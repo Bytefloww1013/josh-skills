@@ -1,7 +1,6 @@
 ---
 skills: takeover
 principles: principle-prove-it-works
-optional-companions: byte-handoff
 ---
 
 # Session pickup
