@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use byte_stack_core::proc::{
-    Call, EnvMap, Runner, find_program, gh, gh_failure, is_executable, time_limit,
+    Call, EnvMap, Guard, Runner, find_program, gh, gh_failure, is_executable, time_limit,
 };
 
 use crate::common::{Temp, env};
@@ -74,6 +74,35 @@ fn a_time_limit_ends_the_whole_group() {
         Vec::<String>::new(),
         "a child outlived the limit"
     );
+}
+
+#[test]
+fn a_guard_gives_programs_a_folder_and_removes_it() {
+    let guard = Guard::start(&env()).unwrap();
+    let folder = guard.folder().to_path_buf();
+    let run = |script: &str, timeout| {
+        let call = sh(script, timeout).cwd(&folder);
+        Runner::native().run_guarded(&call, &guard)
+    };
+    let output = run("cat; pwd; echo no >&2; exit 3", SECOND * 20).unwrap();
+    assert_eq!(
+        (output.code, output.stdout_text(), output.stderr_text()),
+        (3, format!("{}\n", folder.display()), "no\n".to_owned())
+    );
+    assert_eq!(run("kill -SEGV $$", SECOND * 20).unwrap().code, -11);
+    assert!(run("sleep 30", SECOND / 2).unwrap_err().is_timeout());
+    let missing = Call::new("no-such-program", [""; 0], env(), SECOND);
+    let error = Runner::native().run_guarded(&missing, &guard).unwrap_err();
+    assert!(error.is_missing(), "{error}");
+    // A test can leave a folder that nobody can write to.
+    run(
+        "mkdir locked && touch locked/file && chmod 500 locked",
+        SECOND * 20,
+    )
+    .unwrap();
+    assert!(folder.join("locked/file").exists());
+    drop(guard);
+    assert!(!folder.exists());
 }
 
 #[test]

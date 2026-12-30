@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -17,6 +19,8 @@ import git_env  # drops the variables that Git sets for its own hooks
 from test_byte_stack_routing import host_program
 
 ROOT = Path(__file__).resolve().parents[1]
+# macOS has no call that says which cores this process may use.
+CORES = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/audit"
 LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
@@ -1326,7 +1330,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^=== .* ===$", log.read_text(encoding="utf-8")),
                          ["=== test_left (exit 0) ===", "=== test_right (exit 0) ==="])
 
-    @unittest.skipIf(len(os.sched_getaffinity(0)) < 2, "one core runs one module at a time")
+    @unittest.skipIf(CORES < 2, "one core runs one module at a time")
     def test_tests_and_settle_run_the_modules_at_the_same_time(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "par", source_mode=True)
         marks = self.parallel_modules(repo)
@@ -1350,6 +1354,107 @@ class AuditReportAndApplyTests(unittest.TestCase):
         late = run_audit(script, "tests", str(run_dir))
         self.assertEqual((late.returncode, late.stderr), (2, "apply already ran for this RUN_DIR\n"))
         self.assertEqual((run_dir / "tests-before.log").read_text(encoding="utf-8"), before)
+
+    def test_a_module_that_a_signal_ends_is_a_failure_before_and_after(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "sig", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        (repo / "scripts/verify.sh").write_text("echo tests/test_crash.py\necho tests/test_sample.py\n", encoding="utf-8")
+        crash = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        passes = "import unittest\nclass T(unittest.TestCase):\n    def test_pass(self):\n        pass\n"
+        for name, before in (("known", crash), ("new", passes)):
+            with self.subTest(name):
+                (repo / "tests/test_crash.py").write_text(before, encoding="utf-8")
+                self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+                self.assertEqual(git_cmd(repo, "commit", "-qm", name).returncode, 0)
+                run_dir = self.tmp / f"sig-{name}"
+                for step in (("plan", "alpha", "--out"), ("tests",), ("report",)):
+                    proc = run_audit(script, *step, str(run_dir))
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                problem = "Test module `test_crash` failed before apply."
+                self.assertEqual(problem in (run_dir / "findings.json").read_text(encoding="utf-8"), before == crash)
+                self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+                (repo / "tests/test_crash.py").write_text(crash, encoding="utf-8")
+                self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+                state = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+                self.assertEqual((state["reverted"], state["newly_failed"]), (False, []) if before == crash else (True, ["test_crash"]))
+                self.assertEqual(git_cmd(repo, "checkout", "-q", "--", "plugins").returncode, 0)
+
+    def test_nothing_of_a_module_outlives_the_command(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "end", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        # A shell starts a background job with SIGINT ignored, and a child process inherits that.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        marks = self.tmp / "marks"
+        marks.mkdir()
+        (repo / "tests/test_sample.py").write_text(
+            "from pathlib import Path\n"
+            "import os, subprocess, sys, tempfile, time, unittest\n"
+            f"marks = Path({str(marks)!r})\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_hang(self):\n"
+            "        folder = tempfile.mkdtemp()\n"
+            "        if (marks / 'hang').exists():\n"
+            "            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+            "            (marks / 'part').write_text(f'{os.getpid()} {child.pid} {folder}')\n"
+            "            (marks / 'part').rename(marks / 'started')\n"
+            "            time.sleep(300)\n"
+            "        (marks / 'folder').write_text(folder)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "a module that hangs").returncode, 0)
+
+        def runs(pid):
+            stat = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, check=False).stdout
+            return bool(stat.strip()) and not stat.startswith("Z")
+
+        def stop(command, run_dir, number):
+            (marks / "hang").touch()
+            proc = subprocess.Popen(
+                ["/bin/sh", str(script), "byte-stack", "audit", command, str(run_dir)],
+                env={**os.environ, "BYTE_STACK_BIN": str(host_program())},
+            )
+            self.addCleanup(proc.kill)
+            end = time.monotonic() + 60
+            while not (marks / "started").exists():
+                self.assertLess(time.monotonic(), end, "the module did not start")
+                time.sleep(0.02)
+            worker, child, folder = (marks / "started").read_text(encoding="utf-8").split(" ", 2)
+            (marks / "started").unlink()
+            (marks / "hang").unlink()
+            proc.send_signal(number)
+            self.assertEqual(proc.wait(timeout=30), -number)
+            end = time.monotonic() + 10
+            try:
+                while runs(worker) or runs(child) or Path(folder).exists():
+                    self.assertLess(time.monotonic(), end, "a process or a folder of the module is left")
+                    time.sleep(0.02)
+            finally:
+                for pid in filter(runs, (worker, child)):
+                    os.kill(int(pid), signal.SIGKILL)
+
+        run_dir = self.tmp / "end-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
+        for number in signals:
+            with self.subTest(command="tests", number=number):
+                stop("tests", run_dir, number)
+                self.assertFalse((run_dir / "tests-before.log").exists())
+        for step in ("tests", "report", "apply"):
+            self.assertEqual(run_audit(script, step, str(run_dir)).returncode, 0)
+        self.assertFalse(Path((marks / "folder").read_text(encoding="utf-8")).exists())
+        for number in signals:
+            with self.subTest(command="settle", number=number):
+                stop("settle", run_dir, number)
+        # An interrupted `settle` can run again.
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "settled")
+        self.assertEqual(list(repo.rglob("__pycache__")), [])
+
+    def test_this_module_loads_where_python_cannot_read_the_cpu_affinity(self):
+        code = "import os; vars(os).pop('sched_getaffinity', None); import test_byte_stack_audit"
+        proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "tests", capture_output=True, text=True, check=False)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
 
     def test_tests_records_a_failing_module_and_refuses_when_it_cannot_run(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "bad", source_mode=True)

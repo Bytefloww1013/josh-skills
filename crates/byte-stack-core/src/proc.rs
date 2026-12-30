@@ -4,11 +4,13 @@ use std::backtrace::Backtrace;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
+use std::os::fd::AsFd as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -308,24 +310,47 @@ impl Runner {
         if let Some(mock) = &self.mock {
             return mock.answer(call);
         }
-        let mut child = call
-            .command()?
-            .stdin(if call.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| ProcError::new(Kind::Io(error)))?;
-        let result = collect(&mut child, call);
-        if result.is_err() {
-            kill_group(&child);
-            // The kill can only fail for a process that is gone, and then this returns at once.
-            let _ = child.kill();
-            let _ = child.wait();
+        let mut command = call.command()?;
+        command.stdin(if call.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = start(command)?;
+        wait_for(&mut child, call)
+    }
+
+    /// Runs a program as [`Self::run`] does, and also kills its process group when this process ends first.
+    ///
+    /// The program gets no input: a [`Call::stdin`] has no effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProcError`] in the same cases as [`Self::run`].
+    pub fn run_guarded(&self, call: &Call, guard: &Guard) -> Result<Output, ProcError> {
+        #[cfg(feature = "test-util")]
+        if let Some(mock) = &self.mock {
+            return mock.answer(call);
         }
+        let io = |error| ProcError::new(Kind::Io(error));
+        let pipe = guard.pipe.as_ref().ok_or(ProcError::new(Kind::Missing))?;
+        let direct = call.command()?;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", REGISTER, "sh"])
+            .arg(direct.get_program())
+            .args(direct.get_args())
+            .env_clear()
+            .envs(&call.env)
+            .process_group(0)
+            .stdin(pipe.as_fd().try_clone_to_owned().map_err(io)?);
+        if let Some(cwd) = &call.cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = start(command)?;
+        let result = wait_for(&mut child, call);
+        // The write fails only when the guard is gone, and then nothing needs the number.
+        let _ = writeln!(&*pipe, "-{}", child.id());
         result
     }
 
@@ -347,6 +372,122 @@ impl Runner {
             .map(drop)
             .map_err(|error| ProcError::new(Kind::Io(error)))
     }
+}
+
+/// The program of a [`Guard`]. It makes the folder, prints its path, and then reads the process groups to end.
+///
+/// Its input ends when the process that started it is gone, whatever the reason was, and when no program is still
+/// between its start and its line. A line is the number of a group that starts, or minus the number of one that ended,
+/// because the system can give that number to another program. `KILL` ends the groups at once. A process that was just killed can still finish a
+/// write, so the folder may need a second try. A test can leave a folder that it made read-only.
+const GUARD: &str = r#"
+trap '' HUP INT QUIT TERM
+folder=$(mktemp -d) || exit 1
+printf '%s\n' "$folder"
+exec >&-
+groups=' '
+while read -r line; do
+	case $line in
+		-*) case $groups in *" $line "*) groups="${groups%% $line *} ${groups#* $line }" ;; esac ;;
+		*) groups="$groups-$line " ;;
+	esac
+done
+[ "$groups" = ' ' ] || kill -s KILL -- $groups
+for try in 1 2 3 4 5 6 7 8 9 10; do
+	rm -rf -- "$folder" && exit
+	chmod -R u+rwX -- "$folder"
+	sleep 0.1
+done
+exit 1
+"#;
+
+/// Tells the guard, whose input is this program's input, about the process group. Then it becomes the real program.
+const REGISTER: &str = r#"echo "$$" >&0 && exec "$@" </dev/null"#;
+
+/// A process that cleans up after this one, however this one ends.
+///
+/// It gives the programs of [`Runner::run_guarded`] a temporary folder. When the guard is dropped, or this process is
+/// killed, it kills those that still run and removes the folder.
+#[derive(Debug)]
+pub struct Guard {
+    child: Child,
+    /// The input of the guard. Its end is the sign to clean up.
+    pipe: Option<ChildStdin>,
+    folder: PathBuf,
+}
+
+impl Guard {
+    /// Starts the guard and waits for its folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProcError`] when the shell does not start or can't make the folder.
+    pub fn start(env: &EnvMap) -> Result<Self, ProcError> {
+        let io = |error| ProcError::new(Kind::Io(error));
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", GUARD])
+            .env_clear()
+            .envs(env)
+            .env("PATH", SAFE_PATH)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(io)?;
+        let (pipe, out) = (child.stdin.take(), child.stdout.take());
+        let mut guard = Self {
+            child,
+            pipe,
+            folder: PathBuf::new(),
+        };
+        let mut line = Vec::new();
+        if let Some(out) = out {
+            BufReader::new(out)
+                .read_until(b'\n', &mut line)
+                .map_err(io)?;
+        }
+        if line.pop() != Some(b'\n') {
+            return Err(io(io::Error::other("no temporary folder")));
+        }
+        guard.folder = OsString::from_vec(line).into();
+        Ok(guard)
+    }
+
+    /// Returns the temporary folder. Only this user can read it.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+}
+
+impl Drop for Guard {
+    /// Waits until the guard has cleaned up.
+    fn drop(&mut self) {
+        self.pipe = None;
+        // Nothing is left to do when the guard is gone already.
+        let _ = self.child.wait();
+    }
+}
+
+fn start(mut command: Command) -> Result<Child, ProcError> {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| ProcError::new(Kind::Io(error)))
+}
+
+/// Collects the output of a program, and kills its process group when it does not end well.
+fn wait_for(child: &mut Child, call: &Call) -> Result<Output, ProcError> {
+    let result = collect(child, call);
+    if result.is_err() {
+        kill_group(child);
+        // The kill can only fail for a process that is gone, and then this returns at once.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn collect(child: &mut Child, call: &Call) -> Result<Output, ProcError> {

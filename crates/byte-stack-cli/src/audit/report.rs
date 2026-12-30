@@ -23,11 +23,56 @@ rx!(TEST_FAILED = concat!(
     r"^(?:FAIL|ERROR):\s+(?:([A-Za-z0-9_]+)\s+\(unittest\.loader\._FailedTest",
     r"|[^\s]+\s+\(([A-Za-z0-9_]+)\.)"
 ));
-rx!(MODULE_FAILED = r"^=== (test_[a-z0-9_]+) \(exit [1-9][0-9]*\) ===$");
+rx!(MODULE_ENDED = r"^=== (test_[a-z0-9_]+) \((.*)\) ===$");
 
 /// Reports a log or an output in which at least one test ran.
 pub(super) fn ran_tests(text: &str) -> bool {
     RAN_TESTS.is_match(text, false)
+}
+
+/// How a test module ended. Only [`Self::Passed`] is a pass, in memory and in a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    Passed,
+    /// The exit code, or minus the signal number when a signal ended the module.
+    Failed(i32),
+    TimedOut,
+    /// Python did not start.
+    CouldNotRun,
+}
+
+impl Ended {
+    /// The text of a pass in a log. Each other text is a failure.
+    const PASSED: &'static str = "exit 0";
+
+    pub(super) const fn from_code(code: i32) -> Self {
+        if code == 0 {
+            Self::Passed
+        } else {
+            Self::Failed(code)
+        }
+    }
+
+    /// Returns the line of a log that comes before the output of a module.
+    pub(super) fn heading(self, module: &str) -> String {
+        let how = match self {
+            Self::Passed => Self::PASSED.to_owned(),
+            Self::Failed(code) if code < 0 => format!("signal {}", code.unsigned_abs()),
+            Self::Failed(code) => format!("exit {code}"),
+            Self::TimedOut => "timed out".to_owned(),
+            Self::CouldNotRun => "could not run".to_owned(),
+        };
+        format!("=== {module} ({how}) ===")
+    }
+
+    /// Returns the module that a heading names, when it did not pass.
+    fn failed_module(line: &str) -> Option<&str> {
+        let groups = MODULE_ENDED.groups(line)?;
+        match groups[..] {
+            [_, Some(module), how] if how != Some(Self::PASSED) => Some(module),
+            _ => None,
+        }
+    }
 }
 
 /// The log of one run of the test modules.
@@ -58,15 +103,11 @@ impl TestLog {
             .lines()
             .filter_map(|line| {
                 let line = strip(line);
-                let groups = MODULE_FAILED
-                    .groups(line)
-                    .or_else(|| TEST_FAILED.groups(line))?;
-                groups
-                    .into_iter()
-                    .skip(1)
-                    .flatten()
-                    .next()
-                    .map(str::to_owned)
+                let failed = Ended::failed_module(line).or_else(|| {
+                    let groups = TEST_FAILED.groups(line)?;
+                    groups.into_iter().skip(1).flatten().next()
+                });
+                failed.map(str::to_owned)
             })
             .collect();
         failed.sort();
@@ -307,7 +348,26 @@ fn delete_patch(snapshot: &Path, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::TestLog;
+    use super::{Ended, TestLog};
+
+    #[test]
+    fn only_a_pass_reads_as_a_pass() {
+        for ended in [
+            Ended::from_code(0),
+            Ended::from_code(1),
+            Ended::from_code(-11),
+            Ended::TimedOut,
+            Ended::CouldNotRun,
+        ] {
+            let log = TestLog::parse(&ended.heading("test_a"));
+            assert_eq!(log.failed.is_empty(), ended == Ended::Passed, "{ended:?}");
+        }
+        // An older program wrote a signal as a negative code.
+        assert_eq!(
+            TestLog::parse("=== test_a (exit -11) ===\n").failed,
+            ["test_a"]
+        );
+    }
 
     #[test]
     fn a_log_names_failed_modules_and_collision_warnings() {
