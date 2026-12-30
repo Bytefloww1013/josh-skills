@@ -1,2 +1,7 @@
+interface:
+  display_name: "Audit"
+  short_description: "Audit a byte-stack skill or the whole plugin"
+  default_prompt: "Use $audit to check this skill for dead files and broken references."
+
 policy:
   allow_implicit_invocation: false

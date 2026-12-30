@@ -1,6 +1,6 @@
 ---
 name: issue-queue
-description: "Work a queue of GitHub issues one at a time, each in a fresh child, and merge each PR only with approval. Use for /issue-queue."
+description: "Work a queue of GitHub issues one at a time and merge each PR only with approval. Manual only (/issue-queue)."
 disable-model-invocation: true
 argument-hint: "<owner/repo> <N | issue numbers...>"
 ---

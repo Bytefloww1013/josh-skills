@@ -1,0 +1,7 @@
+interface:
+  display_name: "State Machine Audit"
+  short_description: "Find and map implicit state machines"
+  default_prompt: "Use $state-machine-audit to audit the status fields in this app."
+
+policy:
+  allow_implicit_invocation: true

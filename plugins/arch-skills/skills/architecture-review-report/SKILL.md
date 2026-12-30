@@ -1,6 +1,7 @@
 ---
 name: architecture-review-report
-description: "Reviews the architecture in a written plan, spec, RFC, design doc or set of GitHub issues and writes an evidence-based report: each finding quotes its text and gives a severity, an impact and a suggestion. Use for \"review this spec\" or \"what's wrong with this plan\"."
+description: "Review the architecture in a plan, spec, RFC, design doc or set of issues. Use when asked to review a spec or say what is wrong with a plan."
+disable-model-invocation: false
 ---
 
 # Architecture Review Report

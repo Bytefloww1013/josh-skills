@@ -1,0 +1,7 @@
+interface:
+  display_name: "Takeover"
+  short_description: "Take over a PR, branch or agent thread"
+  default_prompt: "Use $takeover to finish this pull request."
+
+policy:
+  allow_implicit_invocation: true

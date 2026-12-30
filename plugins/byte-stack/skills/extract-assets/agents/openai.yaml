@@ -1,2 +1,7 @@
+interface:
+  display_name: "Extract Assets"
+  short_description: "Propose repo-owned byte-stack assets"
+  default_prompt: "Use $extract-assets to propose assets for this repository."
+
 policy:
   allow_implicit_invocation: false

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Architecture Decision Review"
+  short_description: "Review a design choice and return an ADR"
+  default_prompt: "Use $architecture-decision-review to review this design choice."
+
+policy:
+  allow_implicit_invocation: true

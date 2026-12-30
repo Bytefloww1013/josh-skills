@@ -1,2 +1,7 @@
+interface:
+  display_name: "Bmode"
+  short_description: "Route a repository task to a playbook"
+  default_prompt: "Use $bmode to run this task with the playbook that fits."
+
 policy:
   allow_implicit_invocation: false

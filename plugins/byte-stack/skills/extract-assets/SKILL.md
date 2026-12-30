@@ -1,6 +1,6 @@
 ---
 name: extract-assets
-description: Scan the current Git repository and propose repo-owned .byte-stack/ assets for explicit approval.
+description: "Scan this Git repository and propose .byte-stack/ assets to approve. Manual only (/extract-assets)."
 disable-model-invocation: true
 argument-hint: "[--dry-run | category]"
 ---

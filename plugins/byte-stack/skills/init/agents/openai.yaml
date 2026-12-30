@@ -1,2 +1,7 @@
+interface:
+  display_name: "Init"
+  short_description: "Set up byte-stack folders in this repository"
+  default_prompt: "Use $init to set up byte-stack in this repository."
+
 policy:
   allow_implicit_invocation: false

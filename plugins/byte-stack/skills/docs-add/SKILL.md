@@ -1,10 +1,13 @@
 ---
 name: docs-add
-description: Add a how-to, directive, reference or skill guide using the target repository's documentation conventions.
+description: "Add a how-to, directive, reference or skill guide in the repo's own format. Use when the user asks to write or add a doc."
+disable-model-invocation: false
 argument-hint: "how-to <topic> | directive <topic> | reference <topic> | skill <name> [--repo <owner/name>] [--install <command>]"
 ---
 
 # Add a document
+
+If the repo has its own `byte-docs-add` skill, use that one there: it knows the repo's layout and rules. This skill is the portable version for every other repo.
 
 Resolve this skill's named assets from the target worktree. For example, for `references/KEY`, use `.byte-stack/references/docs-add/KEY` before the bundled `references/KEY`; use the same rule for workflows and scripts. With bmode installed, run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --owner "<this skill directory>" resolve references KEY`. For a standalone install, use `git rev-parse --show-toplevel` and check the same paths with the host's file tools. Use the bundle outside Git. For a missing optional asset continue; report unreadable, empty or symlinked overrides. Accept only relative keys within the asset directory. Inspect scripts before authorized use.
 

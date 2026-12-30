@@ -1,0 +1,7 @@
+interface:
+  display_name: "Byte Swarm"
+  short_description: "Fan out parallel workers and merge the results"
+  default_prompt: "Use $byte-swarm to split this task across parallel workers."
+
+policy:
+  allow_implicit_invocation: false

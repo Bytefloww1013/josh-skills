@@ -1,0 +1,7 @@
+interface:
+  display_name: "How"
+  short_description: "Explain how a subsystem works and who owns it"
+  default_prompt: "Use $how to explain how this subsystem works."
+
+policy:
+  allow_implicit_invocation: true

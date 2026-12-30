@@ -1,0 +1,7 @@
+interface:
+  display_name: "Byte Handoff"
+  short_description: "Write a short handoff for the next session"
+  default_prompt: "Use $byte-handoff to write a handoff of the current work."
+
+policy:
+  allow_implicit_invocation: true

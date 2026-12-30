@@ -1,6 +1,7 @@
 ---
 name: architecture-decision-review
-description: Reviews a design choice before it is built and returns an ADR with a reversibility call, a connascence table and fitness functions. Use when choosing between design options, or before a plan adds, splits or moves a module, dependency, schema or public API.
+description: "Review a design choice before it is built and return an ADR. Use when choosing between designs, or before you add, split or move a module, dependency, schema or public API."
+disable-model-invocation: false
 ---
 
 # Architecture Decision Review

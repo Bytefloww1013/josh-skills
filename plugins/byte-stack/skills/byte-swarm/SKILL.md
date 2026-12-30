@@ -1,10 +1,10 @@
 ---
-name: swarm
-description: "Fan out N parallel workers, drain them, and return one report. Use for /swarm, 'swarm this', or parallel coverage, races, gauntlets, and exploration."
+name: byte-swarm
+description: "Fan out N parallel workers, drain them, and return one report. Manual only (/byte-swarm)."
 disable-model-invocation: true
 ---
 
-# Swarm
+# Byte Swarm
 
 ## Start
 

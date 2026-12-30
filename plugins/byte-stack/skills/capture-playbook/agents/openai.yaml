@@ -1,2 +1,7 @@
+interface:
+  display_name: "Capture Playbook"
+  short_description: "Save a proven repo workflow as a playbook"
+  default_prompt: "Use $capture-playbook to save the workflow we just verified."
+
 policy:
   allow_implicit_invocation: false

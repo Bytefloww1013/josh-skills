@@ -1,0 +1,7 @@
+interface:
+  display_name: "Architecture Review Report"
+  short_description: "Review the architecture in a plan or spec"
+  default_prompt: "Use $architecture-review-report to review this spec."
+
+policy:
+  allow_implicit_invocation: true

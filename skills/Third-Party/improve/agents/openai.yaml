@@ -1,0 +1,7 @@
+interface:
+  display_name: "Improve"
+  short_description: "Survey a codebase and write improvement plans"
+  default_prompt: "Use $improve to survey this codebase and write plans."
+
+policy:
+  allow_implicit_invocation: false

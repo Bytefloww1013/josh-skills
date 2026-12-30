@@ -1,6 +1,6 @@
 ---
 name: audit
-description: "Audit a byte-stack skill, bmode playbook (bmode <playbook>), or whole plugin (--full) for dead files, broken references, flow bugs, and bloat. Only the user starts /audit (/byte-stack:audit). Not for tightening prose (sharpen), repo docs vs code (docs-review), or A/B evals alone (/bmode eval)."
+description: "Audit a byte-stack skill, playbook or the whole plugin for dead files, broken references, flow bugs and bloat. Not for repo docs (use docs-review). Manual only (/audit)."
 disable-model-invocation: true
 argument-hint: "<skill> | bmode [<playbook>] | --full [--paid] [--approve] | --help"
 ---

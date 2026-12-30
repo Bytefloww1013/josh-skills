@@ -1,6 +1,7 @@
 ---
 name: "user-flow-mapper"
-description: "Map an app user's journey for a task as Mermaid diagrams, get approval, then build mockups/prototype and a formal UX report. Use when asked for a user flow, journey map or flow blueprint."
+description: "Map a user's journey through an app as diagrams, mockups and a UX report. Use when asked for a user flow, journey map or flow blueprint."
+disable-model-invocation: false
 ---
 
 # User Flow Mapper

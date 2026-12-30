@@ -1,0 +1,7 @@
+interface:
+  display_name: "Web Design Guidelines"
+  short_description: "Review UI code against interface guidelines"
+  default_prompt: "Use $web-design-guidelines to review this UI code."
+
+policy:
+  allow_implicit_invocation: true

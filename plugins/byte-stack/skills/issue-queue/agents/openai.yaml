@@ -1,2 +1,7 @@
+interface:
+  display_name: "Issue Queue"
+  short_description: "Work through GitHub issues one at a time"
+  default_prompt: "Use $issue-queue to work through these issues in order."
+
 policy:
   allow_implicit_invocation: false

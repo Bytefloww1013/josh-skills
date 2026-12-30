@@ -1,6 +1,6 @@
 ---
 name: init
-description: Scaffold repository-owned Byte Stack assets when the user asks to initialize Byte Stack in the current Git worktree.
+description: "Scaffold repository-owned Byte Stack assets in this Git worktree. Manual only (/init)."
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,7 @@
 ---
 name: review-loop
-description: Use when the user says "review loop", or when bmode's Opening a PR step requests a pre-push review.
+description: "Review a change with fresh reviewers and fix it until it is clean. Use for a review loop, a pre-push review, or to review changes before pushing."
+disable-model-invocation: false
 ---
 
 # review-loop

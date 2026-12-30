@@ -1,0 +1,7 @@
+interface:
+  display_name: "Security Hardening"
+  short_description: "Harden code that crosses a trust boundary"
+  default_prompt: "Use $security-hardening while writing this URL fetcher."
+
+policy:
+  allow_implicit_invocation: true

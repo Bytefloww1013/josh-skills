@@ -1,6 +1,6 @@
 ---
 name: how
-description: "Use for \"how does X work\", code walkthroughs before changing something, and placement / ownership / layering questions (\"where should this live\", \"which package owns this\", \"is this the right layer\"). Explains subsystem architecture, runtime flow, onboarding mental models. Not for cited read-only repository investigations (use /bmode investigation)."
+description: "Explain subsystem architecture, runtime flow and layer ownership. Use for 'how does X work' or 'where should this live'. Not for cited repo research (use bmode investigation)."
 disable-model-invocation: false
 ---
 
