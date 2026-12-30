@@ -36,6 +36,26 @@ bash scripts/verify.sh
 
 `scripts/verify.sh` holds the only list of the checks. The Antigravity install check runs in an isolated `HOME` and is skipped when `agy` is not on `PATH`. On each pull request, `.github/workflows/verify.yml` runs the script with `--ci`, which leaves out the checks that a shared runner can't run and prints the reason for each.
 
+The checks need Rust 1.89 or later with `rustfmt` and `clippy`, and Python 3, Git and `rg`. To run only the Rust checks:
+
+```
+cargo fmt --all --check
+cargo clippy --locked -- -D warnings
+cargo test --locked
+```
+
+### Tooling
+
+New tools in this repo are written in Rust, in the Cargo workspace at the root. `crates/byte-stack-core` holds the code that they share. The Python and Bash in `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` stays as it is. The Python in `plugins/byte-stack/` moves to Rust in #236, #237 and #238.
+
+To read the Rust guidelines that this repo follows, install `msrust`:
+
+```
+cargo install --locked --git https://github.com/Bytefloww1013/ms-rust-cli ms-rust-cli
+```
+
+To use the plugins you don't need Rust. The byte-stack plugin will hold compiled programs for Linux on x86_64, which `bash scripts/stage-plugin-bins.sh` builds. The [Rust decision](docs/adr/byte-stack-rust-rewrite.md) covers the other platforms.
+
 ### PR review
 
 `.github/workflows/opencode-pr.yml` reviews this repo's pull requests with [ByteMark](https://github.com/Bytefloww1013/ByteMark), pinned to the commit SHA of its `v2.0.0` release tag. It needs the `ANTHROPIC_API_KEY` and `OPENCODE_API_KEY` Actions secrets. home-repo's `docs/agents/review-models.md` lists the models and how ByteMark picks one.
