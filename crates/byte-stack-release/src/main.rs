@@ -2,7 +2,7 @@
 
 mod changelog;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
@@ -83,9 +83,12 @@ fn parse_input() -> Result<String, Stop> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
-        .take(MAX_OUTPUT as u64)
+        .take(MAX_OUTPUT as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| FixedError::from_io(&error))?;
+    if bytes.len() > MAX_OUTPUT {
+        return Err(UNREADABLE.into());
+    }
     let changelog = Changelog::parse(&text(bytes)?)?;
     Ok(dumps(&changelog.json(), Style::SORTED) + "\n")
 }
@@ -117,12 +120,16 @@ impl Options {
                 continue;
             }
             // A joined value can start with a dash or hold anything else, as the title of a pull request can.
-            let joined = arg.to_str().and_then(|arg| arg.split_once('='));
-            let (name, value) = match joined {
-                Some((name, value)) => (name.to_owned(), Some(value.into())),
-                None => (arg.into_string().map_err(|_arg| BAD_ARGUMENTS)?, None),
+            // It need not be UTF-8, as a file name can be any bytes.
+            let bytes = arg.as_bytes();
+            let (name, value) = match bytes.iter().position(|byte| *byte == b'=') {
+                Some(at) => (
+                    &bytes[..at],
+                    Some(OsStr::from_bytes(&bytes[at + 1..]).into()),
+                ),
+                None => (bytes, None),
             };
-            if name == "--files" {
+            if name == b"--files" {
                 let files = options.files.get_or_insert_default();
                 files.extend(value);
                 while let Some(file) = args.next_if(|next| !is_option(next)) {
@@ -130,10 +137,10 @@ impl Options {
                 }
                 continue;
             }
-            let slot = match name.as_str() {
-                "--changelog" => &mut options.changelog,
-                "--repo" => &mut options.repo,
-                "--title" => &mut options.title,
+            let slot = match name {
+                b"--changelog" => &mut options.changelog,
+                b"--repo" => &mut options.repo,
+                b"--title" => &mut options.title,
                 _ => return Err(BAD_ARGUMENTS),
             };
             let value = value.or_else(|| args.next_if(|next| !is_option(next)));

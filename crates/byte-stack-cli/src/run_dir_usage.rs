@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use byte_stack_core::fs_safe::absolute;
 use byte_stack_core::rx::is_printable;
 use byte_stack_core::safety::FixedError;
 use serde_json::{Value, json};
@@ -195,10 +196,7 @@ fn run_bytes(
 
 fn measure(root: &Path, limit: u64, top: usize) -> Result<Report, FixedError> {
     let no_folder = FixedError::new("the runs root is not a directory");
-    let root: PathBuf = std::path::absolute(root)
-        .map_err(|_error| no_folder.clone())?
-        .components()
-        .collect();
+    let root = absolute(root);
     let info = root
         .symlink_metadata()
         .map_err(|_error| no_folder.clone())?;

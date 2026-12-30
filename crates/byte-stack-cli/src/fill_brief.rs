@@ -313,6 +313,10 @@ fn fill(context: &Context, name: &str, args: &Args) -> Result<Outcome, FixedErro
     let pieces = pieces(&template);
     let mut used = used_keys(&pieces);
     let wants_playbook = used.remove("PLAYBOOK_TEXT");
+    if wants_playbook {
+        // The text comes from the playbook that this value names, also when the template doesn't print the name.
+        used.insert("PLAYBOOK".to_owned());
+    }
     for (key, value) in DEFAULTS {
         if used.contains(key) {
             values
@@ -335,7 +339,7 @@ fn fill(context: &Context, name: &str, args: &Args) -> Result<Outcome, FixedErro
     {
         values.entry("EXPECTED_HEAD".to_owned()).or_insert(base);
     }
-    if let Some(problem) = mismatch(name, &used, &values, wants_playbook) {
+    if let Some(problem) = mismatch(name, &used, &values) {
         return Ok(Outcome::default().with_code(1).with_err(problem));
     }
     if wants_playbook {
@@ -379,16 +383,12 @@ fn mismatch(
     name: &str,
     used: &BTreeSet<String>,
     values: &BTreeMap<String, String>,
-    wants_playbook: bool,
 ) -> Option<String> {
-    let mut missing: Vec<&str> = used
+    let missing: Vec<&str> = used
         .iter()
         .filter(|key| !values.contains_key(*key))
         .map(String::as_str)
         .collect();
-    if wants_playbook && !values.contains_key("PLAYBOOK") && !used.contains("PLAYBOOK") {
-        missing.push("PLAYBOOK");
-    }
     let unknown: Vec<&String> = values
         .keys()
         .filter(|key| !used.contains(*key) && *key != "SHARED_RULES")

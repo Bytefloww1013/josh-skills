@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use byte_stack_core::assets::{Broken, Entry, KINDS, Kind, Loaded, RepoFiles, Source, catalog};
+use byte_stack_core::claims::squash;
 use byte_stack_core::fs_safe::{AssetError, check_regular, checked, read_bounded, sha256_file};
 use byte_stack_core::rx;
 use byte_stack_core::rx::{lines, strip};
@@ -12,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::Worktree;
 use super::candidates::{Body, Candidate, MAX_CITED, MAX_CONTENT};
-use super::signals::collapse;
 use super::sort::{Group, PLAIN, asset_path, exclusion, exclusion_by_name, group};
 use crate::context::reason;
 
@@ -73,7 +73,7 @@ fn asset_words(kind: Kind, title: &str, trigger: &str) -> Words {
 }
 
 fn normal(text: &str) -> String {
-    collapse(text)
+    squash(text)
         .to_lowercase()
         .trim_end_matches(['.', ':'])
         .to_owned()

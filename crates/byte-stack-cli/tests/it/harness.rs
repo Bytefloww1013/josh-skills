@@ -15,7 +15,7 @@ pub fn bmode() -> PathBuf {
 /// The surroundings of a run in a folder, without anything of the person who runs the tests.
 pub fn context(cwd: &Path) -> Context {
     let mut env = current_env();
-    for name in ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+    for name in ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME"] {
         env.insert(name.into(), cwd.join("home").into());
     }
     env.remove(std::ffi::OsStr::new("CLAUDE_PROJECT_DIR"));

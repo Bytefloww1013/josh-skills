@@ -137,17 +137,18 @@ fn parse(args: &[String]) -> Result<Parsed<'_>, (Stop, String)> {
 }
 
 fn owner(context: &Context, given: Option<&str>, command: &str) -> Result<Owner, FixedError> {
-    let bmode = context.bmode();
+    // `Owner` compares the two folders, so both have to be resolved.
+    let bmode = context.bmode().map(resolve_lenient);
     let dir = match given {
         Some(given) => resolve_lenient(&context.path(given)),
-        None => resolve_lenient(bmode.clone()?),
+        None => bmode.clone()?,
     };
     let skill = dir.join("SKILL.md");
     // `root` matches `check`, which refuses a symlinked SKILL.md. The other commands accept one.
     if !skill.is_file() || (command == "root" && skill.is_symlink()) {
         return Err(FixedError::new("missing installed skill for --owner"));
     }
-    Ok(Owner::new(&dir, bmode.unwrap_or(&dir)))
+    Ok(Owner::new(&dir, bmode.as_deref().unwrap_or(&dir)))
 }
 
 fn root(request: &Request<'_>) -> Outcome {

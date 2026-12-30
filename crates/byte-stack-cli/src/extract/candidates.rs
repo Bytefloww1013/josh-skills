@@ -7,6 +7,7 @@ use byte_stack_core::assets::{
     KINDS, Kind, PayloadRules, SCHEMA_VERSION, is_capture_key, parse_markdown, validate_key,
     validate_payload,
 };
+use byte_stack_core::claims::squash;
 use byte_stack_core::fs_safe::{check_regular, checked, read_bounded};
 use byte_stack_core::rx;
 use byte_stack_core::rx::{is_space, lines, strip, unix_line_ends};
@@ -14,7 +15,7 @@ use byte_stack_core::safety::{FixedError, SafeLabel, has_local_path, has_secret}
 use serde_json::{Map, Value};
 
 use super::Worktree;
-use super::signals::{SignalKind, Signals, citable_lines, collapse, is_structured, shortened};
+use super::signals::{SignalKind, Signals, citable_lines, is_structured, shortened};
 use super::sort::exclusion;
 use crate::context::reason;
 
@@ -167,7 +168,7 @@ impl Cited {
     }
 
     fn has_command(&self, command: &str, line: Option<usize>) -> bool {
-        let command = collapse(command);
+        let command = squash(command);
         self.commands
             .iter()
             .filter(|(at, _)| line.is_none_or(|line| line == *at))
@@ -175,7 +176,7 @@ impl Cited {
                 if self.keys.is_some() {
                     *text == command
                 } else {
-                    holds_words(&collapse(text), &command)
+                    holds_words(&squash(text), &command)
                 }
             })
     }
@@ -508,7 +509,7 @@ impl Checker<'_> {
                 );
                 return;
             };
-            let key = collapse(key);
+            let key = squash(key);
             let is_found = keys
                 .iter()
                 .any(|(at, known)| *known == key && line.is_none_or(|line| line == *at));

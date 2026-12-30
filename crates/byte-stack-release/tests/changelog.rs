@@ -1,7 +1,9 @@
 //! `byte-stack-changelog` as the release script starts it.
 
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -140,4 +142,52 @@ fn a_refused_title_or_path_is_not_printed() {
         "update_changelog: could not write --changelog\n"
     );
     assert!(!folder.path().join(secret).exists());
+}
+
+#[test]
+fn a_joined_value_keeps_its_bytes() {
+    let folder = Temp::new();
+    let run = |title: &[u8], file: &[u8]| {
+        let joined = [title, file].map(OsStr::from_bytes);
+        let mut command = command(folder.path(), &["4", "1.0.0", "--changelog", "C.md"]);
+        command.args(joined).output().expect("it starts")
+    };
+    let output = run(
+        b"--title=fix: a=b",
+        b"--files=plugins/byte-stack/old-\xe9.md",
+    );
+    assert_eq!(text(&output.stdout), "Added PR #4 to version 1.0.0.\n");
+    let written = fs::read_to_string(folder.path().join("C.md")).expect("the file");
+    assert!(written.contains("- A=b. <!-- #4 -->"), "{written}");
+
+    let title = "update_changelog: PR title must be a single line of plain text\n";
+    let arguments = "update_changelog: invalid or missing arguments. Run with --help for usage.\n";
+    for (hostile, expected) in [
+        (b"--title=SECRET-7f3a \xff".as_slice(), title),
+        (b"--SECRET-7f3a\xff=x", arguments),
+        (b"--title\xff=SECRET-7f3a", arguments),
+        (b"--=SECRET-7f3a", arguments),
+    ] {
+        let output = run(hostile, b"--files=plugins/byte-stack/README.md");
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(text(&output.stderr), expected);
+    }
+}
+
+#[test]
+fn parse_refuses_an_input_that_it_would_have_to_cut() {
+    // The limit falls on the end of a line, so the part before it is a whole changelog.
+    let limit = byte_stack_core::proc::MAX_OUTPUT;
+    // One long line fills it, because many short ones make the test slow.
+    let filler = "x".repeat(limit - CHANGELOG.len());
+    let mut input = CHANGELOG.replace("Intro.", &format!("Intro.{filler}"));
+    assert_eq!(parse(&input).status.code(), Some(0));
+    input.push_str("\n## 0.9.0\n\n- Add old. <!-- #9 -->\n");
+    let output = parse(&input);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(
+        text(&output.stderr),
+        "update_changelog: could not read --changelog\n"
+    );
 }

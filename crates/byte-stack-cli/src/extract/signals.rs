@@ -1,5 +1,6 @@
 //! Finds the commands, keys and headings of a file, each with its line.
 
+use byte_stack_core::claims::squash;
 use byte_stack_core::rx;
 use byte_stack_core::rx::{is_space, lines, strip};
 use byte_stack_core::safety::Sanitizer;
@@ -89,15 +90,6 @@ pub(super) struct Signals<'a> {
     pub(super) withheld: usize,
 }
 
-/// Puts one space in the place of each run of white space.
-pub(super) fn collapse(text: &str) -> String {
-    let words: Vec<&str> = text
-        .split(is_space)
-        .filter(|word| !word.is_empty())
-        .collect();
-    words.join(" ")
-}
-
 /// Returns the form that an inventory prints for a long text, or `None` for a text that it prints whole.
 pub(super) fn shortened(text: &str) -> Option<String> {
     (text.chars().count() > MAX_TEXT)
@@ -144,7 +136,7 @@ impl<'a> Signals<'a> {
             self.withheld += 1;
             return;
         }
-        let mut text = collapse(text);
+        let mut text = squash(text);
         if text.is_empty() {
             return;
         }

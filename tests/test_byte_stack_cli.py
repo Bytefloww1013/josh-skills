@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = {
@@ -84,10 +85,11 @@ class CliCase(unittest.TestCase):
         self.write("bin/gh", '#!/bin/sh\ncat "$FAKE_PR"\n').chmod(0o755)
         reply = {"data": {"repository": {"pullRequest": PULL_REQUEST}}}
         pr = self.write("pr.json", json.dumps(reply))
-        dropped = ("GIT_", "CLAUDE_", "BYTE_STACK_")
+        dropped = ("GIT_", "CLAUDE_", "BYTE_STACK_", "GEMINI_")
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(dropped)}
         self.env |= {
             "HOME": str(self.tmp), "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"), "CODEX_HOME": str(self.tmp / "codex"),
+            "GEMINI_HOME": str(self.tmp / "gemini"),
             "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_PR": str(pr),
         }
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True, env=self.env)
@@ -197,6 +199,19 @@ class ToolTests(CliCase):
         report = json.loads(self.rust("merge-gate", url, "--json", code=1).stdout)
         self.assertEqual(report["repo_check"], "absent")
         self.assertEqual(len(report["blockers"]), 2)
+
+    def test_the_host_antigravity_install_does_not_reach_the_tests(self):
+        host = self.tmp / "host"
+        stale = host / "config/plugins/byte-stack/skills/bmode"
+        shutil.copytree(self.skills / "bmode", stale)
+        (stale / "SKILL.md").write_text("an older copy\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GEMINI_HOME": str(host)}):
+            self.setUp()
+            self.test_the_pull_request_tools_name_what_blocks()
+        # The same install does block once the tools see it, so the check above can fail.
+        self.env["GEMINI_HOME"] = str(host)
+        report = json.loads(self.rust("merge-gate", PULL_REQUEST["url"], "--json", code=1).stdout)
+        self.assertEqual(len(report["blockers"]), 3)
 
     def test_the_audit_plan_is_the_same(self):
         plans = []
