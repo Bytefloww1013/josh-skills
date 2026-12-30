@@ -23,6 +23,9 @@ use crate::outcome::Outcome;
 
 const HELP: &str = include_str!("../help/audit.txt");
 
+/// The name of the plugin that an audit reads.
+const PLUGIN: &str = "byte-stack";
+
 /// The plugin in its source checkout, relative to the top.
 const PLUGIN_DIR: &str = "plugins/byte-stack";
 
@@ -120,7 +123,7 @@ impl Plugin {
         let bmode = fs::canonicalize(bmode)?;
         let root = bmode.ancestors().nth(2).ok_or(ALONE)?.to_path_buf();
         let manifest = read_manifest(&root).ok_or(ALONE)?;
-        if manifest["name"] != "byte-stack" || !root.join("skills").is_dir() {
+        if manifest["name"] != PLUGIN || !root.join("skills").is_dir() {
             return Err(ALONE.into());
         }
         let version = match &manifest["version"] {

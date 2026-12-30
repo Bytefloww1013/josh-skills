@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use byte_stack_core::assets::{Scalar, parse_scalar};
+use byte_stack_core::assets::{Scalar, listed_skills, parse_scalar};
 use byte_stack_core::rx::{lines, rx, strip};
 
+use super::PLUGIN;
 use super::state::{Finding, Severity, Static};
 
 rx!(ASSET_REF = r"(?<![A-Za-z0-9_./:-])(?:references|scripts)/([A-Za-z0-9_./-]+)");
@@ -186,7 +187,7 @@ impl<'t> Head<'t> {
             .filter(|entry| matches!(entry.key, "skills" | "principles" | "optional-companions"))
     }
 
-    /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
+    /// Returns the names of this plugin's skills and principles that a playbook declares, each with its entry.
     fn declared_skills(&self) -> impl Iterator<Item = (&Entry<'t>, &str)> {
         self.skill_lists()
             .filter_map(|entry| Some((entry, entry.value.as_ref()?.as_str())))
@@ -194,10 +195,18 @@ impl<'t> Head<'t> {
                 names
                     .split(',')
                     .map(strip)
+                    .map(own_name)
                     .filter(|name| !name.is_empty() && !name.contains(':'))
                     .map(move |name| (entry, name))
             })
     }
+}
+
+/// Drops the name of this plugin from `byte-stack:<name>`.
+fn own_name(name: &str) -> &str {
+    name.strip_prefix(PLUGIN)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(name)
 }
 
 /// Reports whether a value goes on in the rows after it, as a nested map, a list or more text.
@@ -640,16 +649,28 @@ fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
 /// that text does not count.
 fn playbook_size(files: &Files, path: &str, text: &str) -> Option<Finding> {
     path.strip_prefix("skills/bmode/playbooks/")?;
-    let head = Head::parse(text);
-    let required = head.declared_skills().filter_map(|(entry, name)| {
-        let file = match entry.key {
-            "skills" => format!("skills/{name}/SKILL.md"),
-            "principles" => format!("{PRINCIPLES}{name}.md"),
-            _ => return None,
+    let mut bytes = text.len();
+    // `assets expand` refuses a list with a bad name, and `undeclared` reports it.
+    for (section, skill) in listed_skills(text).unwrap_or_default() {
+        if section == "optional-companions" {
+            continue;
+        }
+        if !skill.is_in(Some(PLUGIN)) {
+            return Some(size(
+                path,
+                format!(
+                    "The playbook requires `{skill}`, and an audit can't count the bytes of another plugin."
+                ),
+                "List it under optional-companions.",
+            ));
+        }
+        let file = if section == "principles" {
+            format!("{PRINCIPLES}{}.md", skill.slug)
+        } else {
+            format!("skills/{}/SKILL.md", skill.slug)
         };
-        files.text(&file).map(str::len)
-    });
-    let bytes = text.len() + required.sum::<usize>();
+        bytes += files.text(&file).map_or(0, str::len);
+    }
     (bytes > PLAYBOOK_LIMIT).then(|| {
         size(
             path,
@@ -1394,8 +1415,41 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_the_plugin_before_it_counts_like_a_bare_one() {
+        let long = "x".repeat(PLAYBOOK_LIMIT);
+        let found = |lists: &str| {
+            let files = plugin(&[
+                (
+                    "skills/bmode/playbooks/p.md",
+                    &format!("---\n{lists}\n---\n"),
+                ),
+                ("skills/bmode/SKILL.md", ""),
+                ("skills/how/SKILL.md", &long),
+                ("skills/bmode/references/principles/principle-a.md", &long),
+            ]);
+            let problems = audit(&files, true).findings.into_iter();
+            let problems = problems.filter(|found| found.path.ends_with("/p.md"));
+            problems.map(|found| found.problem).collect::<Vec<_>>()
+        };
+        for lists in [
+            "skills: byte-stack:how",
+            "principles: byte-stack:principle-a",
+        ] {
+            assert_only(&found(lists), "(limit 17000)");
+        }
+        assert_only(
+            &found("skills: arch-skills:audit"),
+            "can't count the bytes of another plugin",
+        );
+        assert_eq!(
+            found("optional-companions: arch-skills:audit, byte-stack:how"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn a_principle_is_a_card_and_not_a_skill() {
-        let playbook = "---\nskills: how\nprinciples: principle-a, how, principle-b\n---\n# P\n";
+        let playbook = "---\nskills: how\nprinciples: byte-stack:principle-a, how, byte-stack:principle-b\n---\n# P\n";
         let files = plugin(&[
             ("skills/bmode/SKILL.md", "# bmode\n"),
             ("skills/bmode/playbooks/p.md", playbook),

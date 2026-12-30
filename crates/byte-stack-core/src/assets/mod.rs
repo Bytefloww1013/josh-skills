@@ -14,7 +14,7 @@ pub use capture::{
 };
 pub use catalog::{
     Broken, Catalog, EXPAND_SECTIONS, Entry, Expanded, Expansion, Loaded, Owner, RepoFiles, Source,
-    catalog, expand_playbook, inspect_file, resolve, roots,
+    catalog, expand_playbook, inspect_file, listed_skills, resolve, roots,
 };
 pub use drift::{
     CheckRequest, DriftEntry, DriftReport, Hashes, LoadedState, MANIFEST_SCHEMA_VERSION, Manifest,

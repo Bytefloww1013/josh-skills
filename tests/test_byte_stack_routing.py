@@ -1724,30 +1724,34 @@ class PlaybookMetadataTests(unittest.TestCase):
     def test_the_files_that_a_playbook_requires_stay_within_the_byte_limit(self):
         self.assertEqual(oversized_playbooks(LAUNCH), {})
 
-    def test_the_byte_limit_counts_the_files_that_expand_lists_as_required(self):
+    def test_the_audit_counts_the_bytes_that_expand_loads_for_every_playbook(self):
         with tempfile.TemporaryDirectory() as tmp:
             plugins = Path(tmp) / "plugins"
             for name in ("byte-stack", "arch-skills"):
                 shutil.copytree(ROOT / "plugins" / name, plugins / name)
             launch = plugins / LAUNCH.relative_to(ROOT / "plugins")
-            skills = plugins / "byte-stack/skills"
-            for path, playbook in (
-                (plugins / "arch-skills/skills/state-machine-audit/SKILL.md", None),
-                (skills / "how/SKILL.md", "refactoring"),
-                (skills / "bmode/references/principles/principle-laziness-protocol.md", "refactoring"),
-                (skills / "bmode/playbooks/eval.md", "eval"),
-            ):
-                with self.subTest(path=path.name):
-                    text = path.read_bytes()
-                    path.write_bytes(text + b"x" * 20_000)
-                    found = oversized_playbooks(launch)
-                    if playbook is None:
-                        self.assertEqual(found, {})
-                    else:
-                        rows = run_assets(launch, "expand", "playbooks", playbook, "--strict").stdout.splitlines()
-                        required = [row.split("\t")[-1] for row in rows if not row.startswith("optional-companions\t")]
-                        self.assertEqual(found.get(f"{playbook}.md"), sum(Path(file).stat().st_size for file in required))
-                    path.write_bytes(text)
+            playbooks = sorted((plugins / "byte-stack/skills/bmode/playbooks").glob("*.md"))
+            # The audit names only a playbook that is over its limit, so each one gets more text.
+            for path in playbooks:
+                path.write_text(path.read_text(encoding="utf-8") + "x" * 20_000, encoding="utf-8")
+            for prefix in ("", "byte-stack:"):
+                with self.subTest(prefix=prefix):
+                    for path in playbooks:
+                        text = re.sub(
+                            r"(?m)^((?:skills|principles):)(.*)$",
+                            lambda row: row[1] + re.sub(r"(?<![\w:-])(?=[a-z])", prefix, row[2]),
+                            path.read_text(encoding="utf-8"), count=2,
+                        )
+                        path.write_text(text, encoding="utf-8")
+                    loaded = {}
+                    for path in playbooks:
+                        expanded = run_assets(launch, "expand", "playbooks", path.stem, "--strict")
+                        self.assertEqual(expanded.returncode, 0, expanded.stderr)
+                        rows = [row.split("\t") for row in expanded.stdout.splitlines()]
+                        self.assertTrue(all(row[1].startswith(prefix) for row in rows[1:] if row[0] in ("skills", "principles")))
+                        files = [row[-1] for row in rows if row[0] != "optional-companions"]
+                        loaded[path.name] = sum(Path(file).stat().st_size for file in files)
+                    self.assertEqual(oversized_playbooks(launch), loaded)
 
     def test_verification_baseline_is_stated_once_in_bmode(self):
         self.assertIn("`references/principles/principle-prove-it-works.md` says", BMODE_SKILL.read_text(encoding="utf-8"))
