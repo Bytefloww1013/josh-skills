@@ -193,7 +193,8 @@ def expand_benchmark(
     script_path = plugin_src / str(bench["script"])
     if not script_path.is_file():
         raise HarnessError(f"missing benchmark target script: {bench['script']}")
-    argv = [sys.executable, str(script_path), *(str(a).format(**fixture_info) for a in bench.get("args", ()))]
+    interpreter = "sh" if script_path.suffix == ".sh" else sys.executable
+    argv = [interpreter, str(script_path), *(str(a).format(**fixture_info) for a in bench.get("args", ()))]
     cwd = Path(str(bench["cwd"]).format(**fixture_info))
     stdin_raw = bench.get("stdin")
     stdin_path = Path(str(stdin_raw).format(**fixture_info)) if stdin_raw else None

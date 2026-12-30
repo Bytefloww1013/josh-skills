@@ -91,7 +91,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             (10, "1.0.0", "feat(byte-stack): add stripped-context review packets",
              ("plugins/byte-stack/skills/council-review/SKILL.md",)),
             (11, "1.0.0", "fix(byte-stack): validate cited principle slugs in check-report.py",
-             ("plugins/byte-stack/hooks/claims-guard.py",)),
+             ("plugins/byte-stack/hooks/hooks.json",)),
             (12, "1.1.0", "feat(byte-stack): strip author context from implementor briefs",
              ("plugins/byte-stack/skills/bmode/references/briefs/fill-brief.py",)),
             # Existing version below a newer entry still receives new bullets.

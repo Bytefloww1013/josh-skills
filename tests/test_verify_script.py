@@ -23,7 +23,6 @@ STUBS = {
     "tests/test_byte_stack_perf.py": PASSING_TEST,
     "tests/test_evals.py": PASSING_TEST,
     "tests/test_antigravity_plugin_install.py": "",
-    "plugins/byte-stack/hooks/check-demo-guard.py": "",
     "plugins/arch-skills/hooks/hook.py": "",
     "plugins/arch-skills/hooks/test_pre_pr_reminder.py": "",
     "plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py": "",
@@ -152,7 +151,7 @@ class RunTests(RepoCase):
         self.assert_result(output, "FAIL", "tests/test_broken name.py")
         self.assert_result(output, "ok", "tests/test_one.py")
         self.assertIn("the reason", output)
-        self.assertIn("1 of 8 checks failed", output)
+        self.assertIn("1 of 7 checks failed", output)
 
     def test_each_rust_command_can_fail_the_check(self):
         self.assert_result(self.verify("--ci")[1], "ok", "Cargo.toml")
@@ -166,10 +165,10 @@ class RunTests(RepoCase):
                 self.assertIn("cargo ran", output)
 
     def test_a_missing_check_fails(self):
-        (self.repo / "plugins/byte-stack/hooks/check-demo-guard.py").unlink()
+        (self.repo / "plugins/arch-skills/hooks/test_pre_pr_reminder.py").unlink()
         code, output = self.verify("--ci")
         self.assertEqual(code, 1)
-        self.assert_result(output, "FAIL", r"plugins/byte-stack/hooks/check-\*-guard.py")
+        self.assert_result(output, "FAIL", "plugins/arch-skills/hooks/test_pre_pr_reminder.py")
 
     def test_a_killed_check_fails(self):
         # The stub kills the shell that would report the result.
@@ -286,7 +285,7 @@ class ListTests(unittest.TestCase):
         found = {
             str(path.relative_to(ROOT))
             for folder in ("tests", "plugins")
-            for pattern in ("test_*.py", "check-*-guard.py", "check-*.sh")
+            for pattern in ("test_*.py", "check-*.sh")
             for path in (ROOT / folder).rglob(pattern)
         }
         self.assertEqual(sorted(listed), sorted(found | {VERSION_CHECK, "Cargo.toml"}))

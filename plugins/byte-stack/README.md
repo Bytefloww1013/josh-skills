@@ -151,22 +151,62 @@ A repository can replace the review check with its own `.byte-stack/scripts/pr_r
 
 ## Host differences
 
-Claude Code loads the `byte-agent`, `auditor`, and `refuter` delegates, its handoff guard, its plugin-drift guard (`hooks/plugin-drift-guard.py`) and its claims gate (`hooks/claims-guard.py`). The plugin-drift guard warns once per session and installed version on `SessionStart` and `UserPromptSubmit` when an installed copy lags the current install record, and once per session and newest version when the loaded copy is older than the newest byte-stack its marketplace offers. That check reads the marketplace clone and its remote HEAD, fetched at most once per `BYTE_STACK_UPDATE_CHECK_HOURS` (default 24; `0` turns the fetch off), so a stale clone still shows a newer release, and the warning names the `claude plugin marketplace update` and `claude plugin update` commands. It denies writing a local versioned `byte-stack` cache path (under `~/.claude`, `~/.codex`, `$CLAUDE_CONFIG_DIR` or `$CODEX_HOME`) into a script file on `PreToolUse` (`Write|Edit`, warning in Markdown, briefs and for cache-shaped text of unclear origin such as a URL), and on `PreToolUse` (`Bash`) denies only a literal write of such a path (`echo`/`printf` or a heredoc redirected into a file, `tee`, one of these under `sh -c`, or `sed -i` whose `s` replacement or addressed `a`/`i`/`c` text holds the path and no command substitution; a quoted heredoc body counts as literal). It warns on other commands that may write one, such as any other `sed -i`, inline interpreter code or a redirected program's output, and on stale versions; `check --scan` catches the resulting file. It never denies a read, and normal `python3 "<loaded root>/scripts/assets.py"` calls stay silent. The hook imports its matcher, registry reader, install selection and hash diff from `skills/bmode/scripts/assets.py` and stays silent if that import fails. Set `BYTE_STACK_ALLOW_PINNED_PATHS=1` to permit a deliberate pin.
+Claude Code loads the `byte-agent`, `auditor`, and `refuter` delegates. Antigravity exposes the same three for delegation. Codex skills use the host's available delegation mechanism and pass the worktree and filled brief. A brief carries any playbook it needs and must never hold a versioned plugin cache path.
 
-The claims gate (`hooks/claims-guard.py`, `PreToolUse` on `Bash`) checks the facts in a post before `gh` sends it, in every session with the plugin enabled. For `gh issue create`, `gh issue comment`, `gh issue edit`, `gh pr create`, `gh pr comment`, `gh pr edit` and `gh pr review` (also `gh issue new` and `gh pr new`; `gh pr create --dry-run` is left alone), a `--body-file <file>` post (or `--body "$(cat <file>)"`) needs `<file>.claims` beside it, and the hook re-runs `skills/bmode/scripts/check_claims.py` from the post's checkout: every CHECK must be one of the read-only forms listed in `claims.md` (such as `git grep`, `rg`, `gh api` GET or `jq`), checked before any runs and run with a minimal environment, and must exit 0, every QUOTE must match word for word, every `JUDGEMENT` needs an upheld claims-refuter verdict in `<file>.refuter.md`, and every URL, `#N`, advisory id, version, commit SHA and `path:line` in the title or body must appear as the same whole token on a claim line. An inline body (`--body`, a heredoc, `--body-file -`) is refused when it holds a URL, advisory id, version, SHA or `path:line`, and allowed otherwise; a body the hook can't read (a variable or another command's output) is refused. It follows a leading `cd`, an env prefix and `sh -c`, and leaves every other command alone. The contract and examples are in `skills/bmode/references/claims.md`. The hook has a 300-second timeout above the checker's 240-second budget, so a slow CHECK is refused, not let through. It exits 0 and stays silent on malformed input, an unparseable command or a missing `check_claims.py`, and makes no network call itself; only a claim's CHECK does. Set `CLAIMS_GUARD=0` to turn it off. It does not see `gh` run inside a script, `gh api`, or other hosts, which run `check_claims.py` by hand as the `gen-issue` skill and the `autopilot-full`, `opening-a-pr`, and `orchestrate` playbooks direct.
+### The hook program
 
-`assets.py record` and `assets.py check` are portable across hosts, covering Claude Code and Codex version discovery plus manifest hash checks everywhere. The automatic plugin-drift hook is Claude Code only, like the handoff guard. A run on a host without hooks (or with hooks disabled) that also ignores the playbook step is not covered.
+One Rust program, `byte-stack-hook`, runs every guard. The host starts it once per event through `skills/bmode/bin/launch.sh byte-stack-hook`. If two guards answer the same event, a denial wins. The program exits with 0 and says nothing when the input is empty or malformed, or when the machine has no program for its platform.
 
-Antigravity exposes `byte-agent`, `auditor`, and `refuter` for delegation. Codex skills use the host's available delegation mechanism and pass the worktree and filled brief. A brief carries any playbook it needs and must never hold a versioned plugin cache path. All hosts can invoke byte-handoff manually. Automatic handoff uses Claude Code's transcript, compaction settings and hook response format and is registered only on that host.
+| Host | Manifest | Guards |
+| --- | --- | --- |
+| Claude Code | `hooks/hooks.json` | Handoff guard, plugin-drift guard, claims gate |
+| Antigravity | `hooks.json` | Plugin-drift guard, claims gate |
+| Codex | None | None. Run `assets.py check` and `check_claims.py` by hand |
 
-The guard uses the supplied context limit (`CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `HANDOFF_WINDOW`), an explicit extended-context suffix, or a conservative 200,000-token estimate. It respects the host's extended-context opt-out and configured compaction threshold. Without window information it can notify early on large sessions and allows compaction to proceed. A checkout with its own registered guard continues to use that copy.
+`PreToolUse` on Claude Code and `run_command` on Antigravity have a 300-second timeout, because a claims check can take up to 240 seconds. Every other event has 10 seconds.
+
+A project can't turn a guard off. The program ignores `HANDOFF_AT=0`, `HANDOFF_OUTPUT_AT=0`, `CLAIMS_GUARD=0` and `BYTE_STACK_ALLOW_PINNED_PATHS=1` when they come from the project's `.claude/settings.json` or `.claude/settings.local.json`. Set them in your own settings or in the environment.
+
+### The plugin-drift guard
+
+The guard warns in two cases:
+
+- The loaded copy is not the installed one. It warns once per session and installed version.
+- The loaded copy is older than the newest byte-stack that its marketplace offers. It warns once per session and newest version, and names the `claude plugin marketplace update` and `claude plugin update` commands.
+
+The second check reads the marketplace clone and the remembered result of its last fetch. A background process fetches at most once per `BYTE_STACK_UPDATE_CHECK_HOURS` (default 24), so no event waits for the network, and a later event reports what it found. `0` turns the check off. On Antigravity, the guard compares the loaded copy with the other installs on the machine.
+
+The guard also denies writing a versioned `byte-stack` cache path into a script file, with a file tool or a shell command such as `echo`, `tee`, a heredoc or `sed -i`. It only warns for Markdown, for a path of unclear origin such as a URL, and for a command that may write such a path. `assets.py check --scan` catches the resulting file. The guard never denies a read. Set `BYTE_STACK_ALLOW_PINNED_PATHS=1` to permit a deliberate pin.
+
+### The claims gate
+
+The gate checks the facts in a post before `gh` sends it, in every session with the plugin enabled. It covers these commands:
+
+- `gh issue create`, `gh issue comment` and `gh issue edit`.
+- `gh pr create`, `gh pr comment`, `gh pr edit` and `gh pr review`. It leaves `gh pr create --dry-run` alone.
+- `gh api` calls that write the title or body of an issue, a pull request, a comment or a review, and GraphQL mutations that write such text. Calls that change only labels, state or a merge pass.
+
+A post with a body file needs `<file>.claims` beside the file. The gate runs `skills/bmode/scripts/check_claims.py` from the post's checkout, and refuses the post when a claim fails or a fact has no claim. `skills/bmode/references/claims.md` holds the contract and examples. Inline text passes only when it holds no URL, advisory id, version, commit SHA or `path:line`.
+
+The gate reads the command as the shell does. It follows `cd`, an environment prefix, wrappers such as `sh -c`, and a variable with a literal value. It refuses a post in these cases:
+
+- The shell computes a part that the gate has to read.
+- The same command can still change the body after the check. Write the body in one command and post it in the next.
+
+Set `CLAIMS_GUARD=0` to turn the gate off. It does not see `gh` inside a script file. It also can't tell whether another program in the same command changes the body. On a host without hooks, run `check_claims.py` by hand.
+
+### The handoff guard
+
+The handoff guard runs only on Claude Code, because it needs that host's transcript and compaction settings. All hosts can invoke byte-handoff manually.
+
+The guard uses the supplied context limit (`CLAUDE_CODE_MAX_CONTEXT_TOKENS` or `HANDOFF_WINDOW`), an explicit extended-context suffix, or a conservative 200,000-token estimate. It respects the host's extended-context opt-out and configured compaction threshold. Without window information it can notify early on large sessions and allows compaction to proceed. A checkout with its own `.claude/hooks/handoff-guard.py` uses that copy only when the project's settings run it and its content is the last Python guard that byte-stack released.
 
 In every main-thread session the handoff guard limits what a tool call returns:
 
-- **Bash.** When a command exits 0, the guard cuts a result over `HANDOFF_OUTPUT_AT` bytes (default 4096) to its first 3 KB and last 1 KB.
-- **Read.** The guard caps a Read at 200 lines. A Read of a whole report returns only the report's `## Summary` block, when the report is under `runs/` or `reports/` and the block is valid (at most 12 lines).
+- **Bash.** When a command exits 0, the guard cuts a result over `HANDOFF_OUTPUT_AT` bytes (default 8192, at least 1024) to its first three quarters and its last quarter. Standard output and standard error share the limit. The notice asks for a rerun into a scratch file, which you then read in slices.
+- **Read.** The guard caps a Read at 300 lines. A Read of a whole report returns only the report's `## Summary` block, when the report is under `runs/` or `reports/` and the block is valid (at most 12 lines).
 
-The guard does not check Bash commands for report reads. A shell read of a report, such as `cat`, returns up to the Bash cap when the command exits 0. Claude Code runs no `PostToolUse` hook for a failed command, so the guard does not cut the output of a command that exits non-zero. To read only the summary from a shell, run `check-report.py --summary`. `HANDOFF_OUTPUT_AT=0` turns off the Bash cap and the 200-line Read cap, and then nothing limits a shell read of a report. `HANDOFF_AT=0` turns off the whole guard. Like the rest of the automatic handoff this is Claude Code only.
+The guard does not check Bash commands for report reads. A shell read of a report, such as `cat`, returns up to the Bash cap when the command exits 0. Claude Code runs no `PostToolUse` hook for a failed command, so the guard does not cut the output of a command that exits non-zero. To read only the summary from a shell, run `check-report.py --summary`. `HANDOFF_OUTPUT_AT=0` turns off the Bash cap and the 300-line Read cap, and then nothing limits a shell read of a report. `HANDOFF_AT=0` turns off the whole guard.
 
 The pre-push review skill is `review-loop`. Delegation inherits the host default or honors a supported user or repo selection. Council review can use independent reviewers on the same provider.
 

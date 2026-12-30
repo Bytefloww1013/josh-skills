@@ -2,7 +2,7 @@
 
 Use when: Writing an issue, PR or comment body that will be posted with `gh`, or checking one before it is posted.
 
-Every fact a post states that a reader could act on (a version, an advisory, a PR or issue number, a commit, a file place, a link) needs a claim that proves it at post time. The claims gate hook (`hooks/claims-guard.py`, Claude Code) enforces this for `gh issue create`, `gh issue comment`, `gh issue edit`, `gh pr create`, `gh pr comment`, `gh pr edit` and `gh pr review`. Other hosts run the same checker by hand.
+Every fact a post states that a reader could act on (a version, an advisory, a PR or issue number, a commit, a file place, a link) needs a claim that proves it at post time. The claims gate in the `byte-stack-hook` program enforces this on Claude Code and Antigravity. It covers `gh issue create`, `gh issue comment`, `gh issue edit`, `gh pr create`, `gh pr comment`, `gh pr edit`, `gh pr review`, and the `gh api` calls that write the same text. On other hosts, run the same checker by hand.
 
 ## The claims file
 
@@ -94,4 +94,4 @@ An inline `--body` (or a heredoc in `--body "$(cat <<'EOF' ...)"`, or `--body-fi
 - Coverage is a heuristic aimed at the token kinds above; a wrong prose fact passes unless it is a `JUDGEMENT` the refuter tests.
 - The hook trusts the refuter report on disk. Keep the refuter a separate delegate.
 - If the check itself breaks on a recognized post, the hook refuses that post.
-- `CLAIMS_GUARD=0` turns the hook off for a session.
+- `CLAIMS_GUARD=0` turns the hook off for a session. The hook ignores the value when the project's own settings set it.

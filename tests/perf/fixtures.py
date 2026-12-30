@@ -573,7 +573,18 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
             "tool_name": "Bash",
             "tool_input": {"command": "git status"},
         },
+        "claims_post.json": {
+            "hook_event_name": "PreToolUse",
+            "session_id": "perf-post-0001",
+            "cwd": str(project),
+            "tool_name": "Bash",
+            "tool_input": {"command": f"gh pr comment 1 --body-file {payloads_dir / 'post.md'}"},
+        },
     }
+    (payloads_dir / "post.md").write_text("Ships 2.1.0.\n", encoding="utf-8")
+    (payloads_dir / "post.md.claims").write_text(
+        "CLAIM version 2.1.0 || CHECK git grep -q -F run_task -- src/app.py\n", encoding="utf-8"
+    )
     for name, payload in hook_events.items():
         _write_json(events_dir / name, payload)
 

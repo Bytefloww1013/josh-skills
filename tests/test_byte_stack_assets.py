@@ -1,7 +1,6 @@
 """Run from any directory with python3 tests/test_byte_stack_assets.py."""
 import concurrent.futures
 import importlib.util
-import inspect
 import json
 import os
 from pathlib import Path
@@ -535,8 +534,7 @@ class AssetTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(says, result.stdout)
 
-    def test_summary_block_is_the_same_in_checker_and_hook(self):
-        # The hook runs as a lone file in projects that commit it, so it holds a copy of check-report.py's summary_block.
+    def test_summary_block_finds_the_block_or_says_why_not(self):
         def load(name, path):
             spec = importlib.util.spec_from_file_location(name, path)
             module = importlib.util.module_from_spec(spec)
@@ -546,9 +544,6 @@ class AssetTests(unittest.TestCase):
         saved = list(sys.path)
         self.addCleanup(setattr, sys, "path", saved)
         checker = load("check_report_under_test", self.bundle / "references/briefs/check-report.py")
-        hook = load("handoff_guard_under_test", ROOT / "plugins/byte-stack/hooks/handoff-guard.py")
-        self.assertEqual(inspect.getsource(checker.summary_block), inspect.getsource(hook.summary_block))
-        self.assertEqual((checker.SUMMARY_MAX, checker.NO_SUMMARY), (hook.SUMMARY_MAX, hook.NO_SUMMARY))
         tail = "\n## 1. Fit\n\nNo findings.\n"
         fixtures = {
             "exact": ("# R\n\n## Summary\n\n- a\n- b\n" + tail, (3, 6)),
@@ -564,7 +559,6 @@ class AssetTests(unittest.TestCase):
             with self.subTest(label=label):
                 lines = text.splitlines()
                 self.assertEqual(checker.summary_block(lines), expected)
-                self.assertEqual(hook.summary_block(lines), expected)
 
     def test_resolve_and_override_untrusted_content_reference(self):
         out = self.assets("resolve", "references", "untrusted-content.md").strip()
