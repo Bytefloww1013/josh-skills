@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.5
+
+- Find uname and readlink when PATH lacks system folders (#258). <!-- #260 -->
+
 ## 1.10.4
 
 - Cut over docs, tests, evals, and perf to Rust binaries (#238). <!-- #256 -->
