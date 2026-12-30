@@ -18,7 +18,7 @@ For a branch under development, use its absolute checkout path in either marketp
 ## Work on pull requests
 
 - Use `takeover` to finish another author's PR and preserve their credit.
-- Use `file-pr` to write the title and body under `opening-a-pr`.
+- Use `file-pr` to write the title and body and file the PR, on its own or as part of `opening-a-pr`.
 - Use `leaving-pr-comments` to attribute and check comments before posting.
 - Only you can start `catch-up` to decide whether to resume or drop an old thread.
 
