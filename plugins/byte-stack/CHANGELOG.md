@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.2
+
+- Rewrite skill CLIs and release updater in Rust. <!-- #251 -->
+
 ## 1.10.1
 
 - Build Rust workspace, core library, and tooling policy. <!-- #249 -->
