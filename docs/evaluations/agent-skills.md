@@ -2,6 +2,8 @@
 
 This document records the keep, adapt, or reject decision for every item in issue #75. It compares `addyosmani/agent-skills` at commit `57d90c8b288b6d87787e6451f24af6e095ef4488` (manifest version `0.6.19`) against `josh-skills` at commit `f6bae68` on 2026-12-11.
 
+> **Historical note (2026-12-30).** This evaluation describes `josh-skills` at commit `f6bae68`. Since then, the compiled `byte-stack` and `byte-stack-hook` programs have replaced the Python scripts and hooks of `plugins/byte-stack/` that it cites, as [byte-stack-rust-rewrite.md](../adr/byte-stack-rust-rewrite.md) records. The `.py` paths and `python3` commands below are the evidence of that date. The decisions are unchanged.
+
 Decisions follow four rules. Reject any item that adds a second router beside `bmode` or duplicates an existing skill or test. Reject any item that locks a workflow to one vendor tool or adds section boilerplate to `byte-stack`. At commit `f6bae68`, `byte-stack` has 47 skills with a median of 22 lines and a max of 125 lines (regenerate with `python3 -c 'import pathlib, statistics; n=[len(p.read_text().splitlines()) for p in sorted(pathlib.Path("plugins/byte-stack/skills").glob("*/SKILL.md"))]; print(len(n), int(statistics.median(n)), max(n))'`). Issue #77 already landed Tier-1 structural checks and Tier-2 routing checks in `tests/test_byte_stack_routing.py`, so those items need no new follow-up. Issue #79 already landed negative exclusions on skill and playbook triggers.
 
 Upstream paths below are relative to `addyosmani/agent-skills` at `57d90c8b288b6d87787e6451f24af6e095ef4488`. Local paths are relative to this repository. Standalone custom skills target `skills/Custom/<name>/`, a new folder already referenced by `tests/test_byte_stack_routing.py:24`.
