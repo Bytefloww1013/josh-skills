@@ -1,6 +1,5 @@
 ---
 skills: unslop
-principles: principle-prove-it-works
 ---
 
 # Investigation

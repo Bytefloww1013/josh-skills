@@ -585,8 +585,9 @@ class CannotRunTests(GateTest):
 class WordingTests(unittest.TestCase):
     """The steps live in the command. A copy in a skill or playbook goes stale."""
 
-    MERGING = ("bmode/SKILL.md", "issue-queue/SKILL.md", *(f"bmode/playbooks/{name}.md" for name in (
-        "shipping", "babysit", "opening-a-pr", "autonomous-run", "autopilot-stack", "autopilot-full")))
+    WORKFLOW = "bmode/workflows/merge-gate.md"
+    MERGING = ("bmode/SKILL.md", "issue-queue/SKILL.md", WORKFLOW, *(f"bmode/playbooks/{name}.md" for name in (
+        "shipping", "opening-a-pr", "autopilot-full")))
 
     def test_no_skill_or_playbook_names_the_review_check_script(self):
         files = [p for p in (ROOT / "plugins").rglob("*.md") if "skills" in p.relative_to(ROOT).parts]
@@ -599,9 +600,13 @@ class WordingTests(unittest.TestCase):
             self.assertTrue("byte-stack merge-gate" in (SKILLS / name).read_text(encoding="utf-8"), name)
 
     def test_findings_in_a_review_body_are_handled_also_on_exit_0(self):
-        for name in ("bmode/SKILL.md", *(f"bmode/playbooks/{n}.md" for n in ("shipping", "babysit", "autopilot-stack"))):
-            self.assertTrue("Fix or answer each finding in them, also on exit 0." in (SKILLS / name).read_text(
-                encoding="utf-8"), name)
+        self.assertIn("Fix or answer each finding in them, also on exit 0.",
+                      (SKILLS / self.WORKFLOW).read_text(encoding="utf-8"))
+
+    def test_each_file_that_merges_points_to_the_workflow(self):
+        for name in self.MERGING:
+            if name != self.WORKFLOW:
+                self.assertIn("`workflows/merge-gate.md`", (SKILLS / name).read_text(encoding="utf-8"), name)
 
     def test_the_gate_is_always_the_bundled_command(self):
         for name in self.MERGING:

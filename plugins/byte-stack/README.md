@@ -24,6 +24,22 @@ For a branch under development, use its absolute checkout path in either marketp
 
 These skills come from [tstack at `b4260d887cf22bd26617cdf86847138577d46414`](https://github.com/t3dotgg/tstack/tree/b4260d887cf22bd26617cdf86847138577d46414/skills). Copyright (c) 2026 Theo Browne. See [NOTICE](NOTICE) for the MIT license.
 
+## Bundled playbooks and workflows
+
+Bmode ships 17 playbooks and 2 workflows:
+
+| Task | Playbooks |
+| --- | --- |
+| Build and change | `feature`, `bug-fix`, `refactoring`, `new-migration`, `authoring-a-skill` |
+| Plan and answer | `multi-phase-plan`, `investigation` |
+| Review and land | `code-review`, `opening-a-pr`, `shipping`, `autopilot-full` |
+| Measure and diagnose | `perf-issue`, `eval`, `runtime-forensics`, `visual-parity` |
+| Sessions | `session-pickup`, `worktree-cleanup` |
+
+`workflows/merge-gate.md` holds the merge gate's exit codes, what to do with each review finding, and how to merge. `workflows/manifest-drift.md` holds the steps for recording the plugin state and recovering when it changes. Playbooks and skills point to these files.
+
+To pause a session, use the `byte-handoff` skill. To list the current files, run `list-playbooks` and `list workflows` as the next section shows.
+
 ## Add a repository playbook
 
 After running init, create `.byte-stack/playbooks/release-notes.md`:
@@ -53,7 +69,7 @@ From the target checkout, inspect requests with the launcher in the **installed*
 sh "<bmode directory>/bin/launch.sh" byte-stack assets list-playbooks
 sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve playbooks investigation.md
 sh "<bmode directory>/bin/launch.sh" byte-stack assets expand playbooks refactoring
-sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve workflows pre-review.md
+sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve workflows merge-gate.md
 sh "<bmode directory>/bin/launch.sh" byte-stack assets --owner "<docs-review directory>" resolve references criteria.md
 ```
 
@@ -77,6 +93,8 @@ Repeat identical runs are no-ops (`unchanged`). Clean updates to unmodified gene
 
 ## Extract repository assets
 
+`extract-assets` is a separate maintenance command that only you start. No playbook runs it. It surveys a whole repository, while `capture-playbook` saves the one workflow that a run has just proven.
+
 Invoke `extract-assets` to scan the calling Git worktree and propose `.byte-stack/` assets (`playbooks/`, `workflows/`, `references/`, and `scripts/`) from CI pipelines, task runners, scripts, steering files, ADRs, directives, quality configs, and Git hooks.
 
 The skill separates read-only scanning (`inventory`) from validated previews and writes (`write`) via a JSON Schema (`schema`). From the target checkout:
@@ -92,7 +110,7 @@ sh "<extract-assets directory>/bin/launch.sh" byte-stack extract-assets write --
 
 ## Work a queue of issues
 
-Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. The coordinator fills `references/child-brief.md` for each child, and the child opens one PR and returns one line: `PR <full URL>, head <SHA>, checks and reviews <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. When a local `Bytefloww1013/home-repo` checkout is available, the coordinator and child use its shared standards, model table, and optional helper scripts; otherwise they fall back to the target repo's own rules and default models. The coordinator merges a PR only with the user's approval, after the merge gate (`byte-stack merge-gate`) exits 0 and every required check passes on the returned head SHA. Missing acceptance criteria, a blocked child, or a PR still red after two fix attempts stops the queue. The skill is manual only.
+Invoke `issue-queue` with a repo and either a number of issues or a list of issue numbers. It follows bmode's `autopilot-full` playbook and both bundled workflows. It runs each issue in its own fresh child, one after another, and keeps only the queue and one result line per issue in the coordinator's context. The coordinator fills `references/child-brief.md` for each child, and the child opens one PR and returns one line: `PR <full URL>, head <SHA>, checks and reviews <state>, findings <outcomes>`, or `BLOCKED #<N>: <reason>`. When a local `Bytefloww1013/home-repo` checkout is available, the coordinator and child use its shared standards, model table, and optional helper scripts; otherwise they fall back to the target repo's own rules and default models. The coordinator merges a PR only with the user's approval, after the merge gate (`byte-stack merge-gate`) exits 0 and every required check passes on the returned head SHA. Missing acceptance criteria, a blocked child, or a PR still red after two fix attempts stops the queue. The skill is manual only.
 
 ## Audit a skill or the plugin
 

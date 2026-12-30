@@ -943,7 +943,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertNotIn("{{", brief_text)
         playbook = (skill / "playbooks" / "bug-fix.md").read_text(encoding="utf-8")
         self.assertIn(playbook.split("---", 2)[2].strip(), brief_text)
-        self.assertIn("Skills: `how`, `blast-radius`, `unslop`", brief_text)
+        self.assertIn("Skills: `how`, `blast-radius`\n", brief_text)
         self.assertIn("Principles: `principle-fix-root-causes`", brief_text)
         raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(run_dir), "--json")
         self.assertEqual(json.loads(raw)["pinned_paths"], [])
@@ -1377,7 +1377,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
         inv_rows = [line.split("\t") for line in inv_out.splitlines()[1:]]
         declared_refs = {row[1] for row in inv_rows}
-        self.assertEqual(declared_refs, {"unslop", "principle-prove-it-works"})
+        self.assertEqual(declared_refs, {"unslop"})
 
     def test_expand_selective_install_fallback_and_strict_failure(self):
         resolver = self.selective / "bin/launch.sh"
@@ -1460,9 +1460,9 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertIn("unslop", strict_err)
 
         # A regular file where a sibling skill directory is expected is also reported as missing.
-        (self.selective.parent / "principle-prove-it-works").write_text("not a dir\n", encoding="utf-8")
-        out_file, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "investigation", code=0)
-        self.assertIn("principles\tprinciple-prove-it-works\tmissing", out_file.splitlines())
+        (self.selective.parent / "principle-experience-first").write_text("not a dir\n", encoding="utf-8")
+        out_file, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "visual-parity", code=0)
+        self.assertIn("principles\tprinciple-experience-first\tmissing", out_file.splitlines())
 
         # A symlink in the playbook's own path still exits 2 through resolve.
         outside_pb = self.temp / "outside-pb.md"

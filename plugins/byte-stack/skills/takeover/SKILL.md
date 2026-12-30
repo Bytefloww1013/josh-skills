@@ -36,7 +36,7 @@ repository guidance and permissions. Green mocked tests do not prove the user
 experience works. State what remains unverified.
 
 When the requested finish includes a PR, use `file-pr` under `/bmode opening-a-pr`
-to file or update it, then `/bmode babysit`. Use `leaving-pr-comments`
+to file or update it, then `/bmode shipping`. Use `leaving-pr-comments`
 for replies. Merge or close the original PR only when authorized.
 
 Report what you inherited, what you changed, how you verified it, how credit

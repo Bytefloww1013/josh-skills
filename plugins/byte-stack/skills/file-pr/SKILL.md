@@ -65,7 +65,7 @@ Open a real PR rather than a draft so review bots run. If `gh pr create` fails
 because the GraphQL rate limit is used up, first run bmode's
 `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <file>` by hand. If it passes, open it through REST with
 `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
-to babysit it, continue with `/bmode babysit`.
+to watch it until its checks pass, continue with `/bmode shipping`.
 
 Do not post a follow-up PR comment unless it serves the user's request. When a
 comment is needed, use the `leaving-pr-comments` skill.
