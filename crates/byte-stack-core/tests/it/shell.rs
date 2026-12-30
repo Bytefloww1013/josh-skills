@@ -1,13 +1,14 @@
 //! What the shell reader sees in Bash commands.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use byte_stack_core::shell::{
     Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, SimpleCommand, check_argv,
     mutated_paths, parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text,
     tokenize,
 };
+
+use crate::cpu::CpuClock;
 
 fn read(cmd: &str) -> ShellAnalysis {
     let context = ShellContext {
@@ -750,7 +751,7 @@ fn a_check_never_reads_the_claim_itself() {
 
 #[test]
 fn long_commands_take_linear_time() {
-    let start = Instant::now();
+    let clock = CpuClock::start();
     let many = 60_000;
     for cmd in [
         "a ".repeat(many),
@@ -766,7 +767,7 @@ fn long_commands_take_linear_time() {
     ] {
         // Only the time matters here. Some of these have no end.
         drop(parse_simple_commands(&cmd, &ShellContext::default()));
-        assert!(start.elapsed() < Duration::from_secs(20), "{}", &cmd[..20]);
+        clock.check(&cmd[..20]);
     }
 }
 

@@ -3,6 +3,7 @@
 mod assets;
 mod claims;
 mod common;
+mod cpu;
 mod fs_safe;
 mod fuzz;
 mod git;

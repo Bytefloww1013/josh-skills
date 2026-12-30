@@ -8,7 +8,7 @@ use byte_stack_core::safety::{
 };
 use serde_json::json;
 
-use crate::common::is_fast;
+use crate::cpu::is_fast;
 
 // Joined here so that no scanner takes this file for a leak.
 const HOME: &str = concat!("/ho", "me/someone");

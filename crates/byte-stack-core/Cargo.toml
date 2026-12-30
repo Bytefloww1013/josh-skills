@@ -25,6 +25,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 byte-stack-core = { path = ".", features = ["test-util"] }
+rustix = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

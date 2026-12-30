@@ -6,6 +6,5 @@ mod cli;
 mod extract;
 mod harness;
 mod merge_gate;
-#[expect(dead_code, reason = "the tests of byte-stack-core use the rest")]
 #[path = "../../../byte-stack-core/tests/it/common.rs"]
 mod temp;
