@@ -70,14 +70,16 @@ def _load_expected() -> dict[str, Any]:
     return data
 
 
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run Git in repo, without the variables that Git sets for its own hooks. They would name another repository."""
+    drop = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+    env = {name: value for name, value in os.environ.items() if name not in drop}
+    return subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, timeout=10)
+
+
 def _git_head_sha(repo: Path = REPO_ROOT) -> str:
     try:
-        res = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        res = _git(repo, "rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError) as exc:
         raise EnvironmentErrorExit2("failed to determine git HEAD commit") from exc
     sha = res.stdout.strip().lower()
@@ -93,7 +95,7 @@ def _warn_stale_baseline(baseline_commit: str, commit: str, repo: Path = REPO_RO
 
     def git(*args: str) -> subprocess.CompletedProcess[str] | None:
         try:
-            return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=10)
+            return _git(repo, *args)
         except (OSError, subprocess.SubprocessError):
             return None
 
