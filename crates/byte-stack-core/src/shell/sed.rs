@@ -200,13 +200,19 @@ pub(super) fn in_place_files(args: &[Arg]) -> Vec<Arg> {
         } else {
             match read_option(text) {
                 Some(SedOption::Switches) => {}
-                Some(SedOption::InPlace) => in_place = true,
+                Some(SedOption::InPlace) => {
+                    in_place = true;
+                    has_script |= arg.known().is_none();
+                }
                 Some(SedOption::Expression(at) | SedOption::File(at)) => {
                     has_script = true;
                     option_value(arg, at, &mut rest);
                 }
                 Some(SedOption::Length(at)) => {
-                    option_value(arg, at, &mut rest);
+                    if option_value(arg, at, &mut rest).is_some_and(|value| value.known().is_none())
+                    {
+                        has_script = true;
+                    }
                 }
                 None => {
                     has_script = true;

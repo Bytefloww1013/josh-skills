@@ -939,11 +939,18 @@ fn sed_in_place_files_are_found_after_any_option() {
     ] {
         assert_eq!(writes(cmd), [""; 0], "{cmd}");
     }
-    // An unknown option can hold the script or take the next word, so no plain word is left out.
+    // An unknown option or a computed `-i`/`-l` value can hold the script or split into one, so no plain word is left out.
     for cmd in [
         "sed -i -y s/a/b/ x",
         "sed -i --unknown=s/a/b/ x",
         "sed -yi x",
+        "sed -i -l $LEN x",
+        "sed -i -l$LEN x",
+        "sed -i -nl$LEN x",
+        "sed -i --line-length $LEN x",
+        "sed -i --line-length=$LEN x",
+        "sed -i$SUF x",
+        "sed --in-place=$SUF x",
     ] {
         assert!(writes(cmd).contains(&"/work/x".to_owned()), "{cmd}");
     }
