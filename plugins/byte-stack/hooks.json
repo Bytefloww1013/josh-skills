@@ -1,0 +1,53 @@
+{
+  "byte-stack": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./skills/bmode/bin/launch.sh byte-stack-hook",
+            "timeout": 300
+          }
+        ]
+      },
+      {
+        "matcher": "write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./skills/bmode/bin/launch.sh byte-stack-hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./skills/bmode/bin/launch.sh byte-stack-hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./skills/bmode/bin/launch.sh byte-stack-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "sh ./skills/bmode/bin/launch.sh byte-stack-hook",
+        "timeout": 10
+      }
+    ]
+  }
+}

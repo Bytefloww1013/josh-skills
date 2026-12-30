@@ -27,11 +27,10 @@ EVALS=tests/test_evals.py
 RUST=Cargo.toml
 
 # The checks that take longest start first, so that none of them runs on alone at the end.
-SLOW_FIRST=("$RUST" "$EVALS" tests/test_byte_stack_extract.py plugins/byte-stack/hooks/check-handoff-guard.py)
+SLOW_FIRST=("$RUST" "$EVALS" tests/test_byte_stack_extract.py)
 # A pattern that matches nothing stays in the list as written, and that check then fails.
 CHECKS=(
   tests/test_*.py
-  plugins/byte-stack/hooks/check-*-guard.py
   plugins/arch-skills/hooks/test_pre_pr_reminder.py
   plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py
   plugins/arch-skills/check-copies.sh

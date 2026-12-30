@@ -34,8 +34,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_noop.json",
       "env": {
@@ -48,8 +50,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_64kb.json",
       "env": {},
@@ -60,8 +64,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_1mb.json",
       "env": {},
@@ -72,8 +78,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_4mb.json",
       "env": {},
@@ -84,8 +92,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_8mb_boundary.json",
       "env": {},
@@ -96,8 +106,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/plugin-drift-guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/drift_pretool_clean.json",
       "env": {},
@@ -108,8 +120,10 @@
       "group": "HOOK_HOT",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/claims-guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/claims_pretool_noop.json",
       "env": {},
@@ -120,8 +134,10 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_prompt_trigger.json",
       "prepare_case": "hook_prompt_trigger",
@@ -133,8 +149,10 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_pretool_pending.json",
       "env": {},
@@ -145,8 +163,10 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_precompact.json",
       "prepare_case": "hook_precompact",
@@ -158,8 +178,10 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/hook_session_start.json",
       "prepare_case": "hook_session_start",
@@ -171,8 +193,10 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "hooks/plugin-drift-guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
       "stdin": "{events_dir}/drift_session_start.json",
       "env": {},
@@ -390,35 +414,16 @@
       "expected_exit": 0
     },
     {
-      "id": "suite_check_handoff_guard",
+      "id": "suite_claims_post",
       "group": "SUITE",
       "runs": 16,
       "warmup": 1,
-      "script": "hooks/check-handoff-guard.py",
-      "args": [],
+      "script": "skills/bmode/bin/launch.sh",
+      "args": [
+        "byte-stack-hook"
+      ],
       "cwd": "{project}",
-      "env": {},
-      "expected_exit": 0
-    },
-    {
-      "id": "suite_check_plugin_drift_guard",
-      "group": "SUITE",
-      "runs": 16,
-      "warmup": 1,
-      "script": "hooks/check-plugin-drift-guard.py",
-      "args": [],
-      "cwd": "{project}",
-      "env": {},
-      "expected_exit": 0
-    },
-    {
-      "id": "suite_check_claims_guard",
-      "group": "SUITE",
-      "runs": 16,
-      "warmup": 1,
-      "script": "hooks/check-claims-guard.py",
-      "args": [],
-      "cwd": "{project}",
+      "stdin": "{events_dir}/claims_post.json",
       "env": {},
       "expected_exit": 0
     }

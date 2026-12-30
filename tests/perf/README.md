@@ -61,13 +61,13 @@ The scan scores 8 groups across 4 metrics (`L` for p95 wall time, `U` for p95 CP
 
 | Group | Weight | Targets |
 | --- | --- | --- |
-| `HOOK_HOT` | 0.35 | `guard.py` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary), `plugin-drift-guard.py`, `claims-guard.py` |
+| `HOOK_HOT` | 0.35 | `byte-stack-hook` through `launch.sh` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary, two clean Bash calls) |
 | `ASSETS` | 0.15 | `assets.py` (`list-playbooks`, `resolve`, `record`, `check`) |
-| `HOOK_LIFECYCLE` | 0.10 | `guard.py` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart`), `plugin-drift-guard.py` (`SessionStart`) |
+| `HOOK_LIFECYCLE` | 0.10 | `byte-stack-hook` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart` after a compaction and at startup) |
 | `BRIEFS` | 0.10 | `fill-brief.py`, `check-report.py`, `check-report.py --summary` |
 | `EXTRACT` | 0.10 | `extract_assets.py` (`inventory` on a 300-file repo, `schema`) |
 | `CAPTURE` | 0.08 | `capture_playbook.py` (`validate`, `write --dry-run`, `schema`) |
-| `SUITE` | 0.08 | `check-handoff-guard.py`, `check-plugin-drift-guard.py`, `check-claims-guard.py` |
+| `SUITE` | 0.08 | `byte-stack-hook` on a post whose claims file starts a CHECK |
 | `INIT` | 0.04 | `init.py` (fresh and already initialized) |
 
 Metric weights are `L` 0.50, `U` 0.20, `M` 0.15, and `IO` 0.15. The weighted composite is informational only.

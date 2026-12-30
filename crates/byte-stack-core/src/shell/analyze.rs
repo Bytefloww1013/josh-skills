@@ -51,6 +51,8 @@ pub struct Arg {
     pub text: String,
     /// Whether the value is known.
     pub kind: ArgKind,
+    /// Whether the shell can make several words of it, or none, because an expansion in it is not quoted.
+    pub splits: bool,
 }
 
 impl Arg {
@@ -59,6 +61,7 @@ impl Arg {
         Self {
             text: text.into(),
             kind: ArgKind::Literal,
+            splits: false,
         }
     }
 
@@ -73,6 +76,7 @@ impl Arg {
         Self {
             text: self.text[len..].to_owned(),
             kind: self.kind.clone(),
+            splits: self.splits,
         }
     }
 }
@@ -176,6 +180,42 @@ pub struct ShellAnalysis {
     pub complete: bool,
     /// What the reader did not understand, each once.
     pub warnings: Vec<ShellIssue>,
+    /// The stages of each pipeline with a `|` or `|&`, as ranges of `commands`. An inner pipeline comes before the one
+    /// around it.
+    pub pipes: Vec<Vec<Range<usize>>>,
+    /// Whether a loop or a `&` can run a later command before an earlier one, or run one again.
+    pub reorders: bool,
+    /// The bodies of functions and process substitutions, as ranges of `commands`. They can run after what follows them.
+    pub late: Vec<Range<usize>>,
+}
+
+impl ShellAnalysis {
+    /// Reports whether the command at `later` can run before the one at `earlier` ends. Both count in `commands`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use byte_stack_core::shell::{ShellContext, parse_simple_commands};
+    ///
+    /// let read = |cmd| parse_simple_commands(cmd, &ShellContext::default());
+    /// assert!(read("make |& tee log")?.may_overlap(0, 1));
+    /// assert!(!read("make && rm log")?.may_overlap(0, 1));
+    /// # Ok::<(), byte_stack_core::shell::ShellError>(())
+    /// ```
+    #[must_use]
+    pub fn may_overlap(&self, earlier: usize, later: usize) -> bool {
+        // Bash starts every stage of a pipeline at the same time.
+        let is_beside = |stages: &Vec<Range<usize>>| {
+            let stage = |at: usize| stages.iter().position(|stage| stage.contains(&at));
+            matches!((stage(earlier), stage(later)), (Some(a), Some(b)) if a != b)
+        };
+        self.reorders
+            || self
+                .late
+                .iter()
+                .any(|body| body.contains(&earlier) && later >= body.end)
+            || self.pipes.iter().any(is_beside)
+    }
 }
 
 /// Reads a command line.
@@ -384,6 +424,14 @@ struct Parts {
     input: Option<Input>,
 }
 
+impl Parts {
+    /// Returns where the words are in the command line.
+    fn span(&self) -> Range<usize> {
+        self.words.first().map_or(0, |word| word.span.start)
+            ..self.words.last().map_or(0, |word| word.span.end)
+    }
+}
+
 /// Why a list of commands ended.
 #[derive(Debug, PartialEq, Eq)]
 enum End {
@@ -501,15 +549,15 @@ impl Reader {
         let before = scope.clone();
         let mut input = input.clone();
         let mut own = scope.clone();
-        let mut piped = false;
+        let mut stages = Vec::new();
         loop {
             let first = self.out.commands.len();
             let has_command = self.command(tokens, &mut own, &input);
+            stages.push(first..self.out.commands.len());
             let pipe = tokens.next_if(|token| matches!(token, Token::Op(Op::Pipe | Op::PipeAll)));
             if pipe.is_none() {
                 break;
             }
-            piped = true;
             if !has_command {
                 self.warn(ShellIssue::Syntax);
             }
@@ -521,10 +569,13 @@ impl Reader {
             skip_newlines(tokens);
         }
         // Each part of a pipeline runs in its own subshell.
-        if !piped {
+        if stages.len() == 1 {
             *scope = own;
+        } else {
+            self.out.pipes.push(stages);
         }
         if tokens.peek() == Some(&&Token::Op(Op::Background)) {
+            self.out.reorders = true;
             *scope = before;
         }
     }
@@ -553,7 +604,9 @@ impl Reader {
             }
             "if" => {
                 tokens.next();
+                let first = self.out.commands.len();
                 self.if_block(tokens, scope, input);
+                self.block_redirects(first, tokens, scope);
             }
             "while" | "until" => {
                 tokens.next();
@@ -565,6 +618,7 @@ impl Reader {
                 self.repeat(tokens, scope, input, false);
             }
             "[[" => {
+                let first = self.out.commands.len();
                 // `&&`, `||`, `(` and `<` inside a test are no shell operators.
                 for token in tokens.by_ref() {
                     if let Token::Word(word) = token {
@@ -574,10 +628,13 @@ impl Reader {
                         }
                     }
                 }
+                self.block_redirects(first, tokens, scope);
             }
             "case" => {
                 tokens.next();
+                let first = self.out.commands.len();
                 self.case_block(tokens, scope, input);
+                self.block_redirects(first, tokens, scope);
             }
             "function" => {
                 tokens.next();
@@ -598,7 +655,8 @@ impl Reader {
         }
     }
 
-    /// Reads a block and the redirections after it, which hold for each command in it.
+    /// Reads a block and the redirections after it, which hold for each command in it. The caller reads the ones after
+    /// `fi`, because they hold for every branch.
     fn block(
         &mut self,
         tokens: &mut Tokens<'_>,
@@ -609,24 +667,34 @@ impl Reader {
         let first = self.out.commands.len();
         let end = self.list(tokens, scope, input, ends);
         if matches!(end, End::Close | End::Word(_))
-            && !matches!(&end, End::Word(word) if matches!(word.as_str(), "then" | "do" | "else" | "elif"))
+            && !matches!(&end, End::Word(word) if matches!(word.as_str(), "then" | "do" | "else" | "elif" | "fi"))
         {
-            let mut parts = Parts::default();
-            while let Some(token) =
-                tokens.next_if(|token| matches!(token, Token::Redirect(_) | Token::Heredoc(_)))
-            {
-                self.part(token, &mut parts, scope);
-            }
-            let writes: Vec<WriteTarget> = self.redirect_writes(&parts.redirects, scope);
-            for command in &mut self.out.commands[first..] {
-                if let (Input::Inherited, Some(input)) = (&command.input, &parts.input) {
-                    command.input = input.clone();
-                }
-                command.redirects.extend(parts.redirects.iter().cloned());
-                command.writes.extend(writes.iter().cloned());
-            }
+            self.block_redirects(first, tokens, scope);
         }
         end
+    }
+
+    /// Reads the redirections after a block. They hold for each command from `first` on.
+    fn block_redirects(&mut self, first: usize, tokens: &mut Tokens<'_>, scope: &Scope) {
+        let mut parts = Parts::default();
+        while let Some(token) =
+            tokens.next_if(|token| matches!(token, Token::Redirect(_) | Token::Heredoc(_)))
+        {
+            self.part(token, &mut parts, scope);
+        }
+        if self.out.commands.len() == first {
+            // The shell opens the files of an empty block too.
+            let input = parts.input.take().unwrap_or(Input::Inherited);
+            return self.only_redirects(parts, scope, &input);
+        }
+        let writes: Vec<WriteTarget> = self.redirect_writes(&parts.redirects, scope);
+        for command in &mut self.out.commands[first..] {
+            if let (Input::Inherited, Some(input)) = (&command.input, &parts.input) {
+                command.input = input.clone();
+            }
+            command.redirects.extend(parts.redirects.iter().cloned());
+            command.writes.extend(writes.iter().cloned());
+        }
     }
 
     fn if_block(&mut self, tokens: &mut Tokens<'_>, scope: &mut Scope, input: &Input) {
@@ -672,6 +740,7 @@ impl Reader {
         input: &Input,
         condition: bool,
     ) {
+        self.out.reorders = true;
         if self.rehearses {
             // The loop around this one only asks what can change.
             return self.round(tokens, scope, input, condition);
@@ -682,6 +751,8 @@ impl Reader {
             self.out.commands.len(),
             self.out.complete,
             self.out.warnings.clone(),
+            self.out.pipes.len(),
+            self.out.late.len(),
         );
         let mut trial = Scope {
             changes: Changes::default(),
@@ -693,6 +764,8 @@ impl Reader {
         self.out.commands.truncate(kept.0);
         self.out.complete = kept.1;
         self.out.warnings = kept.2;
+        self.out.pipes.truncate(kept.3);
+        self.out.late.truncate(kept.4);
         scope.forget(&trial.changes);
         let before = scope.clone();
         self.round(tokens, scope, input, condition);
@@ -799,7 +872,9 @@ impl Reader {
         let mut state = scope.clone();
         state.forget_all();
         state.changes = Changes::default();
+        let first = self.out.commands.len();
         self.command(tokens, &mut state, input);
+        self.out.late.push(first..self.out.commands.len());
         self.functions.insert(name, state.changes);
     }
 
@@ -848,8 +923,14 @@ impl Reader {
     fn hidden(&mut self, word: &Word, scope: &Scope) {
         for piece in &word.pieces {
             match piece {
-                Piece::Command { tokens, .. } => {
+                Piece::Command {
+                    tokens, process, ..
+                } => {
+                    let first = self.out.commands.len();
                     self.script(tokens, &mut scope.clone(), &Input::Inherited);
+                    if *process {
+                        self.out.late.push(first..self.out.commands.len());
+                    }
                 }
                 Piece::Computed { raw } if holds_command(raw) => {
                     self.warn(ShellIssue::HiddenCommand);
@@ -892,6 +973,7 @@ impl Reader {
             return Some(Arg {
                 text: word.text(),
                 kind: ArgKind::File(path),
+                splits: may_split(word),
             });
         }
         match self.expand(word, vars) {
@@ -901,6 +983,7 @@ impl Reader {
             None => Some(Arg {
                 text: word.text(),
                 kind: ArgKind::Computed,
+                splits: may_split(word),
             }),
         }
     }
@@ -917,6 +1000,23 @@ impl Reader {
             .flatten()
     }
 
+    /// Records the files that redirections without a program write.
+    fn only_redirects(&mut self, parts: Parts, scope: &Scope, input: &Input) {
+        let writes = self.redirect_writes(&parts.redirects, scope);
+        if !writes.is_empty() {
+            self.out.commands.push(SimpleCommand {
+                argv: Vec::new(),
+                span: parts.span(),
+                raw_argv: parts.words,
+                env: Vars::new(),
+                cwd: scope.cwd.clone(),
+                input: input.clone(),
+                redirects: parts.redirects,
+                writes,
+            });
+        }
+    }
+
     /// Peels one command and records it.
     fn run(&mut self, parts: Parts, scope: &mut Scope, input: &Input) {
         if let Some(raw) = arithmetic(&parts.words) {
@@ -926,10 +1026,9 @@ impl Reader {
                     scope.set(name, None);
                 }
             }
-            return;
+            return self.only_redirects(parts, scope, input);
         }
-        let span = parts.words.first().map_or(0, |word| word.span.start)
-            ..parts.words.last().map_or(0, |word| word.span.end);
+        let span = parts.span();
         let mut env = Vars::new();
         let mut words = parts.words.iter().peekable();
         while let Some((name, value)) = words.peek().and_then(|word| assignment(word)) {
@@ -940,26 +1039,15 @@ impl Reader {
         let argv: Vec<Arg> = words
             .filter_map(|word| self.arg(word, &scope.vars))
             .collect();
-        let mut writes = self.redirect_writes(&parts.redirects, scope);
         if argv.is_empty() {
+            self.only_redirects(parts, scope, input);
             // Without a program, the assignments stay in the shell.
             for (name, value) in env {
                 scope.set(&name, value);
             }
-            if !writes.is_empty() {
-                self.out.commands.push(SimpleCommand {
-                    argv,
-                    raw_argv: parts.words,
-                    env: Vars::new(),
-                    cwd: scope.cwd.clone(),
-                    input: input.clone(),
-                    redirects: parts.redirects,
-                    writes,
-                    span,
-                });
-            }
             return;
         }
+        let mut writes = self.redirect_writes(&parts.redirects, scope);
         let mut call = Peeled {
             argv,
             env,
@@ -1174,6 +1262,12 @@ const fn is_quoted(piece: &Piece) -> bool {
         }
         Piece::Computed { .. } => false,
     }
+}
+
+/// Reports a word that can become several words. The quotes around a [`Piece::Computed`] are unknown, so it counts too.
+fn may_split(word: &Word) -> bool {
+    let is_open = |piece: &Piece| !matches!(piece, Piece::Text { .. }) && !is_quoted(piece);
+    word.has_glob() || word.pieces.iter().any(is_open)
 }
 
 /// Splits `NAME=value`. The name and the `=` must be unquoted.
@@ -1769,7 +1863,11 @@ fn program_writes(command: &SimpleCommand) -> Vec<WriteTarget> {
             .filter(|arg| arg.text.starts_with("of="))
             .map(|arg| target(&arg.after(3)))
             .collect(),
-        "sed" | "gsed" => sed::in_place_files(args).iter().map(target).collect(),
+        "sed" | "gsed" => sed::in_place_files(args)
+            .iter()
+            .flatten()
+            .map(target)
+            .collect(),
         "perl"
             if args.iter().any(|arg| {
                 arg.text.starts_with('-') && !arg.text.starts_with("--") && arg.text.contains('i')

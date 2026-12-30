@@ -1,4 +1,8 @@
 # byte-stack
 
-The programs that the byte-stack plugin ships as compiled files. `byte-stack` runs the command-line tools of
-`byte-stack-cli`. `scripts/stage-plugin-bins.sh` builds this package and copies the programs into the plugin.
+The programs of the byte-stack plugin. Each file in `src/bin/` is one program and calls the library crate that holds its logic.
+
+- `byte-stack` runs the command-line tools of `crates/byte-stack-cli`.
+- `byte-stack-hook` answers one hook event of Claude Code or Antigravity. The logic is in `crates/byte-stack-hook`.
+
+Run `bash scripts/stage-plugin-bins.sh` after a change to a program, and commit the result with the change.

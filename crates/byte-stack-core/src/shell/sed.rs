@@ -183,10 +183,25 @@ fn written_text(expression: &str) -> Option<String> {
         .then_some(replacement)
 }
 
-/// Returns the files that `sed -i` changes, or nothing without `-i`.
+/// Reports a `sed` call that changes its files, with `-i` or any form of `--in-place` that GNU `sed` takes.
+///
+/// # Examples
+///
+/// ```
+/// use byte_stack_core::shell::{Arg, sed_in_place};
+///
+/// assert!(sed_in_place(&["--in", "s/a/b/", "x"].map(Arg::literal)));
+/// assert!(!sed_in_place(&["-e", "-i", "x"].map(Arg::literal)));
+/// ```
+#[must_use]
+pub fn sed_in_place(args: &[Arg]) -> bool {
+    in_place_files(args).is_some()
+}
+
+/// Returns the files that `sed -i` changes, or `None` without `-i`.
 ///
 /// An unknown option can hold the script or take the next word. Then every plain word counts as a file.
-pub(super) fn in_place_files(args: &[Arg]) -> Vec<Arg> {
+pub(super) fn in_place_files(args: &[Arg]) -> Option<Vec<Arg>> {
     let mut files = Vec::new();
     let mut in_place = false;
     let mut has_script = false;
@@ -222,10 +237,10 @@ pub(super) fn in_place_files(args: &[Arg]) -> Vec<Arg> {
         }
     }
     if !in_place {
-        return Vec::new();
+        return None;
     }
     if !has_script && !files.is_empty() {
         files.remove(0);
     }
-    files
+    Some(files)
 }

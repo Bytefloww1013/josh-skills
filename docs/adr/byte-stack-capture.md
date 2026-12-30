@@ -13,7 +13,7 @@ Teams using `byte-stack` across repositories repeatedly rediscover local workflo
 
 Constraints from [byte-stack-assets.md](byte-stack-assets.md) and the distribution test suite:
 1. Runtime tooling stays strictly on Git and the Python 3.9+ standard library (no PyYAML or third-party `jsonschema` runtime dependency).
-2. No repository-writing lifecycle hooks; Antigravity and Codex ship zero `byte-stack` hooks.
+2. No repository-writing lifecycle hooks; Antigravity and Codex ship zero `byte-stack` hooks. Since #236, Antigravity runs the plugin-drift guard and the claims gate, and neither writes to the repository.
 3. Selective `bmode` installs (`npx skills add Bytefloww1013/josh-skills --skill bmode`) remain self-contained inside `skills/bmode/`.
 4. Captured files live in user repositories where humans edit them manually; those edits must never be silently overwritten.
 5. `bmode/SKILL.md` base context and Antigravity's skill-description budget must remain minimal.
@@ -68,7 +68,7 @@ Constraints from [byte-stack-assets.md](byte-stack-assets.md) and the distributi
 | --- | --- | --- | --- |
 | `FF-CAP-1` | Schema validation, `--dry-run`, zero-diff idempotency, manual-edit protection, late-file conflicts, symlink safety, `$bmode` discovery | `python3 tests/test_byte_stack_capture.py` | Local + CI |
 | `FF-CAP-2` | Backward compatibility of bundled/local playbooks & frontmatter parser | `python3 tests/test_byte_stack_assets.py` | Local + CI |
-| `FF-CAP-3` | Zero Antigravity/Codex hooks added, valid manifests, no disallowed terms | `python3 tests/test_byte_stack_distribution.py && python3 tests/test_antigravity_plugin_install.py` | Local + CI |
+| `FF-CAP-3` | No repository-writing hooks added, and no Codex hooks, valid manifests, no disallowed terms | `python3 tests/test_byte_stack_distribution.py && python3 tests/test_antigravity_plugin_install.py` | Local + CI |
 | `FF-CAP-4` | `bmode/SKILL.md` <= 70 lines; `capture-playbook` description <= 140 chars | Assertions in `tests/test_byte_stack_capture.py` | Local + CI |
 
 ## Revisit when

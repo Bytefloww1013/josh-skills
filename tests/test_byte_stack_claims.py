@@ -1,9 +1,9 @@
 """Run from any directory with python3 tests/test_byte_stack_claims.py.
 
 Covers bmode's check_claims.py, the claims-refuter role of check-report.py, and a replay of a post shaped like the
-incident behind the claims gate (crate versions, an MSRV, a PR number and a path:line) through hooks/claims-guard.py.
+incident behind the claims gate (crate versions, an MSRV, a PR number and a path:line) through the plugin's byte-stack-hook.
 The fixture repo and its text are synthetic. Every CHECK here is local: no test needs the network. The hook's own
-self-check is hooks/check-claims-guard.py; this file also runs it.
+tests are in crates/byte-stack-hook/tests/. This file sends it the same posts that check_claims.py gets.
 """
 import importlib.util
 import json
@@ -20,8 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 BMODE = PLUGIN / "skills/bmode"
-HOOK = PLUGIN / "hooks/claims-guard.py"
-SELF_CHECK = PLUGIN / "hooks/check-claims-guard.py"
+HOOK = ("sh", BMODE / "bin/launch.sh", "byte-stack-hook")
 CHECK_REPORT = BMODE / "references/briefs/check-report.py"
 
 
@@ -112,7 +111,7 @@ class Fixture(unittest.TestCase):
     def hook(self, command, env=None):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(self.repo),
                    "tool_input": {"command": command}}
-        result = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+        result = subprocess.run(HOOK, input=json.dumps(payload), capture_output=True, text=True,
                                 timeout=120, env={**CLEAN_ENV, **(env or {})})
         self.assertEqual(result.returncode, 0, result.stderr)
         if not result.stdout:
@@ -491,21 +490,6 @@ class VerdictTests(Fixture):
         Path(f"{path}.refuter.md").write_text(report_text([{"index": 0, "digest": [], "verdict": "upheld", "evidence": "x"}]))
         self.assertIn("claims-refuter report", self.hook(f"gh issue create --title Example --body-file {path}"))
 
-    def test_hook_denies_a_recognized_post_when_the_check_breaks(self):
-        hook = load("claims_guard_under_test", HOOK)
-        drift = load("drift_under_test", PLUGIN / "hooks/plugin-drift-guard.py")
-
-        class Broken:
-            INLINE_KINDS = claims.INLINE_KINDS
-
-            def __getattr__(self, name):
-                raise RuntimeError("synthetic failure")
-
-        path = self.post("Only a note.\n", "NO CLAIMS\n")
-        reason = hook.classify(Broken(), drift, f"gh issue create --title Example --body-file {path}", self.repo)
-        self.assertIn("internal error", reason)
-        self.assertIsNone(hook.classify(Broken(), drift, "gh issue view 3", self.repo))
-
 
 class GhFormTests(Fixture):
     """Finding 3: built-in aliases are posts; a pr create dry run posts nothing."""
@@ -693,26 +677,12 @@ class LiteralBodyTests(Fixture):
                               ("""bash -c "gh pr comment 3 --body '$(cat draft.md)'" """, "computed"),
                               ("""sh -c "gh issue comment 12 --body '`cat draft.md`'" """, "computed"),
                               ("""bash -c "gh pr comment 3 --body 'in 2.1.0'" """, "2.1.0"),
-                              ("bash -c \"gh pr comment 3 --body \\\"$(cat <<'EOF'\n$(cat draft.md)\nEOF\n)\\\"\"", "computed"),
+                              ("bash -c \"gh pr comment 3 --body \\\"$(cat <<'EOF'\n$(cat draft.md)\nEOF\n)\\\"\"", "can't read the body file"),
                               ("bash -c \"gh pr comment 3 --body \\\"\\$(cat <<'EOF'\n$X\nEOF\n)\\\"\"", "computed"),
-                              ("bash -c \"gh issue comment 12 -F - <<'EOF'\n$X\nEOF\"", "standard input")):
+                              ("bash -c \"gh issue comment 12 -F - <<'EOF'\n$X\nEOF\"", "computed")):
             with self.subTest(command=command):
                 self.assertIn(says, self.hook(command.strip()) or "")
         self.assertIsNone(self.hook(r"""bash -c 'gh pr comment 3 --body '\''Mention $PATH here'\'''"""))
-
-    def test_an_older_sibling_tokenizer_still_gates(self):
-        hook = load("claims_guard_under_test", HOOK)
-        drift = load("drift_under_test", PLUGIN / "hooks/plugin-drift-guard.py")
-
-        class OldDrift:  # plugin-drift-guard.py before tokenize took `mark`
-            pipelines = staticmethod(drift.pipelines)
-
-            @staticmethod
-            def tokenize(cmd):
-                return drift.tokenize(cmd)
-
-        self.assertIn("1.2.3", hook.classify(claims, OldDrift(), "gh issue comment 12 --body 'Uses 1.2.3'", self.repo))
-        self.assertIn("computed", hook.classify(claims, OldDrift(), "gh issue comment 12 --body 'Mention $PATH'", self.repo))
 
 
 class DiagnosticTests(Fixture):
@@ -809,15 +779,11 @@ class ReplayTests(Fixture):
         self.assertIsNone(self.hook(f"gh issue create --title '{TITLE}' --body-file {body}"))
 
 
-class SelfCheckTests(unittest.TestCase):
-    def test_hook_is_registered_on_bash_with_a_long_timeout(self):
+class RegistrationTests(unittest.TestCase):
+    def test_hook_is_registered_on_every_tool_with_a_long_timeout(self):
         entries = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
-        [hook] = [h for e in entries if e.get("matcher") == "Bash" for h in e["hooks"] if "claims-guard.py" in h["command"]]
+        [hook] = [h for e in entries if e.get("matcher") == "*" for h in e["hooks"] if "byte-stack-hook" in h["command"]]
         self.assertGreaterEqual(hook["timeout"], claims.BUDGET + 30)  # a killed hook would let the post through
-
-    def test_hook_self_check_passes(self):
-        result = subprocess.run([sys.executable, SELF_CHECK], capture_output=True, text=True, timeout=300)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

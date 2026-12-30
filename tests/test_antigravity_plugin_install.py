@@ -6,7 +6,8 @@ into a temporary isolated HOME/config, validates the installed trees with
 `agy plugin validate --strict`, checks agent metadata and hook registration, and
 invokes the installed `arch-skills` PR reminder hook for both Antigravity and
 Claude Code payloads on docs-only, code-change, rename, and unknown-base fixtures,
-and for Antigravity's PreInvocation delivery of a kept reminder.
+and for Antigravity's PreInvocation delivery of a kept reminder. It also invokes the
+installed `byte-stack` hook with a post that it must deny and one that it must allow.
 
 Usage:
   python3 tests/test_antigravity_plugin_install.py [--help]
@@ -196,12 +197,12 @@ def main():
             arch_entry,
         )
         check(
-            "byte-stack listed as enabled with source version, expected agents, and no hooks",
+            "byte-stack listed as enabled with source version, expected agents, and its hooks",
             byte_entry.get("enabled") is True
             and byte_entry.get("version") == byte_agy_ver
             and byte_entry.get("agents") == ["auditor", "byte-agent", "refuter"]
             and set(byte_entry.get("skills") or []) == {p.parent.name for p in (byte_src / "skills").glob("*/SKILL.md")}
-            and not byte_entry.get("hooks"),
+            and byte_entry.get("hooks") == ["byte-stack"],
             byte_entry,
         )
 
@@ -211,8 +212,7 @@ def main():
         # 3. Validate both installed directories with `agy plugin validate --strict --json`.
         # Both plugins keep their Claude Code hooks in `hooks/hooks.json`. Antigravity reads plugin hooks only from a
         # `hooks.json` at the plugin root, so it loads none of them and warns about that file. That warning is the
-        # wanted result: byte-stack's handoff guard is Claude Code only, and arch-skills ships its Antigravity hooks
-        # in its own root `hooks.json`. Any other warning or error fails.
+        # wanted result: each plugin ships its Antigravity hooks in its own root `hooks.json`. Any other warning or error fails.
         expected_warnings = {"arch-skills": ["hooks/hooks.json"], "byte-stack": ["hooks/hooks.json"]}
         for name, installed_dir in (("arch-skills", arch_dir), ("byte-stack", byte_dir)):
             val = run_cmd([agy, "plugin", "validate", str(installed_dir), "--strict", "--json"], env=env)
@@ -250,11 +250,26 @@ def main():
 
         byte_hooks_path = byte_dir / "hooks.json"
         byte_hooks = json.loads(byte_hooks_path.read_text(encoding="utf-8")) if byte_hooks_path.is_file() else {}
+        byte_group = byte_hooks.get("byte-stack") or {}
+        byte_commands = {
+            h.get("command")
+            for h in [h for entry in byte_group.get("PreToolUse") or [] for h in entry["hooks"]]
+            + (byte_group.get("PreInvocation") or [])
+        }
         check(
-            "byte-stack registers no Antigravity hooks",
-            not byte_hooks_path.exists() or byte_hooks == {},
-            byte_hooks,
+            "byte-stack registers only PreToolUse and PreInvocation, both running the installed launcher",
+            set(byte_group.keys()) == {"PreToolUse", "PreInvocation"}
+            and byte_commands == {"sh ./skills/bmode/bin/launch.sh byte-stack-hook"},
+            str(byte_hooks),
         )
+        for text, decision in (("Fixed in 2.1.0", "deny"), ("Thanks", "allow")):
+            payload = {
+                "conversationId": "smoke",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": f"gh pr comment 3 --body '{text}'", "Cwd": str(tmp)}},
+            }
+            proc = run_cmd(["sh", "-c", *sorted(byte_commands)], env=env, cwd=byte_dir, stdin_text=json.dumps(payload))
+            answer = json.loads(proc.stdout or "{}").get("decision", "allow")
+            check(f"installed byte-stack hook: {decision} for a post that says {text!r}", answer == decision, proc.stdout + proc.stderr)
 
         # 5. Inspect installed agent metadata and `agy agents` visibility.
         agent_path = byte_dir / "agents" / "byte-agent.md"

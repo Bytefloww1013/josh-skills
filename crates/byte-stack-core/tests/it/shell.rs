@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use byte_stack_core::shell::{
-    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, check_argv, mutated_paths,
-    parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text, tokenize,
+    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, SimpleCommand, check_argv,
+    mutated_paths, parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text,
+    tokenize,
 };
 
 fn read(cmd: &str) -> ShellAnalysis {
@@ -292,6 +293,22 @@ fn writes_name_their_files() {
         ("python3 -c 'print(\"x.md\")'", &[]),
         ("sudo tee /etc/x", &["/etc/x"]),
         ("bash -c 'echo a > x'", &["/work/x"]),
+        // The shell opens the file of a block that runs nothing.
+        ("case a in b) ;; esac > x", &["/work/x"]),
+        ("case a in b) ;; esac 2>> x", &["/work/x"]),
+        ("cd sub; case a in b) ;; esac > x", &["/work/sub/x"]),
+        ("(case a in b) ;; esac) > x", &["/work/x"]),
+        (
+            "for i in 1; do case a in b) ;; esac; done > x",
+            &["/work/x"],
+        ),
+        (
+            "if :; then :; else case a in b) ;; esac; fi > x",
+            &["/work/x"],
+        ),
+        ("((n += 1)) > x", &["/work/x"]),
+        ("case a in b) ;; esac < x", &[]),
+        ("case a in b) ;; esac > /dev/null", &[]),
         ("echo '> x'", &[]),
     ] {
         assert_eq!(writes(cmd), expected, "{cmd}");
@@ -299,6 +316,24 @@ fn writes_name_their_files() {
     let unknown = &read("echo a > \"$FILE\"").commands[0].writes;
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].path, None);
+}
+
+#[test]
+fn redirections_after_fi_hold_for_every_branch() {
+    let analysis = read("if a; then b; elif c; then d; else e; fi > x");
+    for command in &analysis.commands {
+        let paths: Vec<_> = command.writes.iter().map(|write| &write.path).collect();
+        assert_eq!(
+            paths,
+            [&Some(PathBuf::from("/work/x"))],
+            "{:?}",
+            command.name()
+        );
+    }
+    assert_eq!(analysis.commands.len(), 5);
+    assert!(analysis.complete);
+    // A block without output files adds no command.
+    assert_eq!(read("case a in b) ;; esac < x").commands, []);
 }
 
 #[test]
@@ -808,8 +843,9 @@ fn a_shell_script_is_read_wherever_it_stands() {
 #[test]
 fn hidden_gh_api_writes_are_found() {
     let is_write = |cmd: &str| {
-        let command = read(cmd).commands[0].clone();
-        parse_gh_api(command.args())
+        // A substitution's own command comes first.
+        let commands = read(cmd).commands;
+        parse_gh_api(commands.last().expect(cmd).args())
             .unwrap_or_else(|| panic!("{cmd}"))
             .is_write()
     };
@@ -833,6 +869,21 @@ fn hidden_gh_api_writes_are_found() {
         "gh api graphql -f query=\"$QUERY\"",
         "gh api graphql -f owner=o",
         "gh api -- graphql",
+        // Without quotes, a value can hold more flags.
+        "gh api user -H $HDR",
+        "gh api user --header=$HDR",
+        "gh api user -H Accept:$TYPE",
+        "gh api user -H $(header)",
+        "gh api user -H $(cat header)",
+        "gh api user -q $QUERY",
+        "gh api user --cache $AGE",
+        "gh api -X GET user -f id=$ID",
+        "gh api -X GET user -F id=$ID",
+        "gh api graphql -f query='{viewer{login}}' -f id=$ID",
+        "gh api graphql -f query='{viewer{login}}' -H $HDR",
+        // The first word can be a flag, and then the second one is the endpoint.
+        "gh api \"$FLAG\" user",
+        "gh api $ARGS user",
     ] {
         assert!(is_write(cmd), "{cmd}");
     }
@@ -842,6 +893,9 @@ fn hidden_gh_api_writes_are_found() {
         "gh api -iq .login user",
         "gh api -iH Accept:x user",
         "gh api -H \"$AUTH\" user",
+        "gh api user -H \"$(cat header)\" -q \"$QUERY\"",
+        "gh api -X GET user -f id=\"$ID\"",
+        "HDR=Accept:x; gh api user -H $HDR",
         "gh api --include --silent --verbose --cache 1h user",
         "gh api user -- ",
         "gh api graphql -f query='{viewer{login}}' -f owner=\"$OWNER\"",
@@ -855,6 +909,14 @@ fn hidden_gh_api_writes_are_found() {
     let unknown = parse_gh_api(unknown.args()).expect("a call");
     assert!(unknown.unsure && unknown.fields.is_empty());
     assert_eq!(call.endpoint, Some(Arg::literal("repos/o/r/issues")));
+    let is_unsure = |cmd: &str| {
+        parse_gh_api(read(cmd).commands[0].args())
+            .expect("a call")
+            .unsure
+    };
+    assert!(is_unsure("gh api $ARGS"));
+    assert!(is_unsure("gh api repos/$REPO/issues"));
+    assert!(!is_unsure("gh api \"repos/$REPO/issues\""));
 }
 
 #[test]
@@ -954,4 +1016,85 @@ fn sed_in_place_files_are_found_after_any_option() {
     ] {
         assert!(writes(cmd).contains(&"/work/x".to_owned()), "{cmd}");
     }
+}
+
+#[test]
+fn commands_that_can_run_side_by_side_overlap() {
+    for cmd in [
+        "a | b",
+        "a |& b",
+        "a | { true; b; }",
+        "(a; true) | b",
+        "sh -c 'a | b'",
+        "a & b",
+        "a && true & b",
+        "for i in 1 2; do a; b; done",
+        "true <(a) <(b)",
+        "f() { a; }; b; f",
+    ] {
+        let analysis = read(cmd);
+        let at = |name| {
+            let is_it = |command: &SimpleCommand| command.name() == Some(name);
+            analysis.commands.iter().position(is_it).expect(name)
+        };
+        assert!(analysis.may_overlap(at("a"), at("b")), "{cmd}");
+    }
+    for cmd in [
+        "a; b",
+        "a\nb",
+        "a && b",
+        "a || b",
+        "a | c; b",
+        "a && c | b",
+        "{ a; b; } | c",
+        "sh -c 'a; b'",
+        "f() { c; }; a; b",
+        "a 'x & y do done' && b",
+    ] {
+        let analysis = read(cmd);
+        let at = |name| {
+            let is_it = |command: &SimpleCommand| command.name() == Some(name);
+            analysis.commands.iter().position(is_it).expect(name)
+        };
+        assert!(!analysis.may_overlap(at("a"), at("b")), "{cmd}");
+    }
+}
+
+#[test]
+fn a_gh_post_tells_its_computed_target_from_other_words() {
+    let post = |cmd: &str| {
+        let analysis = read(cmd);
+        parse_gh_post(analysis.commands[0].args()).expect("a post")
+    };
+    let quoted = post("gh pr edit \"$PR\" --add-label \"$LABEL\"");
+    let target = quoted.computed_target.expect("a target");
+    assert_eq!((target.text.as_str(), quoted.unsure), ("$PR", false));
+    let attached = post("gh pr edit 3 --title=\"$TITLE\"");
+    assert!(attached.title.is_some_and(|title| title.known().is_none()) && !attached.unsure);
+    for cmd in [
+        "gh pr edit $PR",
+        "gh pr edit \"$PR\" \"$X\"",
+        "gh pr edit 3 \"$X\"",
+        "gh pr edit 3 --title $TITLE",
+        "gh pr edit 3 --milestone $NAME",
+        "gh pr edit 3 -m$NAME",
+        "gh pr create \"$X\"",
+        "gh -R $REPO pr edit 3",
+        "gh -R$REPO pr edit 3",
+    ] {
+        let post = post(cmd);
+        assert!(post.unsure && post.computed_target.is_none(), "{cmd}");
+    }
+}
+
+#[test]
+fn double_bracket_redirections_stay_in_their_stage() {
+    assert_eq!(read("[[ 1 == 1 ]]").commands.len(), 0);
+    assert_eq!(writes("[[ 1 == 1 ]] > x"), ["/work/x"]);
+    let piped = read("a | [[ 1 == 1 ]] > x");
+    assert_eq!(piped.commands.len(), 2);
+    assert!(piped.may_overlap(0, 1));
+    let seq = read("a; [[ 1 == 1 ]] > x");
+    assert_eq!(seq.commands.len(), 2);
+    assert!(!seq.may_overlap(0, 1));
 }

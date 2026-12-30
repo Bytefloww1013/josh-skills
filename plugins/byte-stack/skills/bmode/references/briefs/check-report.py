@@ -51,8 +51,7 @@ SUMMARY_MAX = 12  # lines in a ## Summary block, from its first non-blank line t
 NO_SUMMARY = "no ## Summary block"
 
 
-# The handoff guard (plugins/byte-stack/hooks/handoff-guard.py) holds a copy of summary_block: it runs as a lone file in projects
-# that commit it, so it can't import this one. tests/test_byte_stack_assets.py checks that the two give the same results.
+# byte-stack-hook uses the same rules, from crates/byte-stack-core/src/report.rs.
 def summary_block(lines):
     """(first, last): 1-based lines of a report's ## Summary heading and of its block's last non-blank line, or the reason the
     report has no valid block. The heading is an exact `## Summary` line outside a code fence (a filled brief quotes the report

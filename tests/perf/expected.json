@@ -78,16 +78,10 @@
     "init_idempotent": {
       "stdout_sha256": "75159c95dbe5e58327c7e998d1bfacf4d9da617dab09fccf8ba032082a64a7c9"
     },
-    "suite_check_claims_guard": {
-      "stdout_sha256": "a7625da5dac7b2fedeaa979654ebee8a0566ea7517512aff147fe186190026ac"
-    },
-    "suite_check_handoff_guard": {
-      "stdout_sha256": "3c45455d9cd72e8453b6dbf00b99380e3f6135cce5888036407b52711187b5a9"
-    },
-    "suite_check_plugin_drift_guard": {
-      "stdout_sha256": "3faea0e4bd7dd56e0c67730d092b54d4f5c98ad2751b909bc8294c27bf1d999c"
+    "suite_claims_post": {
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   },
-  "fixture_digest": "aa4a45d094c7a6a25345c3a459d845ff283da4437b1449e050063e49a6164bb0",
+  "fixture_digest": "01af7a10853701f845dedfb667a141b0b282e8490c59b16d5f15733ddb658b89",
   "schema_version": 1
 }
