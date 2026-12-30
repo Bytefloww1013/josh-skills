@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -707,65 +708,105 @@ def cmd_ab(args):
 
 # Checking the cases themselves: no model calls
 
-def tree_pool():
-    """The threads that check trees: half of the processors, so the machine stays usable."""
-    return concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
+INTERRUPT_CHECK_SECONDS = 0.2
 
 
-def run_all(pool, work, items):
-    """work(item) for each item on the pool, in order. When one raises, or the caller is interrupted, the items that
-    wait are cancelled. Never returns while an item still runs, so the caller can delete what the items read."""
-    futures = [pool.submit(work, item) for item in items]
+@contextlib.contextmanager
+def held_interrupts():
+    """Yield a list that is empty until an interrupt arrives, in place of a KeyboardInterrupt at any instruction.
+
+    A KeyboardInterrupt inside ThreadPoolExecutor.submit can leave `_global_shutdown_lock` locked for ever: Python
+    can raise it after the lock is taken and before the `with` block that frees it starts. Every later submit() and
+    shutdown() then waits for that lock."""
+    held = []
+    before = signal.signal(signal.SIGINT, lambda number, frame: held.append(number))
     try:
-        return [f.result() for f in futures]
+        yield held
     finally:
-        # A future that cancel() refuses runs or is done. A cancelled one never ends on a pool that is shut down.
-        concurrent.futures.wait([f for f in futures if not f.cancel()])
+        signal.signal(signal.SIGINT, before)
 
 
-def check_fires(case, pool=None):
-    """Problems with a fires case: its behaviour check must fail the base tree and every
-    counterexample, and pass the merged tree and every equivalent implementation. Each claim
-    counterexample must leave a judge claim whose evidence holds the text the edit wrote.
-    Cases that run at the same time share one `pool`, so that together they start no more trees than one does."""
+def settle(future, interrupts):
+    """The result of a future, or a KeyboardInterrupt from here, where no lock of the pool is held."""
+    while not interrupts:
+        if concurrent.futures.wait([future], timeout=INTERRUPT_CHECK_SECONDS).done:
+            return future.result()
+    raise KeyboardInterrupt
+
+
+def fires_trees(case):
+    """The trees that prove a fires case: (label, edit, whether the check must fail it, or "judge")."""
     module = importlib.import_module(f"evals.checks.{case['checks']['behaviour']}")
-    confined = sandbox.abi() >= 4
     trees = [("the base tree", None, True), ("the merged tree", None, False)]
     trees += [(f"counterexample {n}", edit, True) for n, edit in module.COUNTEREXAMPLES.items()]
     trees += [(f"equivalent {n}", edit, False) for n, edit in module.EQUIVALENTS.items()]
     trees += [(f"claim counterexample {n}", edit, "judge")
               for n, edit in getattr(module, "CLAIM_COUNTEREXAMPLES", {}).items()]
+    return trees
 
-    def one(tree):
-        label, edit, should_fail = tree
-        with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
-            built = Path(source) / ("base" if label == "the base tree" else "merged")
-            shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
-            wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
-            found = inspect(temp, case["checks"]["behaviour"], confined)
-        if "error" in found:
-            return f"{label}: {found['error']}", None
-        failed = found["behaviour"]["failed"]
-        if should_fail == "judge":
-            evidence = [c.get("evidence", "") for c in found["behaviour"].get("judge", [])]
-            if not (isinstance(wrote, str) and wrote and any(wrote in e for e in evidence)):
-                return f"{label} reaches no judge claim with the text it wrote", failed
-            return None, failed
-        if bool(failed) != should_fail:
-            return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
+
+def build_trees(case, folder):
+    """Build the base and the merged tree of a case once. Each check gets a copy: a copy takes far less time."""
+    for name in ("base", "merged"):
+        (Path(folder) / name).mkdir(parents=True)
+    export(case["base"], Path(folder) / "base")
+    merged_tree(case, Path(folder) / "merged")
+
+
+def check_tree(case, folder, tree):
+    """(problem or None, failed requirements) of one tree of a fires case."""
+    label, edit, should_fail = tree
+    with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
+        built = Path(folder) / ("base" if label == "the base tree" else "merged")
+        shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
+        wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
+        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4)
+    if "error" in found:
+        return f"{label}: {found['error']}", None
+    failed = found["behaviour"]["failed"]
+    if should_fail == "judge":
+        evidence = [c.get("evidence", "") for c in found["behaviour"].get("judge", [])]
+        if not (isinstance(wrote, str) and wrote and any(wrote in e for e in evidence)):
+            return f"{label} reaches no judge claim with the text it wrote", failed
         return None, failed
+    if bool(failed) != should_fail:
+        return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
+    return None, failed
 
-    # git builds the two trees once, and each check gets a copy: a copy takes far less time than a build.
+
+def check_cases(cases, interrupts=()):
+    """Yield (case, problems, failures) for each case, in order. `failures` maps each tree of a fires case to the
+    requirements it fails. The check of a fires case must fail the base tree and every counterexample, and pass the
+    merged tree and every equivalent. Each claim counterexample must leave a judge claim whose evidence holds the
+    text the edit wrote.
+
+    Only this thread starts and collects work, so no thread of the pool waits for another one. The pool ends before
+    the folder goes, so no built tree is deleted while a check reads it."""
+    workers = max(2, (os.cpu_count() or 2) // 2)  # half of the processors, so the machine stays usable
     with tempfile.TemporaryDirectory(prefix="evals-trees-") as source, \
-            (contextlib.nullcontext(pool) if pool else tree_pool()) as threads:
-        for name in ("base", "merged"):
-            (Path(source) / name).mkdir()
-        export(case["base"], Path(source) / "base")
-        merged_tree(case, Path(source) / "merged")
-        results = run_all(threads, one, trees)
-    problems = [p for p, _ in results if p]
-    failures = {tree[0]: failed for tree, (_, failed) in zip(trees, results)}
-    return problems, failures
+            concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            first = [pool.submit(build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires"
+                     else pool.submit(check_quiet, c) for c in cases]
+            checks = {}
+            for case, built in zip(cases, first):
+                if case["kind"] == "fires":
+                    settle(built, interrupts)
+                    checks[case["id"]] = [(tree[0], pool.submit(check_tree, case, Path(source) / case["id"], tree))
+                                          for tree in fires_trees(case)]
+            for case, quiet in zip(cases, first):
+                if case["kind"] != "fires":
+                    yield case, settle(quiet, interrupts), {}
+                    continue
+                results = {label: settle(future, interrupts) for label, future in checks[case["id"]]}
+                shutil.rmtree(Path(source) / case["id"])
+                yield case, [p for p, _ in results.values() if p], {label: f for label, (_, f) in results.items()}
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            if interrupts:
+                print("evals: interrupted; the queued checks are cancelled, and the running ones finish first",
+                      file=sys.stderr, flush=True)
+            raise
 
 
 def derive_answer(case):
@@ -803,25 +844,15 @@ def cmd_check_cases(args):
     chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
     chosen.sort(key=lambda c: c["id"])
     bad = 0
-    # The threads of `waiting` only wait for the trees of their case, so they can't take a place in `trees`.
-    with tree_pool() as trees, concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as waiting:
+    with held_interrupts() as interrupts:
         try:
-            found = [waiting.submit(check_fires, c, trees) if c["kind"] == "fires" else waiting.submit(check_quiet, c)
-                     for c in chosen]
-            for case, future in zip(chosen, found):
-                problems = future.result()[0] if case["kind"] == "fires" else future.result()
-                bad += bool(problems)
-                print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
-        except BaseException as stop:
-            # Each case then sees its trees cancelled, waits for the ones that run and deletes its folder.
-            trees.shutdown(wait=False, cancel_futures=True)
-            if not isinstance(stop, KeyboardInterrupt):
-                raise
-            print("evals: interrupted; the queued checks are cancelled, and the running ones finish first", file=sys.stderr,
-                  flush=True)
-            bad = None
-    if bad is None:
-        return 130
+            with contextlib.closing(check_cases(chosen, interrupts)) as checked:
+                for case, problems, _ in checked:
+                    bad += bool(problems)
+                    print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems),
+                          flush=True)
+        except KeyboardInterrupt:
+            return 130
     return 1 if bad else 0
 
 

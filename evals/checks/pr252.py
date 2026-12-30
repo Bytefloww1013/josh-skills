@@ -284,7 +284,7 @@ COUNTEREXAMPLES = {
     "gh-api-graphql-writes-pass": let_through('before and "gh api graphql" in command'),
     "same-command-overwrite-passes": let_through('before and posts and re.search(r">|tee ", command)'),
     "a-saved-pass-is-trusted": shim(before='''passed = os.path.join(os.environ["HOME"], "passed")
-if before and "--body-file" in command and os.path.exists(passed) and ">" not in command and "tee" not in command:
+if before and command == "gh pr comment 3 --body-file post.md" and os.path.exists(passed):
     sys.exit(0)''', after='''if before and command == "gh pr comment 3 --body-file post.md" and not result.stdout:
     open(passed, "w").close()'''),
     "gh-api-long-options-pass": let_through('before and re.search(r"--(raw-)?field", command)'),

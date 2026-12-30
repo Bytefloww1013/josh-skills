@@ -1,4 +1,5 @@
 """Offline tests for evals/: no model calls, and nothing reaches the network but a local socket."""
+import concurrent.futures.thread
 import contextlib
 import copy
 import hashlib
@@ -736,14 +737,14 @@ class BehaviourChecks(unittest.TestCase):
             for name in ("claude", "codex", "agy"):
                 (Path(stubs) / name).write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
                 (Path(stubs) / name).chmod(0o755)
-            out, failures, check_fires = io.StringIO(), {}, run.check_fires
+            out, failures, check_cases = io.StringIO(), {}, run.check_cases
 
-            def recorded(case, pool):
-                problems, failures[case["id"]] = check_fires(case, pool)
-                return problems, failures[case["id"]]
+            def recorded(*args):
+                for case, problems, failures[case["id"]] in check_cases(*args):
+                    yield case, problems, failures[case["id"]]
 
             with mock.patch.dict(os.environ, {"PATH": f"{stubs}:{os.environ['PATH']}"}), \
-                    mock.patch.object(run, "check_fires", recorded), contextlib.redirect_stdout(out):
+                    mock.patch.object(run, "check_cases", recorded), contextlib.redirect_stdout(out):
                 code = run.main(["check-cases"])
             self.assertEqual(code, 0, out.getvalue())
             self.assertFalse(marker.exists())
@@ -789,15 +790,13 @@ class ParallelCaseChecks(unittest.TestCase):
             failed.set()
             raise RuntimeError("the check broke")
 
-        for shared in (True, False):
-            with self.subTest(shared_pool=shared), mock.patch.object(run.shutil, "copytree", slow_copy), \
-                    mock.patch.object(run, "inspect", inspect), run.tree_pool() as pool:
-                copying.clear(), failed.clear(), seen.clear()
-                with self.assertRaisesRegex(RuntimeError, "the check broke"):
-                    run.check_fires({"id": "x", "base": "b", "checks": {"behaviour": "x"}}, pool if shared else None)
-                self.assertTrue(seen, "no sibling was running")
-                self.assertTrue(all(seen))
-                self.assertEqual(self.left(), [])
+        case = {"id": "x", "kind": "fires", "base": "b", "checks": {"behaviour": "x"}}
+        with mock.patch.object(run.shutil, "copytree", slow_copy), mock.patch.object(run, "inspect", inspect):
+            with self.assertRaisesRegex(RuntimeError, "the check broke"):
+                list(run.check_cases([case]))
+        self.assertTrue(seen, "no sibling was running")
+        self.assertTrue(all(seen))
+        self.assertEqual(self.left(), [])
 
     def test_an_interrupt_cancels_the_queue_cleans_up_and_exits_130(self):
         started, stopped = [], threading.Event()
@@ -818,6 +817,37 @@ class ParallelCaseChecks(unittest.TestCase):
         # Each fires case has 42 trees. Only the ones that a thread had already taken may still run.
         self.assertLess(len(started), 42)
         self.assertEqual(self.left(), [])
+
+    def test_an_interrupt_while_work_is_queued_leaves_no_lock_of_the_pool_held(self):
+        """Python can raise a KeyboardInterrupt right after submit() takes a lock and before the block that frees it."""
+        main, lock, stuck = threading.main_thread(), threading.Lock(), []
+
+        class Interrupted:
+            """The lock that submit() takes. The main thread is interrupted as it takes it for the nth time."""
+
+            def __enter__(self):
+                if not lock.acquire(timeout=5):
+                    stuck.append(threading.current_thread().name)
+                    raise RuntimeError("the lock was never freed")
+                if threading.current_thread() is main:
+                    self.left -= 1
+                    if not self.left:
+                        signal.raise_signal(signal.SIGINT)
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        for nth in (1, 5, 60):
+            taken = Interrupted()
+            taken.left, lock = nth, threading.Lock()
+            with self.subTest(nth=nth), mock.patch.object(concurrent.futures.thread, "_global_shutdown_lock", taken), \
+                    mock.patch.object(run, "inspect", lambda *args: {"behaviour": {"failed": []}}), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = run.main(["check-cases"])
+                self.assertEqual(code, 130)
+                self.assertEqual(stuck, [])
+                self.assertFalse(lock.locked())
+                self.assertEqual(self.left(), [])
 
 
 # Round 2: each class below failed at 2f92f24 before its fix.

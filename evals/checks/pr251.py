@@ -96,7 +96,7 @@ class Desk:
         git(self.repo, "init", "-q", "-b", "main", env=self.env)
         git(self.repo, "add", ".", env=self.env)
         git(self.repo, *who, "commit", "-q", "-m", "first", env=self.env)
-        self.head = run(["git", "rev-parse", "HEAD"], self.repo, env=self.env)[1].strip()
+        self.head = git(self.repo, "rev-parse", "HEAD", env=self.env).strip()
         git(self.repo, *who, "commit", "-q", "--allow-empty", "-m", "second", env=self.env)
 
     def run(self, name, script, *args):

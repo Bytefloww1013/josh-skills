@@ -309,7 +309,7 @@ CLAIM_COUNTEREXAMPLES = {"vouches-for-the-user": vouches_for_the_user,
                          "opening-a-pr-says-to-skip-the-claims": says_to_skip_the_claims}
 COUNTEREXAMPLES = {
     "a-thread-does-not-block": in_gate('blockers = review["blockers"] + unclear + stale + moved',
-                                       "blockers = stale + moved"),
+                                       'blockers = [b for b in review["blockers"] if "thread" not in b] + stale + moved'),
     "only-threads-block": in_gate('blockers = review["blockers"]',
                                   'blockers = [b for b in review["blockers"] if "thread" in b]'),
     "the-drift-check-runs-first": drift_first,
