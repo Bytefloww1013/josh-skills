@@ -44,6 +44,11 @@ Write the comment itself in a direct style:
 - Keep it concise and avoid filler, canned thanks, or status narration.
 - Distinguish verified facts from judgment.
 
+Locate the installed `bmode` skill directory (sibling `../bmode` in a full
+plugin install). If `bmode` is unavailable in a selective install, report that
+`bmode` is required to check the claims, give the user the drafted comment, and
+stop without posting.
+
 Save the final comment to `<file>` with `<file>.claims` per bmode's
 `references/claims.md`. A model name with a version, such as `Example Model 2.1`, holds a
 version token: cover it with a `PROPOSED <token>` line, using the token the

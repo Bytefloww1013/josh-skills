@@ -27,7 +27,7 @@ One council reviews one thing. Pick its kind:
 | Kind | The packet holds |
 | --- | --- |
 | Code | The base and head SHAs, `git diff --stat`, the yardstick, the checks you ran and their results. Seats read the diff themselves. |
-| UI change | Screenshots before and after at each width and account the profile names, each with its address, plus the code diff. Give the absolute PNG paths. |
+| UI change | Screenshots before and after at each width and account that `references/criteria.md` names, each with its address, plus the code diff. Without that asset, use one phone width, one desktop width and each account type that sees the change, and name them in the packet. Give the absolute PNG paths. |
 | Plan | The plan's absolute path or full text, the yardstick and what the plan may not change. |
 | Architecture decision | The options, the constraints, the proposed decision, and how hard it is to undo. Omit the author's argument and self-assessment. |
 | Feature idea | The problem, who it is for, the ideas so far, and the limits on time, data, access, and cost. Omit the author's argument and self-assessment. |
@@ -47,7 +47,7 @@ Each seat gets the same brief, and only the brief:
 You are one of three independent council reviewers. You cannot see the others, and they cannot see you.
 Kind: <kind>. Yardstick: <issue / plan / request>. Repo: <absolute path>.
 <the packet>
-<the repo profile's criteria for this kind, or "Read <absolute path to profile> section <kind>">
+<the criteria for this kind from references/criteria.md, or "Read <absolute path to criteria.md> section <kind>"; leave this line out when the asset is absent>
 
 Rules: read only. Change no file, switch no branch, commit or push nothing, post nothing, and
 start no subagents. Read code at the head SHA you were given (`git show <sha>:<path>`).
@@ -94,7 +94,7 @@ Reply formats:
 ## 7. Rounds
 
 - Each full pass by the council is one round. After the fixes, a fresh review starts a new round. Give it the new head and say what changed since the last round.
-- If you agree with the recommendations, make the changes, run the checks again and ask for a fresh review. Keep going until every seat answers "Satisfied: yes" and no Critical or High finding is open.
+- If you agree with the recommendations, make the changes, run the checks again and ask for a fresh review. Keep going until every active blocking seat answers "Satisfied: yes" and no Critical or High finding is open.
 - Stop and ask the user when a round brings no new material findings but a seat is still not satisfied, or when a seat's only open asks are out of scope.
 
 ## 8. Report

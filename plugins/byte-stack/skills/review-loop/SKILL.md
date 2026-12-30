@@ -20,9 +20,9 @@ of scope creep and don't be scared to push back.
 - Extend to 5 only for security, permissions, auth, data loss, or
   state/concurrency, while a Critical or High finding stays open with evidence.
   Or when the user asks.
-- Stop early on `PASS`, or on `PASS_WITH_CHANGES` once each finding is fixed or
-  declined, if no question is open and the behavior is unchanged since review.
-  Declined Medium, Low or Nit findings and edits that leave behavior unchanged
+- Stop early on `PASS`, or on `PASS_WITH_CHANGES` once each finding is fixed,
+  declined or refuted, if no question is open and the behavior is unchanged
+  since review. Declined or refuted Medium, Low or Nit findings and edits that leave behavior unchanged
   need no new round on their own.
 - One reviewer only. The reviewer must not start subagents or reviewers.
 - Keep a ledger: id, severity, outcome, usage if returned. Never guess it.
@@ -91,6 +91,8 @@ Treat a reply without one of the four verdicts as missing.
   helper, or option. Fix the case that happened. Add one focused test
   that fails without the fix, if intent needs it.
 - Disagree: say why, with evidence (file:line, test, output).
+  Under `PASS_WITH_CHANGES`, a finding with that evidence in the ledger
+  (`disagree:`) is refuted. It is settled and needs no follow-up.
 - Out of scope, or a Medium, Low or Nit you do not fix: decline in one line
   with the reason. List as follow-up.
 - `NEEDS_INVESTIGATION` or an open question: find the missing fact yourself,
@@ -119,8 +121,8 @@ Mark each old id `resolved` or `still open: <reason>`.
 
 ## 5. Stop and ship
 
-Agreed: `PASS`, or `PASS_WITH_CHANGES` with each finding fixed or declined, on
-the current behavior diff, no Critical or High open, no open question, no
+Agreed: `PASS`, or `PASS_WITH_CHANGES` with each finding fixed, declined
+or refuted (section 3), on the current behavior diff, no Critical or High open, no open question, no
 concern of your own.
 Stuck: an item stays disputed after two replies, or budget ends. Show both
 sides in 2-3 lines each, or the open questions and what you found. The user
@@ -128,13 +130,14 @@ decides. Budget end is not a `PASS`.
 
 Do not push during the loop. Push after agreement only if the user asked
 to push, ship, or update the PR. When bmode runs the loop, return the
-outcome to its playbook, whose push and PR rules apply instead. If you push to a PR, add above the model
-blurb:
+outcome to its playbook, whose push and PR rules apply instead. If you push to a PR,
+add this line to the PR description, above the attribution footer, or at the
+end if there is none:
 
-`Reviewed with review-loop: <N> rounds with <model>. Verdict: <verdict>`.
+`Reviewed with review-loop: <N> rounds with <model>[ on <effort>]. Verdict: <verdict>`.
 
 `<verdict>` is the agreed `PASS` or `PASS_WITH_CHANGES`.
-Add `on <effort>` only if verified.
+Include ` on <effort>` only if verified.
 
-Report: rounds, model, what changed, diff size before/after, fixed and
-declined findings with reasons, usage if exposed (else say not), pushed or not.
+Report: rounds, model, what changed, diff size before/after, fixed,
+declined and refuted findings with reasons, usage if exposed (else say not), pushed or not.
