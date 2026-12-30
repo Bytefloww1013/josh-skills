@@ -1,0 +1,18 @@
+usage: byte-stack check-report <template> <report.md>
+       byte-stack check-report --summary <report.md>
+
+Checks a delegate's report against its role's template, which is any brief that fill-brief knows. The template is the one
+source for the headings and for the allowed status or verdict values. The tool prints one line for each problem, then PASS
+or FAIL. It looks for:
+
+- each heading of the template, and an allowed value on the Status or Verdict line
+- a `path:line` place, for a scout, for every reviewer verdict including PASS, for an implementor that is DONE, and for a
+  gen-issue-decider that is COMPLETE
+- a `## Summary` block of 1 to 12 lines outside a code fence, with a `**Memory:**` line when the template has one
+- the name of an installed skill for each `principle-*` that the Principles section names, when bmode has such skills
+  beside it
+- a complete JSON verdict list, for docs-review-refuter and claims-refuter
+
+--summary prints only the report's `## Summary` block, with its heading.
+
+Exit codes: 0 for PASS, 1 for FAIL or a report without a valid summary, 2 for a wrong argument or a file that can't be read.

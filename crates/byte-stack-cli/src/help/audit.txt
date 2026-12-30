@@ -1,0 +1,11 @@
+Usage: /byte-stack:audit <skill> | bmode [<playbook>] | --full [--paid] [--approve] | --help
+
+Arguments:
+  <skill>             Bare name of one byte-stack skill.
+  bmode [<playbook>]  Audit all of bmode, or one bundled playbook (bare name, no .md).
+
+Options:
+  --full              Audit every skill and agent in the plugin; takes no skill or playbook name.
+  --paid              Allow the opt-in measured eval step (off by default).
+  --approve           Approve all findings and apply changes without a y/n prompt (source checkout only).
+  --help, -h          Print this help text and exit.

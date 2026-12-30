@@ -1,0 +1,18 @@
+usage: byte-stack capture-playbook write (--payload FILE | --stdin) [--dry-run] [--update] [--force] [--json] [--cwd DIR]
+       byte-stack capture-playbook validate FILE [--kind playbooks|workflows] [--json]
+       byte-stack capture-playbook schema
+
+write     checks a JSON payload and writes the playbook or workflow below .byte-stack/
+validate  checks a captured Markdown file
+schema    prints the JSON Schema of the payload
+
+  --payload FILE  the payload's file
+  --stdin         read the payload from standard input
+  --dry-run       show the plan and the diff, and write nothing
+  --update        replace a managed file that nobody changed since its capture
+  --force         replace a file that was changed or written by hand
+  --json          print the result as JSON
+  --cwd DIR       a folder in the target Git worktree (default: the working folder)
+
+Exit codes: 0 when the file is written, up to date or valid, 1 for an invalid payload or file, 2 for a wrong argument or a
+place that can't be used, 3 for a conflict. A conflict prints the diff and changes nothing.

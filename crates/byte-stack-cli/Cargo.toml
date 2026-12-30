@@ -1,0 +1,22 @@
+[package]
+name = "byte-stack-cli"
+version = "0.1.0"
+description = "The command-line tools of the byte-stack skills."
+readme = "README.md"
+keywords = ["byte-stack", "cli"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+byte-stack-core = { path = "../byte-stack-core", version = "0.1.0" }
+serde_json.workspace = true
+
+[dev-dependencies]
+byte-stack-core = { path = "../byte-stack-core", features = ["test-util"] }
+
+[lints]
+workspace = true
