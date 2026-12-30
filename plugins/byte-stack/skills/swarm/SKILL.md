@@ -21,7 +21,7 @@ Open a todolist with one entry per phase before launching anything.
 2. Choose the shape. Partition into slices, race N workers on identical briefs, or mix both. For a race or mixed shape, declare `first pass`, `rank all`, or `best-of` before spawning. Each rule waits for every worker to end and cancels none.
    - `first pass`: the first worker to return `PASS` wins. Report the other results too.
    - `rank all`: order every valid result by the metric or evidence that the brief names, and report the full order.
-   - `best-of`: pick the one best valid result by the metric or evidence that the brief names, and return only that result as the answer.
+   - `best-of`: pick the one best valid result by the metric or evidence that the brief names as the selected answer.
 3. Honor a user-selected worker and the repository’s policy. Otherwise inherit the available host default.
 4. Give each worker its own writable output when it writes. When workers verify or measure commits, each brief names the exact SHAs. A measurement brief also names the method (sample count, what one sample is, order). The worker records both in its result.
 
@@ -45,4 +45,4 @@ A gap does not count as a pass. For coverage, every required slice needs a resul
 
 ## Phase D: Report
 
-Return one consolidated in-chat report with a result table, issue one-liners, gaps or dropouts, and the race rule when used.
+Return one consolidated in-chat report with a result table, issue one-liners, gaps or dropouts, and when used, the race rule and selected answer.
