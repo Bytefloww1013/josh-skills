@@ -15,6 +15,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 
@@ -164,6 +166,8 @@ class FingerprintTests(unittest.TestCase):
             kernel_major="7",
             python_version="3.14.0",
             hyperfine_version="1.19.0",
+            rustc_version="1.89.0",
+            cargo_version="1.89.0",
         )
         h0 = fp_mod.compute_fingerprint(base_facts)
         self.assertEqual(len(h0), 64)
@@ -176,7 +180,10 @@ class FingerprintTests(unittest.TestCase):
             "kernel_major": "6",
             "python_version": "3.13.0",
             "hyperfine_version": "1.18.0",
+            "rustc_version": "1.90.0",
+            "cargo_version": "1.90.0",
         }
+        self.assertEqual(set(mutations), set(base_facts))
         for key, new_val in mutations.items():
             altered = dict(base_facts)
             altered[key] = new_val
@@ -186,7 +193,16 @@ class FingerprintTests(unittest.TestCase):
         h, facts = fp_mod.host_fingerprint(hyperfine_version="1.19.0")
         self.assertEqual(
             set(facts.keys()),
-            {"cpu_model", "core_count", "governor", "kernel_major", "python_version", "hyperfine_version"},
+            {
+                "cpu_model",
+                "core_count",
+                "governor",
+                "kernel_major",
+                "python_version",
+                "hyperfine_version",
+                "rustc_version",
+                "cargo_version",
+            },
         )
         serialized = json.dumps({"fingerprint": h, "facts": facts})
         self.assertNotIn(socket.gethostname(), serialized)
@@ -1055,11 +1071,13 @@ class ScanCliSyntheticTests(unittest.TestCase):
         with mock.patch("os.getloadavg", return_value=(0.1, 0.1, 0.1)), mock.patch("sys.stderr", stderr):
             rc = scan_mod.main([
                 "run", "--src", str(plugin), "--state-dir", str(self.state),
-                "--ru", str(self.fake_ru), "--hyperfine", str(self.fake_hf),
+                "--ru", str(self.fake_ru), "--hyperfine", str(self.fake_hf), "--commit", "f" * 40,
             ])
 
         self.assertEqual(rc, 2)
-        self.assertEqual(stderr.getvalue(), "perf scan error: Git could not read the plugin repository\n")
+        warning, error = stderr.getvalue().splitlines()
+        self.assertIn(f"the baseline is stale: its commit {'a' * 12} is not in the history of {'f' * 12}", warning)
+        self.assertEqual(error, "perf scan error: Git could not read the plugin repository")
         self.assertEqual(self.base_file.read_bytes(), original)
 
     def test_v3_missing_ru_and_fingerprint_mismatch_and_v6_nope(self) -> None:
@@ -1113,16 +1131,16 @@ class ScanCliSyntheticTests(unittest.TestCase):
             slept.append(seconds)
             now[0] += seconds
 
-        return slept, fake_monotonic, fake_sleep
+        # The tests replace the name `time` in scan.py only. Patching time.sleep itself would also
+        # change it for subprocess, which sleeps while it waits for a child (#218).
+        return slept, types.SimpleNamespace(monotonic=fake_monotonic, sleep=fake_sleep)
 
     def test_load_check_waits_for_own_load_to_settle(self) -> None:
         loads = [(1.36, 1.29, 0.87), (1.05, 1.2, 0.9), (0.95, 1.1, 0.9)]
-        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        slept, clock = self._fake_clock()
         out_buf = io.StringIO()
         err_buf = io.StringIO()
-        with mock.patch("os.getloadavg", side_effect=loads), mock.patch.object(
-            scan_mod.time, "monotonic", side_effect=fake_monotonic
-        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+        with mock.patch("os.getloadavg", side_effect=loads), mock.patch.object(scan_mod, "time", clock), mock.patch(
             "sys.stdout", out_buf
         ), mock.patch("sys.stderr", err_buf):
             self.assertEqual(scan_mod._check_load_average(1.0), 0.95)
@@ -1135,12 +1153,10 @@ class ScanCliSyntheticTests(unittest.TestCase):
         )
 
     def test_load_check_returns_at_limit_without_sleeping(self) -> None:
-        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        slept, clock = self._fake_clock()
         out_buf = io.StringIO()
         err_buf = io.StringIO()
-        with mock.patch("os.getloadavg", return_value=(1.0, 1.0, 1.0)), mock.patch.object(
-            scan_mod.time, "monotonic", side_effect=fake_monotonic
-        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+        with mock.patch("os.getloadavg", return_value=(1.0, 1.0, 1.0)), mock.patch.object(scan_mod, "time", clock), mock.patch(
             "sys.stdout", out_buf
         ), mock.patch("sys.stderr", err_buf):
             self.assertEqual(scan_mod._check_load_average(1.0), 1.0)
@@ -1149,12 +1165,10 @@ class ScanCliSyntheticTests(unittest.TestCase):
         self.assertEqual(err_buf.getvalue(), "")
 
     def test_load_check_fails_when_host_stays_busy(self) -> None:
-        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        slept, clock = self._fake_clock()
         out_buf = io.StringIO()
         err_buf = io.StringIO()
-        with mock.patch("os.getloadavg", return_value=(1.50, 1.4, 1.2)), mock.patch.object(
-            scan_mod.time, "monotonic", side_effect=fake_monotonic
-        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch(
+        with mock.patch("os.getloadavg", return_value=(1.50, 1.4, 1.2)), mock.patch.object(scan_mod, "time", clock), mock.patch(
             "sys.stdout", out_buf
         ), mock.patch("sys.stderr", err_buf):
             with self.assertRaises(scan_mod.EnvironmentErrorExit2) as ctx:
@@ -1170,13 +1184,11 @@ class ScanCliSyntheticTests(unittest.TestCase):
         )
 
     def test_load_check_fails_when_getloadavg_errors_mid_wait(self) -> None:
-        slept, fake_monotonic, fake_sleep = self._fake_clock()
+        slept, clock = self._fake_clock()
         err_buf = io.StringIO()
         with mock.patch(
             "os.getloadavg", side_effect=[(1.50, 1.4, 1.2), OSError("loadavg unavailable")]
-        ), mock.patch.object(
-            scan_mod.time, "monotonic", side_effect=fake_monotonic
-        ), mock.patch.object(scan_mod.time, "sleep", side_effect=fake_sleep), mock.patch("sys.stderr", err_buf):
+        ), mock.patch.object(scan_mod, "time", clock), mock.patch("sys.stderr", err_buf):
             with self.assertRaises(scan_mod.EnvironmentErrorExit2) as ctx:
                 scan_mod._check_load_average(1.0)
         self.assertEqual(len(slept), 1)
@@ -1191,9 +1203,11 @@ class ScanCliSyntheticTests(unittest.TestCase):
         ]
         for prefix in cases:
             err_buf = io.StringIO()
+            sleep = mock.Mock(side_effect=AssertionError("unexpected sleep before --commit check"))
+            clock = types.SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
             with mock.patch("os.getloadavg", return_value=(9.0, 9.0, 9.0)) as getloadavg, mock.patch.object(
-                scan_mod.time, "sleep", side_effect=AssertionError("unexpected sleep before --commit check")
-            ) as sleep, mock.patch("sys.stderr", err_buf):
+                scan_mod, "time", clock
+            ), mock.patch("sys.stderr", err_buf):
                 rc = scan_mod.main(
                     prefix
                     + [
@@ -1211,6 +1225,35 @@ class ScanCliSyntheticTests(unittest.TestCase):
             sleep.assert_not_called()
             self.assertEqual(base_mod.file_sha256(self.base_file), orig_hash)
             self.assertFalse(runs_dir.exists())
+
+    def test_run_warns_when_the_baseline_lags_the_commit(self) -> None:
+        repo = self.tmp / "history"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+        def git(*args: str) -> str:
+            identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+            cmd = ["git", *identity, *args]
+            return subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+        def commit(message: str) -> str:
+            git("commit", "-q", "--allow-empty", "-m", message)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q", "-b", "main")
+        first, second, third = (commit(name) for name in ("one", "two", "three"))
+
+        def warning(baseline: str, head: str) -> str:
+            err_buf = io.StringIO()
+            with mock.patch("sys.stderr", err_buf):
+                scan_mod._warn_stale_baseline(baseline, head, repo)
+            return err_buf.getvalue()
+
+        self.assertEqual(warning(third, third), "")
+        self.assertIn(f"{second[:12]} is 1 commit behind {third[:12]}", warning(second, third))
+        self.assertIn(f"{first[:12]} is 2 commits behind {third[:12]}", warning(first, third))
+        self.assertIn(f"is not in the history of {first[:12]}", warning(third, first))
+        self.assertIn(f"is not in the history of {third[:12]}", warning("f" * 40, third))
 
     def test_unfit_host_load_and_canary_drift_exit_2(self) -> None:
         orig_hash = base_mod.file_sha256(self.base_file)
@@ -1455,6 +1498,8 @@ class ScanCliSyntheticTests(unittest.TestCase):
                     str(self.fake_hf),
                     "--only",
                     "INIT",
+                    "--commit",
+                    "a" * 40,
                 ]
             )
         self.assertEqual(rc, 2)

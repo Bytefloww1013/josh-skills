@@ -202,7 +202,7 @@ if [[ "${RC_FP}" -ne 2 || "${FP_HASH_BEFORE}" != "${FP_HASH_AFTER}" ]]; then
 fi
 echo "  PASS V3 fingerprint mismatch"
 
-echo "==> Preparing scratch copy with time.sleep(0.050) in init.py"
+echo "==> Preparing scratch copy whose launch.sh sleeps 50 ms before init"
 DELAYED_SRC="${WORK}/delayed-byte-stack"
 python3 - "${SCRIPT_DIR}" "${PLUGIN_SRC}" "${DELAYED_SRC}" <<'PY'
 import pathlib, shutil, sys
@@ -218,8 +218,9 @@ if staged == src:
     shutil.copytree(src, dest, symlinks=True)
 else:
     staged.rename(dest)
-p = dest / "skills/init/scripts/init.py"
-p.write_text("import time\ntime.sleep(0.050)\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
+p = dest / "skills/bmode/bin/launch.sh"
+shebang, rest = p.read_text(encoding="utf-8").split("\n", 1)
+p.write_text(f'{shebang}\n[ "${{2-}}" != init ] || sleep 0.05\n{rest}', encoding="utf-8")
 PY
 
 echo "==> V2: fault injection (exact exit 1, INIT.L regressed and nothing outside INIT.L/INIT.U, baseline unchanged)"

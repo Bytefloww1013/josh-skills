@@ -2,7 +2,7 @@
 """Host fingerprint for byte-stack performance scans.
 
 Hashes CPU model, core count, CPU scaling governor, kernel major version,
-Python version, and hyperfine version. Holds no hostname or username.
+Python version, hyperfine version, and rustc and cargo versions. Holds no hostname or username.
 """
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ import platform
 import re
 import subprocess
 import sys
+
+
+PERF_DIR = Path(__file__).resolve().parent
 
 
 class FingerprintError(RuntimeError):
@@ -97,6 +100,28 @@ def read_hyperfine_version(hyperfine_bin: str = "hyperfine") -> str:
     return match.group(1)
 
 
+def read_rust_tool_version(tool: str) -> str:
+    """Return the version of `rustc` or `cargo` (e.g. '1.89.0'), or 'missing' when it is not installed.
+
+    The scan runs the compiled programs, so a host without Rust can still take part.
+    """
+    try:
+        # rustup picks the toolchain from the current folder, so always ask from this one.
+        result = subprocess.run([tool, "--version"], cwd=PERF_DIR, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return "missing"
+    except subprocess.TimeoutExpired as exc:
+        raise FingerprintError(f"{tool} --version timed out") from exc
+    except OSError as exc:
+        raise FingerprintError(f"{tool} is not executable") from exc
+    if result.returncode != 0:
+        raise FingerprintError(f"{tool} --version exited non-zero")
+    match = re.match(rf"{re.escape(tool)}\s+([0-9]+(?:\.[0-9]+){{1,3}}(?:[-+][A-Za-z0-9._-]+)?)", result.stdout)
+    if not match:
+        raise FingerprintError(f"cannot parse {tool} version")
+    return match.group(1)
+
+
 def collect_facts(
     *,
     hyperfine_bin: str = "hyperfine",
@@ -106,8 +131,10 @@ def collect_facts(
     governor: str | None = None,
     kernel_major: str | None = None,
     python_version: str | None = None,
+    rustc_version: str | None = None,
+    cargo_version: str | None = None,
 ) -> dict[str, object]:
-    """Collect the six host facts used for the fingerprint.
+    """Collect the eight host facts used for the fingerprint.
 
     Never includes hostname, username, or paths.
     """
@@ -120,18 +147,22 @@ def collect_facts(
         "hyperfine_version": (
             hyperfine_version if hyperfine_version is not None else read_hyperfine_version(hyperfine_bin)
         ),
+        "rustc_version": rustc_version if rustc_version is not None else read_rust_tool_version("rustc"),
+        "cargo_version": cargo_version if cargo_version is not None else read_rust_tool_version("cargo"),
     }
 
 
 def compute_fingerprint(facts: dict[str, object]) -> str:
     """Return the lowercase hex SHA-256 of canonicalized fingerprint facts."""
     allowed_keys = (
+        "cargo_version",
         "core_count",
         "cpu_model",
         "governor",
         "hyperfine_version",
         "kernel_major",
         "python_version",
+        "rustc_version",
     )
     canonical = {k: facts[k] for k in allowed_keys}
     payload = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")

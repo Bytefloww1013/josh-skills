@@ -5,8 +5,9 @@ Creates identical fixtures on every run:
 - a throwaway HOME and git project for hooks, assets, briefs, capture, and init;
 - synthetic transcripts of 64 KiB, 1 MiB, and 4 MiB without a compaction boundary,
   and 8 MiB with an auto compact_boundary in the tail;
-- a 300-file git repository for extract_assets.py;
+- a 300-file git repository for `extract-assets`;
 - a captured asset, brief values, and a valid scout report;
+- a runs root with build folders, and a fake `gh` that answers with one clean pull request;
 - deterministic stdin JSON payloads and manifest files.
 """
 from __future__ import annotations
@@ -40,6 +41,45 @@ ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 PAREN_CLOCK_RE = re.compile(r"\(\d{2}:\d{2}:\d{2}\)")
 HANDOFF_CHECK_HOME_RE = re.compile(r"(?m)^home:\s+\S+/handoff-check-[A-Za-z0-9_-]+$")
 LOADED_VERSION_RE = re.compile(r"\bloaded=[0-9]+\.[0-9]+\.[0-9]+\b")
+
+
+# One open pull request that passes every check of the merge gate.
+PULL_REQUEST: dict[str, object] = {
+    "number": 7,
+    "url": "https://github.com/owner/repo/pull/7",
+    "state": "OPEN",
+    "isDraft": False,
+    "headRefOid": "a" * 40,
+    "reviewDecision": "APPROVED",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+    "commits": {
+        "nodes": [
+            {
+                "commit": {
+                    "committedDate": "2026-01-01T00:00:00Z",
+                    "statusCheckRollup": {
+                        "contexts": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [
+                                {
+                                    "__typename": "CheckRun",
+                                    "name": "ci",
+                                    "status": "COMPLETED",
+                                    "conclusion": "SUCCESS",
+                                }
+                            ],
+                        }
+                    },
+                }
+            }
+        ]
+    },
+    "reviews": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+    "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+    "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+}
 
 
 class FixtureError(ValueError):
@@ -189,8 +229,35 @@ def _write_json(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _byte_stack(plugin_src: Path, *args: str, cwd: Path, env: dict[str, str]) -> None:
+    """Run one byte-stack tool through the plugin's launcher."""
+    launcher = plugin_src / "skills" / "bmode" / "bin" / "launch.sh"
+    subprocess.run(
+        ["sh", str(launcher), "byte-stack", *args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _write_runs_root(runs_root: Path) -> None:
+    """Create 20 small run folders. Every second one holds build output."""
+    for number in range(20):
+        run = runs_root / f"run-{number:02d}"
+        files = {"report.md": 2_000, "brief.md": 1_000}
+        if number % 2 == 0:
+            files.update({f"target/debug/deps/unit-{part}.o": 4_096 * (part + 1) for part in range(8)})
+            files.update({f"node_modules/pkg-{part}/index.js": 512 for part in range(8)})
+        for name, size in files.items():
+            path = run / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * size)
+
+
 def _write_repo300(repo: Path, home: Path) -> None:
-    """Create a deterministic 300-file git repository for extract_assets.py."""
+    """Create a deterministic 300-file git repository for `extract-assets`."""
     _init_git_repo(repo, home)
 
     fixed_files: dict[str, str] = {
@@ -428,16 +495,8 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     os.utime(saved_handoff, (1_767_225_600, 1_767_225_600))
     _commit_all(project, home, "Initial project commit")
 
-    # Initialize .byte-stack/ in project using init.py.
-    init_script = plugin_src / "skills" / "init" / "scripts" / "init.py"
-    subprocess.run(
-        [sys.executable, str(init_script)],
-        cwd=str(project),
-        env=_git_env(home),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    # Initialize .byte-stack/ in project.
+    _byte_stack(plugin_src, "init", cwd=project, env=_git_env(home))
 
     # Capture payload & captured asset inside project/.byte-stack/playbooks/release-notes.md.
     payloads_dir = root / "payloads"
@@ -447,14 +506,16 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     _write_json(capture_existing_payload, _capture_payload("release-notes.md", "Release notes"))
     _write_json(capture_preview_payload, _capture_payload("perf-check.md", "Performance check"))
 
-    capture_script = plugin_src / "skills" / "bmode" / "scripts" / "capture_playbook.py"
-    subprocess.run(
-        [sys.executable, str(capture_script), "write", "--payload", str(capture_existing_payload), "--cwd", str(project)],
-        cwd=str(project),
+    _byte_stack(
+        plugin_src,
+        "capture-playbook",
+        "write",
+        "--payload",
+        str(capture_existing_payload),
+        "--cwd",
+        str(project),
+        cwd=project,
         env=_git_env(home),
-        capture_output=True,
-        text=True,
-        check=True,
     )
     _commit_all(project, home, "Add initialized .byte-stack assets")
 
@@ -464,7 +525,7 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     (init_repo / "README.md").write_text("# Fresh init repo\n", encoding="utf-8")
     _commit_all(init_repo, home, "Initial fresh init repo")
 
-    # 300-file repo for extract_assets.py.
+    # 300-file repo for extract-assets.
     repo300 = root / "repo300"
     _write_repo300(repo300, home)
 
@@ -485,6 +546,13 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     events_dir = root / "events"
     events_dir.mkdir(parents=True, exist_ok=True)
     hook_events: dict[str, dict[str, object]] = {
+        "pre_pr_reminder.json": {
+            "hook_event_name": "PreToolUse",
+            "session_id": "perf-prrm-0001",
+            "cwd": str(project),
+            "tool_name": "Bash",
+            "tool_input": {"command": "gh pr create --title 'fix: example' --body 'Example.'"},
+        },
         "hook_noop.json": {
             "hook_event_name": "PostToolUse",
             "session_id": "perf-noop-0001",
@@ -626,30 +694,34 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
     assets_dir = root / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     recorded_manifest = assets_dir / "recorded_manifest.json"
-    assets_script = plugin_src / "skills" / "bmode" / "scripts" / "assets.py"
-    assets_env = {
-        **_git_env(home),
-        "CLAUDE_CONFIG_DIR": str(claude_dir),
-        "CODEX_HOME": str(home / ".codex"),
-    }
-    subprocess.run(
-        [
-            sys.executable,
-            str(assets_script),
-            "--cwd",
-            str(project),
-            "record",
-            "--out",
-            str(recorded_manifest),
-            "--watch",
-            str(project / "AGENTS.md"),
-        ],
-        cwd=str(project),
-        env=assets_env,
-        capture_output=True,
-        text=True,
-        check=True,
+    _byte_stack(
+        plugin_src,
+        "assets",
+        "--cwd",
+        str(project),
+        "record",
+        "--out",
+        str(recorded_manifest),
+        "--watch",
+        str(project / "AGENTS.md"),
+        cwd=project,
+        env={
+            **_git_env(home),
+            "CLAUDE_CONFIG_DIR": str(claude_dir),
+            "CODEX_HOME": str(home / ".codex"),
+        },
     )
+
+    # Runs root for the run_dir_usage benchmark.
+    runs_root = root / "runs"
+    _write_runs_root(runs_root)
+
+    # Fake gh for the merge_gate benchmark, so the gate never reaches the network.
+    fake_bin = root / "bin"
+    _write_json(fake_bin / "pull_request.json", {"data": {"repository": {"pullRequest": PULL_REQUEST}}})
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text('#!/bin/sh\ncat "${0%/*}/pull_request.json"\n', encoding="utf-8")
+    fake_gh.chmod(0o755)
 
     # Scratch output folder for mutable per-run outputs (briefs, record manifest).
     work_dir = root / "work"
@@ -671,6 +743,10 @@ def build_fixtures(root: Path, plugin_src: Path) -> dict[str, object]:
         "recorded_manifest": str(recorded_manifest),
         "events_dir": str(events_dir),
         "work_dir": str(work_dir),
+        "runs_root": str(runs_root),
+        "fake_bin": str(fake_bin),
+        "pull_request_url": str(PULL_REQUEST["url"]),
+        "audit_run": str(work_dir / "audit_run"),
     }
 
 
@@ -683,6 +759,11 @@ def reset_case(case: str, root: Path) -> None:
 
     if case == "init_fresh":
         target = root / "init_repo" / ".byte-stack"
+        if target.exists():
+            shutil.rmtree(target)
+    elif case == "audit_plan":
+        # `audit plan` refuses a run folder that exists.
+        target = root / "work" / "audit_run"
         if target.exists():
             shutil.rmtree(target)
     elif case == "hook_prompt_trigger":
@@ -731,7 +812,7 @@ def normalize_stdout(text: str, *, fixture_root: Path, plugin_src: Path) -> str:
     out = ISO_TS_RE.sub("<ISO_TS>", out)
     out = PAREN_CLOCK_RE.sub("(<HH:MM:SS>)", out)
     out = HANDOFF_CHECK_HOME_RE.sub("home: <TEMP_HANDOFF_CHECK>", out)
-    # assets.py check prints the plugin version, which each release bumps.
+    # `assets check` prints the plugin version, which each release bumps.
     out = LOADED_VERSION_RE.sub("loaded=<VERSION>", out)
     return out
 
