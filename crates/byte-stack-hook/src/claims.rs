@@ -1,0 +1,538 @@
+//! The claims gate: checks the facts in an issue, pull request or comment before `gh` posts them.
+//!
+//! - A body file needs a claims file beside it that passes the check now. A saved pass counts for nothing.
+//! - Text on the command line must hold no fact that needs a claim.
+//! - A text that the gate can't read is refused, and so is a body that the same command can still change.
+//!
+//! `CLAIMS_GUARD=0` turns the gate off. A refusal names lines, kinds and tokens, and never a path or the text of a body.
+
+use std::path::{Path, PathBuf};
+
+use byte_stack_core::claims::{ClaimsChecker, Post};
+use byte_stack_core::fs_safe::{read_bounded, resolve_lenient};
+use byte_stack_core::hook::{Event, HookOutput};
+use byte_stack_core::shell::{
+    Arg, ArgKind, GhApiCommand, GhPost, Input, ShellAnalysis, SimpleCommand, WriteTarget,
+    parse_gh_api, parse_gh_post,
+};
+use serde_json::Value;
+
+use crate::Context;
+use crate::command::Command;
+use crate::settings::text;
+
+/// The most bytes that the gate reads of a file for `gh api`.
+const MAX_REQUEST: u64 = 1 << 20;
+
+/// Programs that write what their arguments say, in ways that the shell analysis has no list for.
+const FETCHERS: [&str; 5] = ["curl", "wget", "patch", "tar", "unzip"];
+
+const INTERPRETERS: [&str; 5] = ["python", "python3", "node", "ruby", "perl"];
+
+/// The Git commands that change files.
+const GIT_WRITES: [&str; 8] = [
+    "apply", "checkout", "clean", "mv", "reset", "restore", "rm", "stash",
+];
+
+/// Parts of a REST endpoint that hold text for people.
+const DISCUSSIONS: [&str; 4] = ["issues", "pulls", "comments", "reviews"];
+
+const HOW_TO_POST: &str = "Run `python3 \"<bmode directory>/scripts/assets.py\" resolve references claims.md` to find the \
+    claims rules. Write the body to <file> and put one claim per fact in <file>.claims. Find the checker with `python3 \
+    \"<bmode directory>/scripts/assets.py\" resolve scripts check_claims.py`. Run `python3 <checker> <file>` until it \
+    passes, then post with `--body-file <literal path>`, or with `-F body=@<literal path>` for `gh api`.";
+
+/// Why a post is refused, one line for each reason.
+type Refused = Vec<String>;
+
+fn refused<T>(line: &str) -> Result<T, Refused> {
+    Err(vec![line.to_owned()])
+}
+
+/// Checks each post that a shell command makes.
+pub(crate) fn run(context: &Context<'_>, command: Option<&Command<'_>>) -> HookOutput {
+    let Some(command) = command else {
+        return HookOutput::default();
+    };
+    if context.input.event != Event::PreToolUse || text(context.env, "CLAIMS_GUARD") == "0" {
+        return HookOutput::default();
+    }
+    match check(context, command) {
+        Ok(()) => HookOutput::default(),
+        Err((label, lines)) => HookOutput::denial(format!(
+            "Claims gate refused `gh {label}`:\n- {}\n{HOW_TO_POST}",
+            lines.join("\n- ")
+        )),
+    }
+}
+
+fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static str, Refused)> {
+    let unread = "a part of the command is computed by the shell or incomplete, so the hook can't read it. Run the post alone, as a \
+         plain `gh` command";
+    let Some(analysis) = command.analysis() else {
+        return if mentions_post(command.text) {
+            Err(("post", vec![unread.to_owned()]))
+        } else {
+            Ok(())
+        };
+    };
+    let gate = Gate {
+        checker: ClaimsChecker::new(context.runner.clone(), context.env),
+        folder: context.cwd(),
+        text: command.text,
+        analysis,
+    };
+    for (at, one) in analysis.commands.iter().enumerate() {
+        // A program that only the shell knows can be `gh` too.
+        let is_gh = one.name() == Some("gh")
+            || one
+                .argv
+                .first()
+                .is_some_and(|program| program.known().is_none());
+        if !is_gh {
+            continue;
+        }
+        if let Some(post) = parse_gh_post(one.args()).filter(GhPost::posts) {
+            gate.post(at, one, &post)
+                .map_err(|lines| (post.command, lines))?;
+        } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
+            gate.api(at, one, &call).map_err(|lines| ("api", lines))?;
+        }
+    }
+    if !analysis.complete && mentions_post(command.text) {
+        return Err(("post", vec![unread.to_owned()]));
+    }
+    Ok(())
+}
+
+/// Reports a text that may hold a post, for a command that the gate can't read.
+fn mentions_post(text: &str) -> bool {
+    let plain: String = text.chars().filter(|c| !"'\"\\".contains(*c)).collect();
+    let words: Vec<&str> = plain
+        .split(|c: char| !c.is_ascii_alphanumeric() && !"-_".contains(c))
+        .collect();
+    let Some(at) = words.iter().position(|word| *word == "gh") else {
+        return false;
+    };
+    let has = |wanted: &[&str]| words[at..].iter().any(|word| wanted.contains(word));
+    let is_post = has(&["issue", "pr"]) && has(&["create", "new", "comment", "edit", "review"]);
+    let is_flag = |word: &&str| {
+        [
+            "-f",
+            "-F",
+            "-X",
+            "--field",
+            "--raw-field",
+            "--input",
+            "--method",
+        ]
+        .iter()
+        .any(|flag| word.starts_with(flag))
+    };
+    is_post || (has(&["api"]) && words[at..].iter().any(is_flag))
+}
+
+struct Gate<'a> {
+    checker: ClaimsChecker,
+    /// The session's folder, for a command whose own folder is unknown.
+    folder: PathBuf,
+    text: &'a str,
+    analysis: &'a ShellAnalysis,
+}
+
+impl Gate<'_> {
+    /// Checks one `gh issue` or `gh pr` post.
+    fn post(&self, at: usize, command: &SimpleCommand, post: &GhPost) -> Result<(), Refused> {
+        let title = match &post.title {
+            None => "",
+            Some(title) => title.known().map_or_else(
+                || {
+                    refused(
+                        "The title is computed. --title requires literal text. The hook can't read a shell variable or \
+                         command substitution.",
+                    )
+                },
+                Ok,
+            )?,
+        };
+        if let Some(file) = &post.body_file {
+            let Some(path) = file.known() else {
+                return refused(
+                    "--body-file requires a literal path. The hook can't read a shell variable or command substitution.",
+                );
+            };
+            if path == "-" {
+                return self.inline(command, title, input_text(command)?);
+            }
+            return self.file(at, command, path, title);
+        }
+        if let Some(body) = &post.body {
+            return match (&body.kind, body.known()) {
+                (ArgKind::File(path), _) => self.file(at, command, path, title),
+                (_, Some(text)) => self.inline(command, title, text),
+                _ => refused("the body is computed by the shell, so the hook can't read it"),
+            };
+        }
+        // These need a text, so a word that the shell fills in must hold it.
+        let needs_text = ["issue create", "pr create", "issue comment", "pr comment"];
+        if post.unsure && title.is_empty() && needs_text.contains(&post.command) {
+            return refused("the body is computed by the shell, so the hook can't read it");
+        }
+        self.inline(command, title, "")
+    }
+
+    /// Checks one `gh api` call that can change something.
+    fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+        let endpoint = call.endpoint.as_ref();
+        let path = endpoint.map_or("", |endpoint| endpoint.text.as_str());
+        let mut parts = path.split('?').next().unwrap_or_default().split('/');
+        if parts.clone().next_back() == Some("graphql") {
+            return self.graphql(at, command, call);
+        }
+        let is_known = endpoint.is_some_and(|endpoint| endpoint.known().is_some());
+        if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
+            return Ok(());
+        }
+        if call.unsure {
+            return refused(
+                "a part of the call is computed by the shell, so the hook can't read it",
+            );
+        }
+        if let Some(input) = &call.input {
+            self.request(at, command, input)?;
+        }
+        let mut title = "";
+        let mut bodies = Vec::new();
+        for field in &call.fields {
+            let (name, value) = field.text.split_once('=').unwrap_or((&field.text, ""));
+            let is_plain = name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-[]".contains(c));
+            if is_plain && !is_text_field(name) {
+                continue;
+            }
+            if field.known().is_none() {
+                return refused(
+                    "a title or body field is computed by the shell, so the hook can't read it",
+                );
+            }
+            if name == "title" && !value.starts_with('@') {
+                title = value;
+            } else {
+                bodies.push(value);
+            }
+        }
+        if bodies.is_empty() {
+            return self.inline(command, title, "");
+        }
+        bodies
+            .iter()
+            .try_for_each(|body| self.field(at, command, title, body))
+    }
+
+    /// Checks a field's value. `@<path>` stands for a file, and `@-` for the standard input.
+    fn field(
+        &self,
+        at: usize,
+        command: &SimpleCommand,
+        title: &str,
+        value: &str,
+    ) -> Result<(), Refused> {
+        match value.strip_prefix('@') {
+            Some("-") => self.inline(command, title, input_text(command)?),
+            Some(path) => {
+                let file = locate(command, path)?;
+                if file.exists() {
+                    self.file(at, command, path, title)
+                } else {
+                    // `--raw-field` posts the text itself, such as a mention. Nothing may create the file first.
+                    self.unchanged(at, &file)?;
+                    self.inline(command, title, value)
+                }
+            }
+            None => self.inline(command, title, value),
+        }
+    }
+
+    /// Checks a GraphQL call that is not known to be a query.
+    fn graphql(
+        &self,
+        at: usize,
+        command: &SimpleCommand,
+        call: &GhApiCommand,
+    ) -> Result<(), Refused> {
+        if let Some(input) = &call.input {
+            return self.request(at, command, input);
+        }
+        let mut query = None;
+        let mut texts = Vec::new();
+        let mut has_hidden = call.unsure;
+        for field in &call.fields {
+            let (name, value) = field.text.split_once('=').unwrap_or((&field.text, ""));
+            match (name, field.known(), value.strip_prefix('@')) {
+                (_, None, _) => has_hidden |= !is_id(field),
+                ("query", _, Some("-")) => query = Some(input_text(command)?.to_owned()),
+                ("query", _, Some(path)) => {
+                    let file = locate(command, path)?;
+                    self.unchanged(at, &file)?;
+                    query = Some(read_request(&file)?);
+                }
+                ("query", ..) => query = Some(value.to_owned()),
+                _ => texts.push(value),
+            }
+        }
+        let Some(query) = query else {
+            return refused(
+                "the GraphQL query is computed by the shell, so the hook can't read it",
+            );
+        };
+        if !changes_text(&query) {
+            return Ok(());
+        }
+        if has_hidden {
+            return refused("a GraphQL field is computed by the shell, so the hook can't read it");
+        }
+        self.inline(command, "", &query)?;
+        texts
+            .iter()
+            .try_for_each(|value| self.field(at, command, "", value))
+    }
+
+    /// Checks the JSON that `--input` sends. Its text needs a claims file as soon as it holds a fact.
+    fn request(&self, at: usize, command: &SimpleCommand, input: &Arg) -> Result<(), Refused> {
+        let Some(path) = input.known() else {
+            return refused(
+                "--input requires a literal path. The hook can't read a shell variable or command substitution.",
+            );
+        };
+        let file = if path == "-" {
+            None
+        } else {
+            Some(locate(command, path)?)
+        };
+        let body = match &file {
+            None => input_text(command)?.to_owned(),
+            Some(file) => {
+                self.unchanged(at, file)?;
+                read_request(file)?
+            }
+        };
+        let Ok(request) = serde_json::from_str::<Value>(&body) else {
+            return refused("the --input body is not JSON");
+        };
+        let mut texts = Vec::new();
+        collect_texts(&request, false, &mut texts);
+        let result = self.inline(command, "", &texts.join("\n"));
+        match (result, file) {
+            (Err(_), Some(file)) => self.checker.check_body_file(&file, "", self.cwd(command)),
+            (result, _) => result,
+        }
+    }
+
+    fn cwd<'a>(&'a self, command: &'a SimpleCommand) -> &'a Path {
+        command.cwd.as_deref().unwrap_or(&self.folder)
+    }
+
+    fn inline(&self, command: &SimpleCommand, title: &str, body: &str) -> Result<(), Refused> {
+        self.checker
+            .check_inline(Post { title, body }, self.cwd(command))
+    }
+
+    fn file(
+        &self,
+        at: usize,
+        command: &SimpleCommand,
+        path: &str,
+        title: &str,
+    ) -> Result<(), Refused> {
+        let file = locate(command, path)?;
+        self.unchanged(at, &file)?;
+        self.checker
+            .check_body_file(&file, title, self.cwd(command))
+    }
+
+    /// Refuses a file that the same command can change between this check and the post.
+    fn unchanged(&self, post: usize, file: &Path) -> Result<(), Refused> {
+        let kept = ["", ".claims", ".refuter.md"].map(|end| {
+            let mut name = file.as_os_str().to_owned();
+            name.push(end);
+            PathBuf::from(name)
+        });
+        let repeats = has_loop(self.text);
+        let post_end = self.analysis.commands[post].span.end;
+        let is_changed = self
+            .analysis
+            .commands
+            .iter()
+            .enumerate()
+            .any(|(at, command)| {
+                let between = self
+                    .text
+                    .get(post_end..command.span.start)
+                    .unwrap_or_default();
+                // What follows in the same pipe runs at the same time.
+                let is_piped = between.contains('|')
+                    && !between.contains([';', '\n', '&'])
+                    && !between.contains("||");
+                (at <= post || repeats || is_piped)
+                    && kept.iter().any(|kept| may_change(command, kept))
+            });
+        if is_changed {
+            return refused(
+                "the same command can still change the body, its claims or its refuter report after this check. Write the \
+                 files in an earlier command, and post in a command of its own",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Returns the text that a command reads, when the command line shows it.
+fn input_text(command: &SimpleCommand) -> Result<&str, Refused> {
+    match &command.input {
+        Input::Text(text) => Ok(text),
+        Input::Inherited | Input::Unknown => {
+            refused("the body comes from standard input the hook can't read")
+        }
+    }
+}
+
+/// Returns a file from the root.
+fn locate(command: &SimpleCommand, path: &str) -> Result<PathBuf, Refused> {
+    let path = Path::new(path);
+    match &command.cwd {
+        _ if path.is_absolute() => Ok(resolve_lenient(path)),
+        Some(cwd) => Ok(resolve_lenient(&cwd.join(path))),
+        None => refused(
+            "the body file has a relative path, and the hook can't tell the folder. Use a literal path from the root",
+        ),
+    }
+}
+
+fn read_request(file: &Path) -> Result<String, Refused> {
+    match read_bounded(file, MAX_REQUEST) {
+        Ok((bytes, false)) => String::from_utf8(bytes).ok(),
+        _ => None,
+    }
+    .map_or_else(|| refused("can't read the request file"), Ok)
+}
+
+/// Reports a command line that can run a later part before an earlier one, or run a part again.
+fn has_loop(text: &str) -> bool {
+    let is_word = |wanted: &str| {
+        text.split(|c: char| c.is_whitespace() || ";&|(){}'\"".contains(c))
+            .any(|word| word == wanted)
+    };
+    let bytes = text.as_bytes();
+    let near = |at: Option<usize>| at.and_then(|at| bytes.get(at)).copied().unwrap_or(b' ');
+    let has_background = text.match_indices('&').any(|(at, _)| {
+        !b"&<>|".contains(&near(at.checked_sub(1))) && !b"&>".contains(&near(Some(at + 1)))
+    });
+    has_background || (is_word("do") && is_word("done"))
+}
+
+/// Reports a command that may write, move or remove `kept`.
+fn may_change(command: &SimpleCommand, kept: &Path) -> bool {
+    let name = command.name().unwrap_or_default();
+    let args = command.args();
+    let is_recursive = args.iter().any(|arg| {
+        arg.text == "--recursive"
+            || arg.text == "--archive"
+            || (arg.text.starts_with('-')
+                && !arg.text.starts_with("--")
+                && arg.text.contains(['r', 'R', 'a']))
+    });
+    let takes_folders =
+        ["mv", "rm", "ln", "rsync"].contains(&name) || (name == "cp" && is_recursive);
+    let is_hit = |write: &WriteTarget| match &write.path {
+        None => true,
+        Some(path) => {
+            path == kept
+                || (takes_folders && kept.starts_with(path))
+                || glob_parent(path).is_some_and(|folder| kept.starts_with(folder))
+        }
+    };
+    if command.writes.iter().any(is_hit) {
+        return true;
+    }
+    // The analysis finds no path with a space in an inline script.
+    let is_in_script =
+        |text: &str| text.contains('(') && kept.to_str().is_some_and(|kept| text.contains(kept));
+    if INTERPRETERS.contains(&name)
+        && (args.iter().any(|arg| is_in_script(&arg.text))
+            || matches!(&command.input, Input::Text(text) if is_in_script(text)))
+    {
+        return true;
+    }
+    let is_writer = FETCHERS.contains(&name)
+        || (name == "git"
+            && args
+                .iter()
+                .any(|arg| GIT_WRITES.contains(&arg.text.as_str())));
+    let names_kept = |arg: &Arg| {
+        // An option can hold the path too, as in `--output=<path>` or `-o<path>`.
+        let path = arg.text.rsplit('=').next().unwrap_or_default();
+        kept.to_str().is_some_and(|kept| arg.text.ends_with(kept))
+            || command
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| resolve_lenient(&cwd.join(path)) == kept)
+    };
+    is_writer && args.iter().any(names_kept)
+}
+
+/// Returns the folder above the first part of a path that is a pattern.
+fn glob_parent(path: &Path) -> Option<PathBuf> {
+    let is_pattern = |part: &std::ffi::OsStr| part.to_string_lossy().contains(['*', '?', '[', '{']);
+    path.iter()
+        .any(is_pattern)
+        .then(|| path.iter().take_while(|part| !is_pattern(part)).collect())
+}
+
+/// Reports a field such as `body`, `title` or `comments[][body]`.
+fn is_text_field(name: &str) -> bool {
+    let last = name.rsplit('[').next().unwrap_or_default();
+    ["title", "body"].contains(&last.trim_end_matches(']'))
+}
+
+/// Reports a computed field that can hold no prose by its name, such as `threadId` or `owner`.
+fn is_id(field: &Arg) -> bool {
+    let name = field.text.split_once('=').map_or("", |(name, _)| name);
+    let is_plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let is_reference = ["id", "Id", "ID", "oid", "Oid", "number"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    is_plain && (is_reference || ["owner", "repo", "name"].contains(&name))
+}
+
+/// Reports a GraphQL document that can write text for people. Resolving a review thread writes none.
+fn changes_text(query: &str) -> bool {
+    let query = query.to_lowercase();
+    query.contains("mutation")
+        && ["body", "title", "comment", "input"].iter().any(|word| {
+            // `$input` can carry any field.
+            if *word == "input" {
+                query.contains("$input")
+            } else {
+                query.contains(word)
+            }
+        })
+}
+
+/// Collects the texts that a request posts: each title and body, and everything that goes with a GraphQL query.
+fn collect_texts<'a>(value: &'a Value, is_text: bool, texts: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) if is_text => texts.push(text),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_texts(item, is_text, texts)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let is_text =
+                    is_text || ["title", "body", "query", "variables"].contains(&name.as_str());
+                collect_texts(value, is_text, texts);
+            }
+        }
+        _ => {}
+    }
+}

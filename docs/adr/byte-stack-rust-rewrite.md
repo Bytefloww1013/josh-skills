@@ -4,7 +4,7 @@
 - **Date:** 2026-12-30
 - **Decision type:** Type 1 (one-way door: the language, the shared crate and the committed programs are costly to change once the tools depend on them)
 - **Deciders:** Repo maintainer; agent-drafted: yes
-- **Scope:** `Cargo.toml`, `crates/byte-stack-core/**`, `plugins/byte-stack/skills/{bmode,extract-assets}/bin/**`, `scripts/{verify,stage-plugin-bins}.sh`, `.github/workflows/{verify,byte-stack-release}.yml`
+- **Scope:** `Cargo.toml`, `crates/**`, `plugins/byte-stack/skills/{bmode,extract-assets}/bin/**`, `scripts/{verify,stage-plugin-bins}.sh`, `.github/workflows/{verify,byte-stack-release}.yml`
 - **Issues:** #235 builds the base. #236 moves the hooks, #237 the command-line tools, #238 the rest. The core takes in #209 and #217.
 - **Supersedes:** the Python rule in [byte-stack-assets.md](byte-stack-assets.md), [byte-stack-capture.md](byte-stack-capture.md) and [byte-stack-extract.md](byte-stack-extract.md), for each script on the day that its Rust version replaces it. Their other decisions stay.
 
@@ -21,7 +21,7 @@ Four facts limit the answer:
 
 ## Decision
 
-1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. The Python under `plugins/byte-stack/` keeps working until #236, #237 and #238 replace it.
+1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. The Python under `plugins/byte-stack/` keeps working until #236, #237 and #238 replace it. #236 replaced the hooks.
 2. **One Cargo workspace at the root.** Crates are flat folders under `crates/`. The workspace sets edition 2024, Rust 1.89, every dependency version and every lint. `unsafe_code` is `forbid`. CI builds with 1.89, so a newer feature fails there.
 3. **`byte-stack-core` owns the shared logic.** The programs parse arguments and print, and the crate holds every rule that two of them need.
 
@@ -49,14 +49,15 @@ Four facts limit the answer:
 	| `sha2` | Content hashes and digests |
 	| `sha1` | Git blob IDs |
 
-6. **The compiled programs are committed.** The repository's owner allowed this for #235, for each program under 50 MB. They live in `plugins/byte-stack/skills/bmode/bin/<os>-<arch>/`, inside the `bmode` skill, so that a selective install gets them too. `linux-x86_64`, built for `x86_64-unknown-linux-gnu` on Ubuntu, is the only platform that a PR has to commit. `linux-aarch64`, `darwin-x86_64` and `darwin-aarch64` are optional, and a missing one never blocks a PR.
-7. **`bash scripts/stage-plugin-bins.sh` builds and places them.** The release profile strips symbols and uses link-time optimization with one codegen unit. The script replaces the build machine's paths and writes `bin/SHA256SUMS`. The same commit and Rust version give the same bytes. Commit the programs in the PR that changes their code. A version-bump PR never holds one, so the proof in the release script stays as it is.
-8. **A POSIX `sh` launcher finds the program.** `bmode/bin/launch.sh` and `extract-assets/bin/launch.sh` are the same file. The launcher sets `BYTE_STACK_PLUGIN_ROOT` and `BYTE_STACK_BMODE_DIR` from its own place, and runs the first program that it finds:
+6. **One program answers every hook event.** `crates/byte-stack-hook` holds the guards and their tests. The package `crates/byte-stack` holds the programs, and `byte-stack-hook` is the first one. The guards share one read of the input and one parse of the command. A denial wins, and a fault of the program lets the tool run. Claude Code and Antigravity use the same program, and Codex registers no hook. The program checks claims by starting the Python checker until #237 replaces it.
+7. **The compiled programs are committed.** The repository's owner allowed this for #235, for each program under 50 MB. They live in `plugins/byte-stack/skills/bmode/bin/<os>-<arch>/`, inside the `bmode` skill, so that a selective install gets them too. `linux-x86_64`, built for `x86_64-unknown-linux-gnu` on Ubuntu, is the only platform that a PR has to commit. `linux-aarch64`, `darwin-x86_64` and `darwin-aarch64` are optional, and a missing one never blocks a PR.
+8. **`bash scripts/stage-plugin-bins.sh` builds and places them.** The release profile strips symbols and uses link-time optimization with one codegen unit. The script replaces the build machine's paths and writes `bin/SHA256SUMS`. The same commit and Rust version give the same bytes. Commit the programs in the PR that changes their code. A version-bump PR never holds one, so the proof in the release script stays as it is.
+9. **A POSIX `sh` launcher finds the program.** `bmode/bin/launch.sh` and `extract-assets/bin/launch.sh` are the same file. The launcher sets `BYTE_STACK_PLUGIN_ROOT` and `BYTE_STACK_BMODE_DIR` from its own place, and runs the first program that it finds:
 
 	1. `BYTE_STACK_BIN`, or `BYTE_STACK_HOOK_BIN` for the hooks. The value has to be the absolute path of an executable file. Any other value is an error, not a reason to look further.
 	2. `<bmode>/bin/<os>-<arch>/`.
 	3. `target/release/`, then `target/debug/`, in a checkout of this repository.
-	4. The absolute folders on `PATH`, for a program from `cargo install --locked --git https://github.com/Bytefloww1013/josh-skills byte-stack`. #236 adds that package.
+	4. The absolute folders on `PATH`, for a program from `cargo install --locked --git https://github.com/Bytefloww1013/josh-skills byte-stack`.
 
 	With no program, `byte-stack` exits with 127 and names the install command. `byte-stack-hook` exits with 0, so that a host without a program still works.
 

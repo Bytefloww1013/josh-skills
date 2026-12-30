@@ -1,0 +1,25 @@
+[package]
+name = "byte-stack"
+version = "0.1.0"
+description = "The byte-stack programs that the plugin ships."
+readme = "README.md"
+keywords = ["byte-stack", "hooks", "cli"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "byte-stack-hook"
+path = "src/bin/byte-stack-hook.rs"
+
+[dependencies]
+byte-stack-hook = { path = "../byte-stack-hook" }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
