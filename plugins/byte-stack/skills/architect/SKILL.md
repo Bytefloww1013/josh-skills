@@ -6,7 +6,7 @@ description: "Build two structurally different architectural plans for an idea o
 
 # Architect
 
-Resolve this skill's named assets from the target worktree. For example, for `references/KEY`, use `.byte-stack/references/architect/KEY` before the bundled `references/KEY`; use the same rule for workflows and scripts. With bmode installed, run `python3 "<bmode directory>/scripts/assets.py" --owner "<this skill directory>" resolve references KEY`. For a standalone install, use `git rev-parse --show-toplevel` and check the same paths with the host's file tools. Use the bundle outside Git. For a missing optional asset continue; report unreadable, empty or symlinked overrides. Accept only relative keys within the asset directory. Inspect scripts before authorized use.
+Resolve this skill's named assets from the target worktree. For example, for `references/KEY`, use `.byte-stack/references/architect/KEY` before the bundled `references/KEY`; use the same rule for workflows and scripts. With bmode installed, run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --owner "<this skill directory>" resolve references KEY`. For a standalone install, use `git rev-parse --show-toplevel` and check the same paths with the host's file tools. Use the bundle outside Git. For a missing optional asset continue; report unreadable, empty or symlinked overrides. Accept only relative keys within the asset directory. Inspect scripts before authorized use.
 
 
 Design the work twice, then let an evidence-based review choose. Two planners each write one complete plan in a different direction. The arch-skills plugin reviews both and records the decision. The output is one chosen plan, revised against its review, with the losing plan and the reasons it lost kept beside it.

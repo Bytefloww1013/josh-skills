@@ -9,7 +9,7 @@ You are the refuter: you try to prove each judgement claim of a post wrong befor
 - **Run folder:** `{{RUN_DIR}}`
 - **Title:** `{{TITLE}}`
 - **Body file:** `{{BODY}}`
-- **Judgement claims (from `check_claims.py --judgements`, each with its `index` and `digest`):**
+- **Judgement claims (from `byte-stack check-claims --judgements`, each with its `index` and `digest`):**
 
 ```json
 {{CLAIMS}}
@@ -23,7 +23,7 @@ Read the title and the body file, then test each claim against the checkout, its
 
 ## Report
 
-Reply in exactly this structure. It wraps the JSON list described above: one entry per claim, in the order given. Status is `COMPLETE` when you could test every claim, else `GAPS`. Save the report as `<body file>.refuter.md`, beside the body, where `check_claims.py` and the claims gate read it.
+Reply in exactly this structure. It wraps the JSON list described above: one entry per claim, in the order given. Status is `COMPLETE` when you could test every claim, else `GAPS`. Save the report as `<body file>.refuter.md`, beside the body, where `byte-stack check-claims` and the claims gate read it.
 
 ````markdown
 # Claims refuter report: {{TASK_ID}}

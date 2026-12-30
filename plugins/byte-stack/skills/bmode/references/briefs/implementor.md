@@ -32,7 +32,7 @@ You make the smallest change that meets the spec, prove it with the repo's check
 
 ## Report
 
-Reply in exactly this structure. Status is `DONE` or `BLOCKED`. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
+Reply in exactly this structure. Status is `DONE` or `BLOCKED`. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary`.
 
 ````markdown
 # Implementation report: {{TASK_ID}}

@@ -94,10 +94,10 @@ impl Cache {
         verdict(&self.tool("Bash", &json!({"command": command})))
     }
 
-    /// The installed copy's `assets.py`.
-    fn assets(&self) -> String {
+    /// The installed copy's launcher.
+    fn launcher(&self) -> String {
         self.new
-            .join("skills/bmode/scripts/assets.py")
+            .join("skills/bmode/bin/launch.sh")
             .display()
             .to_string()
     }
@@ -113,12 +113,12 @@ fn root_of(world: &World, version: &str) -> PathBuf {
 fn plugin(world: &World, version: &str, shipping: &str, has_review: bool) -> PathBuf {
     let root = root_of(world, version);
     let bmode = root.join("skills/bmode");
-    for folder in ["playbooks", "scripts"] {
+    for folder in ["playbooks", "scripts", "bin"] {
         fs::create_dir_all(bmode.join(folder)).expect("folders");
     }
     fs::write(bmode.join("SKILL.md"), "# Bmode\n").expect("a skill");
     fs::write(bmode.join("playbooks/shipping.md"), shipping).expect("a playbook");
-    fs::write(bmode.join("scripts/assets.py"), "# assets\n").expect("a script");
+    fs::write(bmode.join("bin/launch.sh"), "# launcher\n").expect("a launcher");
     if has_review {
         fs::write(bmode.join("scripts/pr_review_status.py"), "# pr check\n").expect("a script");
     }
@@ -155,7 +155,7 @@ fn a_session_on_an_old_copy_hears_of_each_new_version_once() {
         NEW,
         "playbooks/shipping.md",
         "scripts/pr_review_status.py",
-        "assets.py\" check",
+        "bin/launch.sh\" byte-stack assets check",
     ] {
         assert!(first.contains(part), "{part}: {first}");
     }
@@ -220,11 +220,14 @@ fn a_changed_file_name_cannot_carry_instructions() {
 #[test]
 fn a_script_must_not_hold_a_pinned_path() {
     let cache = Cache::new();
-    let assets = cache.assets();
-    let pinned = format!("#!/bin/sh\npython3 '{assets}' list-playbooks\n");
+    let launcher = cache.launcher();
+    let pinned = format!("#!/bin/sh\nsh '{launcher}' byte-stack assets list-playbooks\n");
     assert_eq!(cache.write("prep.sh", &pinned), "deny");
     assert_eq!(cache.write("run-helper", &pinned), "deny");
-    assert_eq!(cache.write("brief.md", &format!("Use {assets}\n")), "warn");
+    assert_eq!(
+        cache.write("brief.md", &format!("Use {launcher}\n")),
+        "warn"
+    );
     let placeholder = cached(&["<marketplace>", "<plugin>", "<version>"], "/");
     assert_eq!(
         cache.write("prep.sh", &format!("#!/bin/sh\n# Avoid {placeholder}/\n")),
@@ -233,9 +236,9 @@ fn a_script_must_not_hold_a_pinned_path() {
 
     let file = cache.world.project.join("helper.py");
     let edit =
-        json!({"file_path": file, "old_string": "x", "new_string": format!("A = '{assets}'\n")});
+        json!({"file_path": file, "old_string": "x", "new_string": format!("A = '{launcher}'\n")});
     assert_eq!(verdict(&cache.tool("Edit", &edit)), "deny");
-    let edits = json!({"file_path": file, "edits": [{"old_string": "x", "new_string": assets}]});
+    let edits = json!({"file_path": file, "edits": [{"old_string": "x", "new_string": launcher}]});
     assert_eq!(verdict(&cache.tool("MultiEdit", &edits)), "deny");
     let broken = json!({"file_path": {"broken": true}, "content": pinned});
     assert_eq!(verdict(&cache.tool("Write", &broken)), "silent");
@@ -244,7 +247,7 @@ fn a_script_must_not_hold_a_pinned_path() {
 #[test]
 fn a_path_of_unclear_origin_in_a_script_only_warns() {
     let cache = Cache::new();
-    let assets = cache.assets();
+    let launcher = cache.launcher();
     let ours = ["josh-skills", "byte-stack", NEW, "skills"];
     let shop = cached(&["shop", "byte-stack", "2.4.0", "skills"], "/");
     let cases = [
@@ -264,15 +267,15 @@ fn a_path_of_unclear_origin_in_a_script_only_warns() {
                 cached(&["josh-skills", "byte-stack", "2.4.0", "skills"], "/")
             ),
         ),
-        ("deny", format!("'{assets}")),
+        ("deny", format!("'{launcher}")),
         ("warn", format!("https://example.test/{shop}")),
         ("warn", format!("/srv/app/{shop}")),
         ("warn", format!("https://example.test/.claude/{shop}")),
         ("warn", cached(&ours, "/")),
-        ("warn", format!("https://example.test{assets}")),
-        ("warn", format!("https://example.test/?root={assets}")),
-        ("warn", format!("/unrelated{assets}")),
-        ("warn", format!("host:{assets}")),
+        ("warn", format!("https://example.test{launcher}")),
+        ("warn", format!("https://example.test/?root={launcher}")),
+        ("warn", format!("/unrelated{launcher}")),
+        ("warn", format!("host:{launcher}")),
     ];
     for (want, text) in cases {
         assert_eq!(
@@ -286,21 +289,21 @@ fn a_path_of_unclear_origin_in_a_script_only_warns() {
 #[test]
 fn a_command_that_only_reads_a_pinned_path_is_silent() {
     let cache = Cache::new();
-    let (assets, root) = (cache.assets(), cache.new.display());
+    let (launcher, root) = (cache.launcher(), cache.new.display());
     check_all(
         &cache,
         "silent",
         &[
-            format!("python3 \"{assets}\" resolve playbooks shipping.md"),
-            format!("python3 \"{assets}\" record --out /tmp/m.json"),
-            format!("python3 \"{assets}\" check 2>&1"),
-            format!("python3 \"{assets}\" check 2>/dev/null"),
-            format!("python3 \"{assets}\" check 2>errors.log"),
+            format!("sh \"{launcher}\" byte-stack assets resolve playbooks shipping.md"),
+            format!("sh \"{launcher}\" byte-stack assets record --out /tmp/m.json"),
+            format!("sh \"{launcher}\" byte-stack assets check 2>&1"),
+            format!("sh \"{launcher}\" byte-stack assets check 2>/dev/null"),
+            format!("sh \"{launcher}\" byte-stack assets check 2>errors.log"),
             format!("rg \"->\" \"{root}/skills/bmode/SKILL.md\""),
-            format!("test -f \"{assets}\" && printf \"exists\\n\" > status.txt"),
-            format!("python3 -c 'print(open(\"{assets}\").read())'"),
+            format!("test -f \"{launcher}\" && printf \"exists\\n\" > status.txt"),
+            format!("python3 -c 'print(open(\"{launcher}\").read())'"),
             format!("cat \"{root}/skills/bmode/SKILL.md\" | head -5"),
-            format!("perl -Mstrict -Ilib -e 'print \"{assets}\"'"),
+            format!("perl -Mstrict -Ilib -e 'print \"{launcher}\"'"),
         ],
     );
 }
@@ -308,28 +311,34 @@ fn a_command_that_only_reads_a_pinned_path_is_silent() {
 #[test]
 fn a_command_that_writes_a_pinned_path_is_denied() {
     let cache = Cache::new();
-    let assets = cache.assets();
+    let launcher = cache.launcher();
     check_all(
         &cache,
         "deny",
         &[
-            format!("cat <<'EOF' > prep.sh\npython3 '{assets}' list-playbooks\nEOF"),
-            format!("cat > prep.sh <<EOF\nASSETS={assets}\nEOF"),
-            format!("tee prep.sh >/dev/null <<-EOF\n\tASSETS={assets}\n\tEOF"),
-            format!("echo \"{assets}\" > prep.sh"),
-            format!("echo \"{assets}\" > prep.sh 2>&1"),
-            format!("printf \"%s\\n\" \"{assets}\" >> prep.sh"),
-            format!("test -f \"{assets}\" && printf \"%s\\n\" \"{assets}\" > status.txt"),
-            format!("python3 \"{assets}\" list-playbooks && echo \"{assets}\" > prep.sh"),
-            format!("python3 \"{assets}\" list-playbooks; echo \"{assets}\" > prep.sh"),
-            format!("echo \"{assets}\" | tee prep.sh"),
-            format!("cat > helper.sh <<'EOF'\nresult=$(python3 \"{assets}\" list-playbooks)\nEOF"),
-            format!("sh -ec 'echo \"{assets}\" > prep.sh'"),
-            format!("echo hi >/dev/null && echo \"{assets}\" > prep.sh"),
-            format!("sed -i \"s|X|{assets}|\" prep.sh"),
-            format!("sed -i -e \"s#ASSETS=.*#ASSETS={assets}#\" prep.sh"),
-            format!("sed -i \"1i {assets}\" prep.sh"),
-            format!("sed -i '1a ASSETS={assets}' helper.sh"),
+            format!("cat <<'EOF' > prep.sh\nsh '{launcher}' byte-stack assets list-playbooks\nEOF"),
+            format!("cat > prep.sh <<EOF\nASSETS={launcher}\nEOF"),
+            format!("tee prep.sh >/dev/null <<-EOF\n\tASSETS={launcher}\n\tEOF"),
+            format!("echo \"{launcher}\" > prep.sh"),
+            format!("echo \"{launcher}\" > prep.sh 2>&1"),
+            format!("printf \"%s\\n\" \"{launcher}\" >> prep.sh"),
+            format!("test -f \"{launcher}\" && printf \"%s\\n\" \"{launcher}\" > status.txt"),
+            format!(
+                "sh \"{launcher}\" byte-stack assets list-playbooks && echo \"{launcher}\" > prep.sh"
+            ),
+            format!(
+                "sh \"{launcher}\" byte-stack assets list-playbooks; echo \"{launcher}\" > prep.sh"
+            ),
+            format!("echo \"{launcher}\" | tee prep.sh"),
+            format!(
+                "cat > helper.sh <<'EOF'\nresult=$(sh \"{launcher}\" byte-stack assets list-playbooks)\nEOF"
+            ),
+            format!("sh -ec 'echo \"{launcher}\" > prep.sh'"),
+            format!("echo hi >/dev/null && echo \"{launcher}\" > prep.sh"),
+            format!("sed -i \"s|X|{launcher}|\" prep.sh"),
+            format!("sed -i -e \"s#ASSETS=.*#ASSETS={launcher}#\" prep.sh"),
+            format!("sed -i \"1i {launcher}\" prep.sh"),
+            format!("sed -i '1a ASSETS={launcher}' helper.sh"),
         ],
     );
 }
@@ -337,27 +346,29 @@ fn a_command_that_writes_a_pinned_path_is_denied() {
 #[test]
 fn a_command_that_may_write_a_pinned_path_warns() {
     let cache = Cache::new();
-    let (assets, root) = (cache.assets(), cache.new.display());
+    let (launcher, root) = (cache.launcher(), cache.new.display());
     let shop = cached(&["shop", "byte-stack", "2.4.0"], "/");
     check_all(
         &cache,
         "warn",
         &[
-            format!("python3 \"{assets}\" resolve playbooks shipping.md > prep.sh"),
+            format!("sh \"{launcher}\" byte-stack assets resolve playbooks shipping.md > prep.sh"),
             format!(
-                "python3 -c 'import pathlib; pathlib.Path(\"prep.sh\").write_text(\"{assets}\")'"
+                "python3 -c 'import pathlib; pathlib.Path(\"prep.sh\").write_text(\"{launcher}\")'"
             ),
             format!(
-                "python3 - <<'PY'\nfrom pathlib import Path\nPath('h.sh').write_text('{assets}')\nPY"
+                "python3 - <<'PY'\nfrom pathlib import Path\nPath('h.sh').write_text('{launcher}')\nPY"
             ),
             format!("echo 'https://example.test/{shop}' > urls.txt"),
-            format!("echo \"{assets} > prep.sh"),
+            format!("echo \"{launcher} > prep.sh"),
             format!("echo \"$(cat \"{root}/skills/bmode/SKILL.md\")\" > copy.md"),
             format!("cat > copy.md <<EOF\n`cat {root}/skills/bmode/SKILL.md`\nEOF"),
-            format!("cat > helper.sh <<EOF\nresult=$(python3 \"{assets}\" list-playbooks)\nEOF"),
-            format!("sed -i \"s|{assets}|assets.py|\" prep.sh"),
-            format!("sed -i \"s|^ASSETS=.*|ASSETS=$(basename {assets})|\" helper.sh"),
-            format!("sed -i \"/x/{{s|x|{assets}|}}\" prep.sh"),
+            format!(
+                "cat > helper.sh <<EOF\nresult=$(sh \"{launcher}\" byte-stack assets list-playbooks)\nEOF"
+            ),
+            format!("sed -i \"s|{launcher}|assets.py|\" prep.sh"),
+            format!("sed -i \"s|^ASSETS=.*|ASSETS=$(basename {launcher})|\" helper.sh"),
+            format!("sed -i \"/x/{{s|x|{launcher}|}}\" prep.sh"),
         ],
     );
 }
@@ -367,7 +378,7 @@ fn a_path_that_the_shell_puts_together_is_denied_too() {
     let cache = Cache::new();
     let home = cache.world.home.display();
     let folder = cached(&["josh-skills"], "/");
-    let tail = format!("{NEW}/skills/bmode/scripts/assets.py");
+    let tail = format!("{NEW}/skills/bmode/bin/launch.sh");
     let split = folder.replace("cache", "ca\\\nche");
     check_all(
         &cache,
@@ -434,8 +445,8 @@ fn a_path_that_goes_through_a_pipe_is_found_with_its_variables_filled_in() {
 #[test]
 fn every_form_of_sed_in_place_counts() {
     let cache = Cache::new();
-    let assets = cache.assets();
-    let edit = format!("\"s|X|{assets}|\"");
+    let launcher = cache.launcher();
+    let edit = format!("\"s|X|{launcher}|\"");
     check_all(
         &cache,
         "warn",
@@ -470,7 +481,7 @@ fn every_form_of_sed_in_place_counts() {
 fn a_stale_version_warns_with_the_installed_one() {
     let cache = Cache::new();
     let command = format!(
-        "python3 \"{}/skills/bmode/scripts/assets.py\" list-playbooks",
+        "sh \"{}/skills/bmode/bin/launch.sh\" byte-stack assets list-playbooks",
         cache.old.display()
     );
     let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
@@ -486,14 +497,14 @@ fn a_stale_version_warns_with_the_installed_one() {
 #[test]
 fn the_switch_allows_a_deliberate_pin() {
     let mut cache = Cache::new();
-    let assets = cache.assets();
+    let launcher = cache.launcher();
     cache.world.set("BYTE_STACK_ALLOW_PINNED_PATHS", "1");
     assert_eq!(
-        cache.write("prep.sh", &format!("#!/bin/sh\npython3 '{assets}'\n")),
+        cache.write("prep.sh", &format!("#!/bin/sh\npython3 '{launcher}'\n")),
         "silent"
     );
     assert_eq!(
-        cache.bash(&format!("echo \"{assets}\" > prep.sh")),
+        cache.bash(&format!("echo \"{launcher}\" > prep.sh")),
         "silent"
     );
 }
@@ -645,24 +656,24 @@ fn an_antigravity_conversation_hears_once_that_its_copy_is_older() {
 #[test]
 fn an_antigravity_tool_must_not_write_a_pinned_path() {
     let cache = Cache::new();
-    let assets = cache.assets();
+    let launcher = cache.launcher();
     let file = cache.world.project.join("prep.sh");
     let calls = [
         (
             "run_command",
-            json!({"CommandLine": format!("echo \"{assets}\" > prep.sh"), "Cwd": cache.world.project}),
+            json!({"CommandLine": format!("echo \"{launcher}\" > prep.sh"), "Cwd": cache.world.project}),
         ),
         (
             "write_to_file",
-            json!({"TargetFile": file, "CodeContent": assets}),
+            json!({"TargetFile": file, "CodeContent": launcher}),
         ),
         (
             "replace_file_content",
-            json!({"TargetFile": file, "ReplacementContent": assets}),
+            json!({"TargetFile": file, "ReplacementContent": launcher}),
         ),
         (
             "multi_replace_file_content",
-            json!({"TargetFile": file, "ReplacementChunks": [{"ReplacementContent": assets}]}),
+            json!({"TargetFile": file, "ReplacementChunks": [{"ReplacementContent": launcher}]}),
         ),
     ];
     for (name, args) in calls {

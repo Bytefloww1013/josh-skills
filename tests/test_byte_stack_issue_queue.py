@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +45,7 @@ class IssueQueueSkillTests(unittest.TestCase):
     def test_skill_links_the_child_brief_and_the_merge_check(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("references/child-brief.md", skill)
-        self.assertIn("merge_gate.py", skill)
+        self.assertIn("byte-stack merge-gate", skill)
         self.assertIn("delegate_task", skill)
         self.assertIn("--project", skill)
         self.assertIn("new root", skill)
@@ -74,14 +73,11 @@ class IssueQueueSkillTests(unittest.TestCase):
             self.assertIn("issue-queue", readme.read_text(encoding="utf-8"), readme)
 
     def test_assets_cli_accepts_subcommands_and_flags_used_by_skill(self):
-        assets_py = PLUGIN / "skills/bmode/scripts/assets.py"
-        pr_status_py = PLUGIN / "skills/bmode/scripts/pr_review_status.py"
-        self.assertTrue(assets_py.is_file())
-        self.assertTrue(pr_status_py.is_file())
+        launch = PLUGIN / "skills/bmode/bin/launch.sh"
 
         def help_out(*args):
             proc = subprocess.run(
-                [sys.executable, str(assets_py), *args, "--help"],
+                ["/bin/sh", str(launch), "byte-stack", "assets", *args, "--help"],
                 capture_output=True,
                 text=True,
                 check=False,

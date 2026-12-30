@@ -1,21 +1,20 @@
 """Run from any directory with python3 tests/test_byte_stack_run_dir_usage.py.
 
-Covers bmode's scripts/run_dir_usage.py: a run dir over --max-gb exits 1 and is named with its heaviest build dirs, a root
+Covers byte-stack run-dir-usage: a run dir over --max-gb exits 1 and is named with its heaviest build dirs, a root
 under the limit exits 0, symlinks are not followed (a symlinked root exits 2), a hard-linked file counts once in each run dir
 and build dir that holds it, bad input exits 2 with fixed text that leaves out the input, an unreadable directory or file
-exits 2 instead of passing, --json carries the same result, and the script deletes nothing.
+exits 2 instead of passing, --json carries the same result, and the program deletes nothing.
 """
 import json
 import os
 import stat
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "plugins/byte-stack/skills/bmode/scripts/run_dir_usage.py"
+COMMAND = ["/bin/sh", str(ROOT / "plugins/byte-stack/skills/bmode/bin/launch.sh"), "byte-stack", "run-dir-usage"]
 KIB = 1024
 LIMIT_GB = str(64 * KIB / 1024 ** 3)  # 64 KiB, so small fixtures cross it
 
@@ -37,8 +36,8 @@ class RunDirUsageTest(unittest.TestCase):
         self.runs = self.tmp / "runs"
         self.runs.mkdir()
 
-    def run_script(self, *args, root=None):
-        argv = [sys.executable, str(SCRIPT), str(root or self.runs), *args]
+    def run_usage(self, *args, root=None):
+        argv = [*COMMAND, str(root or self.runs), *args]
         return subprocess.run(argv, capture_output=True, text=True, timeout=60)
 
     def incident(self):
@@ -50,7 +49,7 @@ class RunDirUsageTest(unittest.TestCase):
 
     def test_over_limit_exits_1_and_names_the_run_dir_and_its_build_dirs(self):
         self.incident()
-        result = self.run_script("--max-gb", LIMIT_GB)
+        result = self.run_usage("--max-gb", LIMIT_GB)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("over the limit: task-a", result.stdout)
         self.assertNotIn("over the limit: task-a, task-b", result.stdout)
@@ -61,14 +60,14 @@ class RunDirUsageTest(unittest.TestCase):
 
     def test_under_limit_exits_0(self):
         self.incident()
-        result = self.run_script("--max-gb", "1")
+        result = self.run_usage("--max-gb", "1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("over the limit", result.stdout)
         self.assertIn("task-a/r1/target", result.stdout)
 
     def test_root_with_only_loose_files_exits_0(self):
         write(self.runs / "prep.sh", 2 * KIB)
-        result = self.run_script("--max-gb", LIMIT_GB)
+        result = self.run_usage("--max-gb", LIMIT_GB)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("0 run dirs", result.stdout)
 
@@ -79,7 +78,7 @@ class RunDirUsageTest(unittest.TestCase):
         (self.runs / "task-a" / "link.bin").symlink_to(outside / "huge.bin")
         (self.runs / "task-a" / "target").symlink_to(outside, target_is_directory=True)
         (self.runs / "task-c").symlink_to(outside, target_is_directory=True)
-        result = self.run_script("--max-gb", LIMIT_GB, "--json")
+        result = self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual([r["name"] for r in data["run_dirs"]], ["task-a"])
@@ -89,7 +88,7 @@ class RunDirUsageTest(unittest.TestCase):
     def test_hard_linked_file_counts_once(self):
         write(self.runs / "task-a" / "target" / "deps" / "app-1234", 40 * KIB)
         os.link(self.runs / "task-a" / "target" / "deps" / "app-1234", self.runs / "task-a" / "target" / "app")
-        result = self.run_script("--max-gb", LIMIT_GB, "--json")
+        result = self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["total_bytes"], 40 * KIB)
@@ -100,7 +99,7 @@ class RunDirUsageTest(unittest.TestCase):
         app = self.runs / "task-a" / "r1" / "target" / "app"
         write(app, 100 * KIB)
         os.link(app, self.runs / "00-loose-link")  # scanned before task-a
-        result = self.run_script("--max-gb", LIMIT_GB, "--json")
+        result = self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["over"], ["task-a"])
@@ -113,7 +112,7 @@ class RunDirUsageTest(unittest.TestCase):
         write(app, 100 * KIB)
         write(self.runs / "task-b" / "target" / "placeholder", 0)
         os.link(app, self.runs / "task-b" / "target" / "app")
-        result = self.run_script("--max-gb", LIMIT_GB, "--json")
+        result = self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["over"], ["task-a", "task-b"])
@@ -124,7 +123,7 @@ class RunDirUsageTest(unittest.TestCase):
 
     def test_json_reports_the_same_result(self):
         self.incident()
-        result = self.run_script("--max-gb", LIMIT_GB, "--json")
+        result = self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(result.returncode, 1, result.stderr)
         data = json.loads(result.stdout)
         self.assertEqual(data["over"], ["task-a"])
@@ -143,7 +142,7 @@ class RunDirUsageTest(unittest.TestCase):
 
     def test_missing_root_exits_2_with_fixed_text(self):
         marker = "synthetic-private-argument"
-        result = self.run_script(root=self.tmp / marker)
+        result = self.run_usage(root=self.tmp / marker)
         self.assert_fixed_error(result, "the runs root is not a directory", marker)
 
     def test_symlinked_root_exits_2_without_an_inventory(self):
@@ -151,22 +150,22 @@ class RunDirUsageTest(unittest.TestCase):
         alias = self.tmp / "alias"
         alias.symlink_to(self.runs, target_is_directory=True)
         for root in (alias, f"{alias}/"):
-            result = self.run_script("--max-gb", LIMIT_GB, root=root)
+            result = self.run_usage("--max-gb", LIMIT_GB, root=root)
             self.assert_fixed_error(result, "the runs root is a symlink; pass the directory it points to", "alias")
             self.assertNotIn("task-a", result.stderr)
 
     def test_bad_limit_exits_2(self):
         for limit in ("0", "-1", "inf", "nan", "1e400"):
-            result = self.run_script("--max-gb", limit)
+            result = self.run_usage("--max-gb", limit)
             self.assert_fixed_error(result, "--max-gb must be a finite number greater than 0")
 
     def test_bad_arguments_exit_2_with_fixed_text(self):
         marker = "synthetic-private-argument"
-        self.assert_fixed_error(self.run_script("--max-gb", marker),
+        self.assert_fixed_error(self.run_usage("--max-gb", marker),
                                 "--max-gb must be a finite number greater than 0", marker)
-        self.assert_fixed_error(self.run_script("--top", marker), "--top must be a whole number, 0 or more", marker)
+        self.assert_fixed_error(self.run_usage("--top", marker), "--top must be a whole number, 0 or more", marker)
         for extra in (marker, f"--{marker}"):
-            self.assert_fixed_error(self.run_script(extra),
+            self.assert_fixed_error(self.run_usage(extra),
                                     "unknown or missing arguments; run with --help for usage", marker)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any directory")
@@ -178,7 +177,7 @@ class RunDirUsageTest(unittest.TestCase):
         for mode in (0, stat.S_IRUSR):
             target.chmod(mode)
             try:
-                result = self.run_script("--max-gb", "1", "--json")
+                result = self.run_usage("--max-gb", "1", "--json")
             finally:
                 target.chmod(0o700)
             self.assert_fixed_error(result, expected, "task-a")
@@ -186,8 +185,8 @@ class RunDirUsageTest(unittest.TestCase):
     def test_never_deletes(self):
         self.incident()
         before = tree(self.runs)
-        self.run_script("--max-gb", LIMIT_GB)
-        self.run_script("--max-gb", LIMIT_GB, "--json")
+        self.run_usage("--max-gb", LIMIT_GB)
+        self.run_usage("--max-gb", LIMIT_GB, "--json")
         self.assertEqual(tree(self.runs), before)
 
 

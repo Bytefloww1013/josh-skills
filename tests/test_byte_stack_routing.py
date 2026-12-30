@@ -5,10 +5,8 @@ Run from any directory with:
 """
 from __future__ import annotations
 
-import ast
 from collections import Counter
 from dataclasses import dataclass
-import importlib.util
 import json
 import math
 from pathlib import Path
@@ -26,7 +24,7 @@ BYTE_STACK_SKILLS = ROOT / "plugins/byte-stack/skills"
 ARCH_SKILLS = ROOT / "plugins/arch-skills/skills"
 BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
 CONTEXT_GUARD_SKILL = BYTE_STACK_SKILLS / "principle-guard-the-context-window/SKILL.md"
-ASSETS_SCRIPT = BYTE_STACK_SKILLS / "bmode/scripts/assets.py"
+LAUNCH = BYTE_STACK_SKILLS / "bmode/bin/launch.sh"
 PRINCIPLES_GENERATOR = ROOT / "tests/gen_bmode_principles.py"
 PLUGIN_SKILL_ROOTS = (
     ("byte-stack", BYTE_STACK_SKILLS),
@@ -356,13 +354,11 @@ GOLDEN_NEGATIVE_FIXTURES = (
 )
 
 
-def _load_assets_module():
-    spec = importlib.util.spec_from_file_location("bmode_assets", ASSETS_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load assets module from {ASSETS_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def run_assets(launch: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run `byte-stack assets` of the plugin that holds this launcher."""
+    return subprocess.run(
+        ["/bin/sh", str(launch), "byte-stack", "assets", *args], cwd=ROOT, capture_output=True, text=True, check=False
+    )
 
 
 def _openai_yaml_blocks_implicit(text: str) -> bool:
@@ -699,13 +695,15 @@ def load_byte_stack_routing_corpus(
             if meta.get("disable-model-invocation") is True:
                 user_only_ids.add(doc_id)
 
-    assets_mod = _load_assets_module()
-    playbooks_dir = skills_dir / "bmode/playbooks"
-    for playbook in sorted(playbooks_dir.glob("*.md")):
-        use_when = assets_mod.inspect_file(playbook, "playbooks").strip()
-        if not use_when:
+    listed = run_assets(skills_dir / "bmode/bin/launch.sh", "list-playbooks")
+    if listed.returncode != 0:
+        raise ValueError(listed.stderr)
+    rows = [line.split("\t") for line in listed.stdout.splitlines()]
+    triggers = {key: use_when.strip() for key, use_when, source in rows if source == "bundled"}
+    for playbook in sorted((skills_dir / "bmode/playbooks").glob("*.md")):
+        if not triggers.get(playbook.name):
             raise ValueError(f"missing trigger description in {playbook}")
-        docs[f"playbook:{playbook.name}"] = use_when
+        docs[f"playbook:{playbook.name}"] = triggers[playbook.name]
     return docs, user_only_ids
 
 
@@ -1390,9 +1388,6 @@ class Tier2RoutingTests(unittest.TestCase):
         for fixture in GOLDEN_POSITIVE_FIXTURES:
             self.assertEqual(self.index.rank(fixture.query)[:5], second.rank(fixture.query)[:5])
 
-        this_file = Path(__file__).resolve()
-        ast.parse(this_file.read_text(encoding="utf-8"), filename=str(this_file), feature_version=(3, 9))
-
 
 class UntrustedContentRoutingTests(unittest.TestCase):
     def test_untrusted_content_lives_as_reference_and_visual_parity_links_it(self):
@@ -1590,17 +1585,16 @@ class ReviewWordsTests(unittest.TestCase):
 
 class PlaybookMetadataTests(unittest.TestCase):
     def test_bundled_playbooks_expand_strict_and_obey_metadata_invariants(self):
-        assets_mod = _load_assets_module()
         playbooks_dir = BYTE_STACK_SKILLS / "bmode/playbooks"
         for playbook in sorted(playbooks_dir.glob("*.md")):
             with self.subTest(playbook=playbook.name):
-                meta, _ = assets_mod.parse_frontmatter(playbook.read_text(encoding="utf-8"), playbook)
+                head = playbook.read_text(encoding="utf-8").split("---\n")[1]
+                meta = dict(line.split(": ", 1) for line in head.splitlines())
                 self.assertNotIn("use-when", meta, f"{playbook.name} must omit use-when from frontmatter")
 
-                skills = assets_mod.parse_skill_list(meta.get("skills", ""), "skills", playbook)
-                principles = assets_mod.parse_skill_list(meta.get("principles", ""), "principles", playbook)
-                companions = assets_mod.parse_skill_list(
-                    meta.get("optional-companions", ""), "optional-companions", playbook
+                skills, principles, companions = (
+                    [name.strip() for name in meta.get(field, "").split(",") if name.strip()]
+                    for field in ("skills", "principles", "optional-companions")
                 )
 
                 self.assertLessEqual(len(skills), 3, f"{playbook.name} declares {len(skills)} core skills (cap 3)")
@@ -1610,13 +1604,7 @@ class PlaybookMetadataTests(unittest.TestCase):
                         f"{playbook.name} must place {ref} in optional-companions",
                     )
 
-                proc = subprocess.run(
-                    [sys.executable, "-I", str(ASSETS_SCRIPT), "expand", "playbooks", playbook.stem, "--strict"],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = run_assets(LAUNCH, "expand", "playbooks", playbook.stem, "--strict")
                 self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
                 lines = proc.stdout.splitlines()
                 self.assertEqual(lines[0], f"bundled\t{playbook}")
@@ -1632,8 +1620,8 @@ class PlaybookMetadataTests(unittest.TestCase):
         text = BMODE_SKILL.read_text(encoding="utf-8")
         lines = text.splitlines()
         self.assertLessEqual(len(lines), 70)
-        self.assertIn('assets.py" expand playbooks "<key>"', text)
-        self.assertIn('assets.py" resolve <kind> "<key>"', text)
+        self.assertIn('bin/launch.sh" byte-stack assets expand playbooks "<key>"', text)
+        self.assertIn('bin/launch.sh" byte-stack assets resolve <kind> "<key>"', text)
 
 
 if __name__ == "__main__":

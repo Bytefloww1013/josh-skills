@@ -1,6 +1,6 @@
 """Run from any directory with python3 tests/test_byte_stack_pr_review_status.py.
 
-Covers bmode's scripts/pr_review_status.py: what blocks a merge (running or failed checks, requested changes, unresolved
+Covers byte-stack pr-review-status: what blocks a merge (running or failed checks, requested changes, unresolved
 threads, a draft or closed PR, a merge conflict), what it says to do next, what it prints to read (reviews on the head,
 comments since the head commit), and its exit codes. A fake `gh` on PATH answers with the PR given in FAKE_PR and records its
 arguments. With FAKE_FAIL it prints that text to stderr and fails, and with FAKE_HANG it never answers.
@@ -10,12 +10,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "plugins/byte-stack/skills/bmode/scripts/pr_review_status.py"
+COMMAND = ["/bin/sh", str(ROOT / "plugins/byte-stack/skills/bmode/bin/launch.sh"), "byte-stack", "pr-review-status"]
 HEAD = "a" * 40
 OLD = "b" * 40
 
@@ -107,7 +106,7 @@ class StatusTest(unittest.TestCase):
         reply = {"data": {"repository": {"pullRequest": pr}}}
         (self.tmp / "pr.json").write_text(json.dumps(reply), encoding="utf-8")
         argv = args or ("https://github.com/owner/repo/pull/7",)
-        result = subprocess.run([sys.executable, "-I", str(SCRIPT), *argv], env=self.env, capture_output=True,
+        result = subprocess.run([*COMMAND, *argv], env=self.env, capture_output=True,
                                 text=True)
         if code is not None:
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
@@ -151,12 +150,11 @@ class ClearTests(StatusTest):
         pr["comments"]["pageInfo"]["hasPreviousPage"] = True
         self.assertIn("after the head", self.run_status(pr, code=0).stdout)
 
-    def test_a_character_the_output_encoding_lacks_does_not_fail(self):
+    def test_a_character_the_locale_lacks_does_not_fail(self):
         pr = pull_request()
-        pr["comments"]["nodes"][1]["body"] = "caf\u00e9 \ud83d"
+        pr["comments"]["nodes"][1]["body"] = "caf\u00e9 \U0001f642"
         (self.tmp / "pr.json").write_text(json.dumps({"data": {"repository": {"pullRequest": pr}}}), encoding="utf-8")
-        result = subprocess.run([sys.executable, str(SCRIPT), "https://github.com/owner/repo/pull/7"],
-                                env={**self.env, "PYTHONIOENCODING": "ascii"}, capture_output=True)
+        result = subprocess.run([*COMMAND, "https://github.com/owner/repo/pull/7"], env={**self.env, "LC_ALL": "C"}, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

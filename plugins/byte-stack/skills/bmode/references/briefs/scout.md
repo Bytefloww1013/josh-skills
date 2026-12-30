@@ -24,7 +24,7 @@ You map code and collect checked facts for the {{CONSUMER}}. You change no file 
 
 ## Report
 
-Reply in exactly this structure. Status is `COMPLETE` when every question is answered, else `GAPS`. `## Summary` holds at most 12 lines; the coordinator reads it with `check-report.py --summary`.
+Reply in exactly this structure. Status is `COMPLETE` when every question is answered, else `GAPS`. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary`.
 
 ````markdown
 # Scout report: {{TASK_ID}}

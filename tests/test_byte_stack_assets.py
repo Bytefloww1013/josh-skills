@@ -1,20 +1,19 @@
 """Run from any directory with python3 tests/test_byte_stack_assets.py."""
 import concurrent.futures
-import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "plugins/byte-stack/skills"
-INIT = SKILLS / "init/scripts/init.py"
+LAUNCH = SKILLS / "bmode/bin/launch.sh"
+INIT = ["/bin/sh", str(LAUNCH), "byte-stack", "init"]
 
 
 def setUpModule():
@@ -26,6 +25,8 @@ def setUpModule():
 
 
 class AssetTests(unittest.TestCase):
+    maxDiff = None
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -38,7 +39,7 @@ class AssetTests(unittest.TestCase):
         # A selective skill installation cannot reach other plugin files.
         self.bundle = self.temp / "skills/bmode"
         shutil.copytree(SKILLS / "bmode", self.bundle)
-        self.resolver = self.bundle / "scripts/assets.py"
+        self.resolver = self.bundle / "bin/launch.sh"
 
     def run_command(self, args, cwd, code=0, env=None):
         result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env={**os.environ, **(env or {})})
@@ -46,7 +47,7 @@ class AssetTests(unittest.TestCase):
         return result.stdout if code == 0 else result.stderr
 
     def assets(self, *args, cwd=None, code=0, env=None):
-        return self.run_command([sys.executable, "-I", self.resolver, *args], cwd or self.nested, code, env)
+        return self.run_command(["/bin/sh", self.resolver, "byte-stack", "assets", *args], cwd or self.nested, code, env)
 
     def snapshot(self):
         return {p.relative_to(self.local): (p.stat().st_mode, p.stat().st_mtime_ns,
@@ -59,22 +60,22 @@ class AssetTests(unittest.TestCase):
         owned.write_text("#!/bin/sh\nexit 0\n")
         owned.chmod(0o751)
         before = self.snapshot()[owned.relative_to(self.local)]
-        self.run_command([sys.executable, INIT], self.nested)
+        self.run_command(INIT, self.nested)
         self.assertEqual({p.name for p in self.local.iterdir()},
                          {"scripts", "playbooks", "references", "workflows"})
         after = self.snapshot()
         self.assertEqual(before, after[owned.relative_to(self.local)])
-        self.assertIn("Already initialized", self.run_command([sys.executable, INIT], self.repo))
+        self.assertIn("Already initialized", self.run_command(INIT, self.repo))
         self.assertEqual(after, self.snapshot())
 
     def test_init_conflict_and_concurrent_retry(self):
         self.local.mkdir()
         (self.local / "scripts").symlink_to(self.temp, target_is_directory=True)
-        self.run_command([sys.executable, INIT], self.repo, 1)
+        self.run_command(INIT, self.repo, 2)
         self.assertEqual([p.name for p in self.local.iterdir()], ["scripts"])
         (self.local / "scripts").unlink()
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            list(pool.map(lambda _: self.run_command([sys.executable, INIT], self.repo), range(2)))
+            list(pool.map(lambda _: self.run_command(INIT, self.repo), range(2)))
         self.assertEqual(len(list(self.local.glob("*/.gitkeep"))), 4)
 
     def test_local_bundle_custom_and_malformed(self):
@@ -126,7 +127,7 @@ class AssetTests(unittest.TestCase):
 
     def listing(self, *args):
         """Run a command that must exit 0 and return its (stdout lines, stderr lines)."""
-        result = subprocess.run([sys.executable, "-I", self.resolver, *args], cwd=self.nested, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(["/bin/sh", self.resolver, "byte-stack", "assets", *args], cwd=self.nested, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines(), result.stderr.splitlines()
 
@@ -160,10 +161,11 @@ class AssetTests(unittest.TestCase):
                     f"{prefix}empty.md: empty asset",
                     f"{prefix}open.md: unterminated frontmatter",
                     f"{prefix}sub/two.md: conflicting trigger descriptions",
-                    f"{prefix}latin.md: 'utf-8' codec can't decode byte 0xff in position 10: invalid start byte",
+                    f"{prefix}latin.md: file is not valid UTF-8",
                     f"{prefix}link.md: symlink in asset path",
-                    f"{prefix}bad:name.md: invalid asset key",
-                    f"{prefix}new\\nline.md: invalid asset key",
+                    # A name that is not a valid key is not printed.
+                    "warning: skipped a file: invalid asset key",
+                    "warning: skipped a file: invalid asset key",
                     f"{prefix}pipe.md: expected regular file",
                 ]))
         # resolve still works for a good key, and still refuses an unknown key with the broken file's error.
@@ -171,7 +173,7 @@ class AssetTests(unittest.TestCase):
         for name in ("bad:name.md", "new\nline.md", "latin.md", "link.md", "open.md", "pipe.md", "empty.md", "sub/two.md"):
             (d / name).unlink()
         self.assertEqual(self.assets("resolve", "playbooks", "no-trigger"), f"repo\t{d / 'no-trigger.md'}\n")
-        self.assertIn(f"missing 'Use when: ' description: {d / 'no-trigger.md'}", self.assets("resolve", "playbooks", "missing", code=2))
+        self.assertIn("missing 'Use when: ' description", self.assets("resolve", "playbooks", "missing", code=2))
 
     def test_resolve_names_an_unknown_key_beside_a_fault_of_a_name_or_a_folder(self):
         def closed_folder(path):
@@ -192,7 +194,7 @@ class AssetTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 make(path)
                 self.assertEqual(len(self.listing("list", kind)[1]), 1)
-                self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                self.assertIn(f"unknown {kind} key. Available: ", self.assets("resolve", kind, "missing.md", code=1))
                 if path.is_dir():
                     path.chmod(0o700)
                 shutil.rmtree(self.local)
@@ -207,7 +209,7 @@ class AssetTests(unittest.TestCase):
                     (folder / "mine.md").write_text("Use when: the folder is closed.\n")
                     folder.chmod(mode)
                     self.addCleanup(lambda folder=folder: folder.exists() and folder.chmod(0o700))
-                    self.assertIn(f"unknown {kind} key: missing.md. Available: ", self.assets("resolve", kind, "missing.md", code=1))
+                    self.assertIn(f"unknown {kind} key. Available: ", self.assets("resolve", kind, "missing.md", code=1))
                     self.assertEqual(self.assets("resolve", kind, "mine.md"), f"repo\t{folder / 'mine.md'}\n")
                     self.assertEqual(self.listing("list", kind)[1], [f"warning: skipped .byte-stack/{kind}: Permission denied"])
                     folder.chmod(0o700)
@@ -217,7 +219,7 @@ class AssetTests(unittest.TestCase):
         path = self.local / "references/bad:name.md"
         path.parent.mkdir(parents=True)
         path.write_text("")
-        self.assertIn("empty asset: ", self.assets("resolve", "references", "missing.md", code=2))
+        self.assertIn("empty asset", self.assets("resolve", "references", "missing.md", code=2))
 
     @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every folder")
     def test_list_keeps_the_bundled_files_when_the_repo_folder_is_closed(self):
@@ -256,7 +258,7 @@ class AssetTests(unittest.TestCase):
             ("playbooks", "investigation.md", empty_file, "investigation.md", "empty asset"),
             ("playbooks", "investigation.md", file_link, "investigation.md", "symlink in asset path"),
             ("playbooks", "investigation.md", Path.mkdir, "investigation.md", "expected regular file"),
-            ("references", "briefs", folder_link, "briefs/fill-brief.py", "symlink in asset path"),
+            ("references", "briefs", folder_link, "briefs/reviewer.md", "symlink in asset path"),
         ):
             with self.subTest(name=name, hide=hide.__name__):
                 bundled = self.listing("list", kind)[0]
@@ -281,7 +283,7 @@ class AssetTests(unittest.TestCase):
         self.assertEqual([line for line in listed if not line.startswith("briefs")],
                          [line for line in bundled if not line.startswith("briefs/")])
         self.assertEqual(self.assets("resolve", "references", "briefs"), f"repo\t{path}\n")
-        self.assertIn("expected directory", self.assets("resolve", "references", "briefs/fill-brief.py", code=2))
+        self.assertIn("expected directory", self.assets("resolve", "references", "briefs/reviewer.md", code=2))
 
     def test_list_names_a_broken_bundled_file_and_an_owned_repo_file(self):
         (self.bundle / "playbooks/investigation.md").write_text("")
@@ -343,25 +345,26 @@ class AssetTests(unittest.TestCase):
 
     def test_reference_suffix_guards(self):
         for key in ("../subagents", "subagents/", ""):
-            self.assertEqual(self.assets("resolve", "references", key, code=2), f"invalid asset key: {key}\n")
+            self.assertEqual(self.assets("resolve", "references", key, code=2), "assets resolve: invalid asset key\n")
+        (self.bundle / "scripts").mkdir()
         (self.bundle / "scripts/other.md").write_text("Script")
         (self.bundle / "references/file.txt.md").write_text("Reference")
         for kind, key in (("references", "subagents.md.md"), ("references", "file.txt"),
                           ("references", "other"), ("scripts", "other")):
             self.assertTrue(self.assets("resolve", kind, key, code=1).startswith(
-                f"unknown {kind} key: {key}. Available: "))
+                f"unknown {kind} key. Available: "))
         link = self.bundle / "references/linked.md"
         link.symlink_to(self.temp / "outside")
         for key in ("linked.md", "linked"):
-            self.assertEqual(self.assets("resolve", "references", key, code=2), f"symlink in asset path: {link}\n")
+            self.assertEqual(self.assets("resolve", "references", key, code=2), "assets resolve: symlink in asset path\n")
         # A symlinked exact key is refused, not skipped in favour of its regular <key>.md.
         exact_link = self.bundle / "references/pair"
         (self.bundle / "references/pair.md").write_text("Reference")
         exact_link.symlink_to(self.temp / "outside")
-        self.assertEqual(self.assets("resolve", "references", "pair", code=2), f"symlink in asset path: {exact_link}\n")
+        self.assertEqual(self.assets("resolve", "references", "pair", code=2), "assets resolve: symlink in asset path\n")
 
     def test_script_workflow_helper_and_unsafe_keys(self):
-        self.run_command([sys.executable, INIT], self.nested)
+        self.run_command(INIT, self.nested)
         for kind, key in [("scripts", "check.py"), ("workflows", "release.md")]:
             path = self.local / kind / key
             path.write_text("raise RuntimeError('probe was executed')")
@@ -389,7 +392,7 @@ class AssetTests(unittest.TestCase):
         path.write_text("Main checkout only.")
         self.assertIn("bundled\t", self.assets("resolve", "playbooks", path.name, cwd=linked))
         self.assertIn("bundled\t", self.assets("resolve", "playbooks", path.name, cwd=self.temp))
-        self.assertIn("Git worktree", self.run_command([sys.executable, INIT], self.temp, 1))
+        self.assertIn("Git worktree", self.run_command(INIT, self.temp, 2))
         self.assertFalse((self.temp / ".byte-stack").exists())
 
     def test_inherited_git_variables_do_not_change_the_worktree(self):
@@ -437,14 +440,14 @@ class AssetTests(unittest.TestCase):
             "````markdown\n**Verdict:** PASS | REVISE\n## Local evidence\n\n````\n")
         data = self.temp / "values.json"
         data.write_text(json.dumps({"TASK_ID": "fixture", "RUN_DIR": str(self.temp)}))
-        output = self.run_command([sys.executable, "-I", briefs / "fill-brief.py", "reviewer",
+        output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", "reviewer",
                                    "--values", data], self.nested)
         self.assertIn("# Review fixture", output)
         self.assertIn("## Local evidence", output)
         report = self.temp / "report.md"
-        report.write_text("**Verdict:** PASS\n## Local evidence\nReviewed local override.")
+        report.write_text("**Verdict:** PASS\n## Local evidence\nReviewed the local override at `a.py:1`.")
         self.assertIn("PASS", self.run_command(
-            [sys.executable, "-I", briefs / "check-report.py", "reviewer", report], self.nested))
+            ["/bin/sh", self.resolver, "byte-stack", "check-report", "reviewer", report], self.nested))
 
     def test_bundled_reviewer_brief_applies_the_repo_coding_standards(self):
         brief = (SKILLS / "bmode/references/briefs/reviewer.md").read_text(encoding="utf-8")
@@ -458,7 +461,7 @@ class AssetTests(unittest.TestCase):
         data = self.temp / "values.json"
         data.write_text(json.dumps({"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "REPO_ROOT": str(self.repo), "BASE": "base",
                                      "HEAD": "head", "GOAL": "goal", "ISSUE": "none", "EXTRA_CONSTRAINTS": "none"}))
-        output = self.run_command([sys.executable, "-I", self.bundle / "references/briefs/fill-brief.py", "reviewer",
+        output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", "reviewer",
                                    "--values", data], self.nested)
         for name in standards:
             self.assertIn(name, output)
@@ -490,19 +493,19 @@ class AssetTests(unittest.TestCase):
             with self.subTest(role=role):
                 data = self.temp / f"{role}.json"
                 data.write_text(json.dumps({**common, **values}))
-                output = self.run_command([sys.executable, "-I", self.bundle / "references/briefs/fill-brief.py", role,
+                output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", role,
                                            "--values", data], self.nested)
                 self.assertIn(rule, output)
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
 
     def test_report_summary_block_is_required_capped_and_printed(self):
-        check = self.bundle / "references/briefs/check-report.py"
+        check = ["/bin/sh", self.resolver, "byte-stack", "check-report"]
         for role in ("reviewer", "scout", "implementor", "gen-issue-decider"):
             with self.subTest(role=role):
                 text = (self.bundle / f"references/briefs/{role}.md").read_text(encoding="utf-8")
                 self.assertIn("\n## Summary\n", text.split("````markdown", 1)[1])
-        head = "# Review report: fixture\n\n**Verdict:** PASS\n\nReady.\n\n"
+        head = "# Review report: fixture\n\n**Verdict:** PASS\n\nReady, see `a.py:1`.\n\n"
         rest = "".join(f"## {h}\n\nNo findings.\n\n" for h in ("1. Fit with the repo", "2. Findings, most urgent first", "3. Checks run", "4. Hand-offs", "5. Gaps"))
         report = self.temp / "report.md"
 
@@ -510,7 +513,7 @@ class AssetTests(unittest.TestCase):
             if summary_lines is not None or not args or args[0] != "--summary":
                 block = "## Summary\n\n" + "".join(f"- line {n}\n" for n in range(summary_lines)) + "\n" if summary_lines else ""
                 report.write_text(head + block + rest)
-            result = subprocess.run([sys.executable, "-I", check, *args, report], cwd=self.nested, capture_output=True, text=True)
+            result = subprocess.run([*check, *args, report], cwd=self.nested, capture_output=True, text=True)
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
             return result.stdout
 
@@ -530,20 +533,12 @@ class AssetTests(unittest.TestCase):
                 report.write_text(head + block + rest)
                 reason = "no ## Summary block" if problem.startswith("missing") else problem
                 for args, says in ((["reviewer"], problem), (["--summary"], reason)):
-                    result = subprocess.run([sys.executable, "-I", check, *args, report], cwd=self.nested, capture_output=True, text=True)
+                    result = subprocess.run([*check, *args, report], cwd=self.nested, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(says, result.stdout)
 
     def test_summary_block_finds_the_block_or_says_why_not(self):
-        def load(name, path):
-            spec = importlib.util.spec_from_file_location(name, path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-
-        saved = list(sys.path)
-        self.addCleanup(setattr, sys, "path", saved)
-        checker = load("check_report_under_test", self.bundle / "references/briefs/check-report.py")
+        report = self.temp / "report.md"
         tail = "\n## 1. Fit\n\nNo findings.\n"
         fixtures = {
             "exact": ("# R\n\n## Summary\n\n- a\n- b\n" + tail, (3, 6)),
@@ -558,7 +553,15 @@ class AssetTests(unittest.TestCase):
         for label, (text, expected) in fixtures.items():
             with self.subTest(label=label):
                 lines = text.splitlines()
-                self.assertEqual(checker.summary_block(lines), expected)
+                report.write_text(text, encoding="utf-8")
+                result = subprocess.run(["/bin/sh", self.resolver, "byte-stack", "check-report", "--summary", report],
+                                        cwd=self.nested, capture_output=True, text=True)
+                if isinstance(expected, str):
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(expected, result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), lines[expected[0] - 1:expected[1]])
 
     def test_resolve_and_override_untrusted_content_reference(self):
         out = self.assets("resolve", "references", "untrusted-content.md").strip()
@@ -617,11 +620,12 @@ class DriftAndPinTests(unittest.TestCase):
         (skill_root / "playbooks" / "shipping.md").write_text(
             f"# Shipping\n\nUse when: Land an approved change.\n\n{shipping_text}", encoding="utf-8"
         )
-        pr_script = skill_root / "scripts" / "pr_review_status.py"
+        pr_script = skill_root / "scripts" / "pr_check.sh"
         if not include_pr_check and pr_script.exists():
             pr_script.unlink()
         elif include_pr_check and not pr_script.exists():
-            pr_script.write_text("print('ok')\n", encoding="utf-8")
+            pr_script.parent.mkdir(exist_ok=True)
+            pr_script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
         if orphaned:
             (plugin_root / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
         return plugin_root, skill_root
@@ -646,7 +650,7 @@ class DriftAndPinTests(unittest.TestCase):
 
     def run_assets(self, resolver, *args, cwd=None, code=0, env=None):
         result = subprocess.run(
-            [sys.executable, "-I", str(resolver), *args],
+            ["/bin/sh", str(resolver), "byte-stack", "assets", *args],
             cwd=cwd or self.run_dir,
             env=env or self.base_env,
             capture_output=True,
@@ -669,8 +673,7 @@ class DriftAndPinTests(unittest.TestCase):
             "OWNED_FILES": "tests",
             "EXTRA_CONSTRAINTS": "none",
         }), encoding="utf-8")
-        fill = skill / "references/briefs/fill-brief.py"
-        result = subprocess.run([sys.executable, "-I", str(fill), "implementor", "--values", str(values)],
+        result = subprocess.run(["/bin/sh", str(skill / "bin/launch.sh"), "byte-stack", "fill-brief", "implementor", "--values", str(values)],
                                 cwd=checkout, env=self.base_env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return run_dir / "brief.md"
@@ -678,21 +681,21 @@ class DriftAndPinTests(unittest.TestCase):
     def test_root_matches_loaded_install(self):
         plugin, skill = self.make_plugin_root(self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack", "1.0.0")
         self.write_claude_registry(plugin, "1.0.0", "abc123")
-        resolver = skill / "scripts/assets.py"
+        resolver = skill / "bin/launch.sh"
         args = ("--cwd", self.temp)
         report, _ = self.run_assets(resolver, *args, "check", "--project", self.run_dir, "--json")
         root = json.loads(report)["loaded"]["root"]
         self.assertEqual(self.run_assets(resolver, *args, "root", "--project", self.run_dir), (root + "\n", ""))
 
     def test_root_default_owner_and_refusals(self):
-        resolver = SKILLS / "bmode/scripts/assets.py"
+        resolver = SKILLS / "bmode/bin/launch.sh"
         self.assertEqual(self.run_assets(resolver, "root"), (str((SKILLS / "bmode").resolve()) + "\n", ""))
         # A symlinked SKILL.md is not an installed skill, as in check.
         linked = self.temp / "linked-skill"
         linked.mkdir()
         (linked / "SKILL.md").symlink_to(SKILLS / "bmode/SKILL.md")
         self.assertEqual(self.run_assets(resolver, "--owner", linked, "root", code=2),
-                         ("", "missing installed skill for --owner\n"))
+                         ("", "assets root: missing installed skill for --owner\n"))
         # Other commands still accept that owner, as before root existed.
         self.assertEqual(self.run_assets(resolver, "--owner", linked, "list-playbooks"), ("", ""))
         # A root that cannot be printed on one line is refused with fixed text.
@@ -700,11 +703,11 @@ class DriftAndPinTests(unittest.TestCase):
         odd.mkdir()
         (odd / "SKILL.md").write_text("---\nname: odd\n---\n")
         self.assertEqual(self.run_assets(resolver, "--owner", odd, "root", code=2),
-                         ("", "cannot print skill directory on one line\n"))
+                         ("", "assets root: cannot print skill directory on one line\n"))
 
     def test_root_missing_owner(self):
-        self.assertEqual(self.run_assets(SKILLS / "bmode/scripts/assets.py", "--owner", self.temp / "private",
-                                         "root", code=2), ("", "missing installed skill for --owner\n"))
+        self.assertEqual(self.run_assets(SKILLS / "bmode/bin/launch.sh", "--owner", self.temp / "private",
+                                         "root", code=2), ("", "assets root: missing installed skill for --owner\n"))
 
     def test_incident_replay_detects_drift_added_script_and_pinned_helpers(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
@@ -712,22 +715,22 @@ class DriftAndPinTests(unittest.TestCase):
             cache_base, "ba7edf0e1622", shipping_text="Merge when checks pass.\n", include_pr_check=False, orphaned=True
         )
         new_plugin, new_skill = self.make_plugin_root(
-            cache_base, "171f80800625", shipping_text="Run scripts/pr_review_status.py before merge.\n", include_pr_check=True
+            cache_base, "171f80800625", shipping_text="Run scripts/pr_check.sh before merge.\n", include_pr_check=True
         )
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
 
         # Three pinned helpers matching the 2026-12-04 incident layout.
-        (self.run_dir / "prep.sh").write_text(f"#!/bin/sh\nASSETS='{old_skill}/scripts/assets.py'\n", encoding="utf-8")
-        (self.run_dir / "rev.sh").write_text(f"#!/bin/sh\n# review\npython3 '{old_skill}/scripts/assets.py' list-playbooks\n", encoding="utf-8")
+        (self.run_dir / "prep.sh").write_text(f"#!/bin/sh\nLAUNCH='{old_skill}/bin/launch.sh'\n", encoding="utf-8")
+        (self.run_dir / "rev.sh").write_text(f"#!/bin/sh\n# review\nsh '{old_skill}/bin/launch.sh' byte-stack assets list-playbooks\n", encoding="utf-8")
         (self.run_dir / "fix.sh").write_text(f"#!/bin/sh\nset -e\n# fix\nROOT={old_plugin}\n", encoding="utf-8")
 
-        out, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", code=1)
+        out, _ = self.run_assets(old_skill / "bin/launch.sh", "check", code=1)
         self.assertIn("changed: playbooks/shipping.md", out)
-        self.assertIn("added: scripts/pr_review_status.py", out)
+        self.assertIn("added: scripts/pr_check.sh", out)
         self.assertIn("orphaned:", out)
 
         raw_json, _ = self.run_assets(
-            old_skill / "scripts" / "assets.py", "check", "--scan", str(self.run_dir), "--json", code=1
+            old_skill / "bin/launch.sh", "check", "--scan", str(self.run_dir), "--json", code=1
         )
         data = json.loads(raw_json)
         self.assertEqual(data["status"], "drift")
@@ -735,7 +738,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(data["loaded"]["version"], "ba7edf0e1622")
         self.assertEqual(len(data["drifts"]), 1)
         self.assertIn("playbooks/shipping.md", data["drifts"][0]["changed"])
-        self.assertIn("scripts/pr_review_status.py", data["drifts"][0]["added"])
+        self.assertIn("scripts/pr_check.sh", data["drifts"][0]["added"])
         self.assertEqual(data["drifts"][0]["version"], "171f80800625")
 
         pinned_by_name = {(Path(hit["path"]).name, hit["line"]) for hit in data["pinned_paths"]}
@@ -744,10 +747,10 @@ class DriftAndPinTests(unittest.TestCase):
         # Unchanged fixture (loaded == installed == new root, no pinned scripts) exits 0.
         clean_dir = self.temp / "clean-run"
         clean_dir.mkdir()
-        (clean_dir / "notes.md").write_text("Use assets.py, not plugins/cache/<marketplace>/<plugin>/<version>/.\n", encoding="utf-8")
-        ok_out, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--scan", str(clean_dir), code=0)
+        (clean_dir / "notes.md").write_text("Use byte-stack assets, not plugins/cache/<marketplace>/<plugin>/<version>/.\n", encoding="utf-8")
+        ok_out, _ = self.run_assets(new_skill / "bin/launch.sh", "check", "--scan", str(clean_dir), code=0)
         self.assertIn("ok:", ok_out)
-        ok_json, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--scan", str(clean_dir), "--json", code=0)
+        ok_json, _ = self.run_assets(new_skill / "bin/launch.sh", "check", "--scan", str(clean_dir), "--json", code=0)
         self.assertEqual(json.loads(ok_json)["status"], "ok")
 
     def test_record_watches_external_rules_and_survives_old_root_cleanup(self):
@@ -764,7 +767,7 @@ class DriftAndPinTests(unittest.TestCase):
         manifest = self.run_dir / "manifest.json"
 
         self.run_assets(
-            old_skill / "scripts" / "assets.py",
+            old_skill / "bin/launch.sh",
             "record",
             "--out",
             str(manifest),
@@ -778,20 +781,20 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(recorded["plugin_version"], "ba7edf0e1622")
         self.assertIn("SKILL.md", recorded["files"])
         self.assertIn("playbooks/shipping.md", recorded["files"])
-        self.assertIn("scripts/assets.py", recorded["files"])
+        self.assertIn("references/claims.md", recorded["files"])
 
         # Manifest lives in run_dir and holds loaded_root, yet check skips its own manifest and exits 0.
-        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=0)
+        self.run_assets(old_skill / "bin/launch.sh", "check", "--manifest", str(manifest), code=0)
 
         # Modifying a watched rule file triggers exit 1 and names that file.
         agents_md.write_text("Rule v2\n", encoding="utf-8")
-        raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        raw, _ = self.run_assets(old_skill / "bin/launch.sh", "check", "--manifest", str(manifest), "--json", code=1)
         data = json.loads(raw)
         self.assertEqual(data["watched"], [{"path": str(agents_md), "status": "changed"}])
 
         # Removing a watched rule file reports it as removed.
         standards_md.unlink()
-        raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        raw, _ = self.run_assets(old_skill / "bin/launch.sh", "check", "--manifest", str(manifest), "--json", code=1)
         data = json.loads(raw)
         self.assertEqual(
             data["watched"],
@@ -807,11 +810,11 @@ class DriftAndPinTests(unittest.TestCase):
         )
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
         shutil.rmtree(old_plugin)
-        raw, _ = self.run_assets(new_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        raw, _ = self.run_assets(new_skill / "bin/launch.sh", "check", "--manifest", str(manifest), "--json", code=1)
         data = json.loads(raw)
         self.assertTrue(data["loaded"]["missing"])
         self.assertIn("playbooks/shipping.md", data["drifts"][0]["changed"])
-        self.assertIn("scripts/pr_review_status.py", data["drifts"][0]["added"])
+        self.assertIn("scripts/pr_check.sh", data["drifts"][0]["added"])
 
     def test_identical_different_install_path_is_clean_unless_orphaned_and_codex_drift_detected(self):
         claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
@@ -821,17 +824,17 @@ class DriftAndPinTests(unittest.TestCase):
         x_plugin, x_skill = self.make_plugin_root(codex_cache, "2.3.0", shipping_text="Same.\n", include_pr_check=True)
 
         # Identical bmode files across Claude and Codex with no orphan marker -> clean (exit 0).
-        self.run_assets(c_skill / "scripts" / "assets.py", "check", code=0)
+        self.run_assets(c_skill / "bin/launch.sh", "check", code=0)
 
         # Adding .orphaned_at to loaded root -> drift (exit 1) even when bmode files match.
         (c_plugin / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
-        raw, _ = self.run_assets(c_skill / "scripts" / "assets.py", "check", "--json", code=1)
+        raw, _ = self.run_assets(c_skill / "bin/launch.sh", "check", "--json", code=1)
         self.assertTrue(json.loads(raw)["loaded"]["orphaned"])
         (c_plugin / ".orphaned_at").unlink()
 
         # Changing Codex's copy triggers drift from Codex discovery.
         (x_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nUpdated in Codex.\n", encoding="utf-8")
-        raw, _ = self.run_assets(c_skill / "scripts" / "assets.py", "check", "--json", code=1)
+        raw, _ = self.run_assets(c_skill / "bin/launch.sh", "check", "--json", code=1)
         data = json.loads(raw)
         self.assertEqual(data["drifts"][0]["source"], "codex")
         self.assertEqual(data["drifts"][0]["version"], "2.3.0")
@@ -849,14 +852,14 @@ class DriftAndPinTests(unittest.TestCase):
         shutil.copytree(SKILLS / "bmode", src_skill)
         (src_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nLocal edit.\n", encoding="utf-8")
 
-        raw, _ = self.run_assets(src_skill / "scripts" / "assets.py", "check", "--json", code=0)
+        raw, _ = self.run_assets(src_skill / "bin/launch.sh", "check", "--json", code=0)
         self.assertTrue(json.loads(raw)["loaded"]["source_checkout"])
 
         manifest = self.run_dir / "source-manifest.json"
-        self.run_assets(src_skill / "scripts" / "assets.py", "record", "--out", str(manifest), code=0)
-        self.run_assets(src_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=0)
+        self.run_assets(src_skill / "bin/launch.sh", "record", "--out", str(manifest), code=0)
+        self.run_assets(src_skill / "bin/launch.sh", "check", "--manifest", str(manifest), code=0)
         (src_skill / "playbooks" / "shipping.md").write_text("# Shipping\n\nUse when: Land.\n\nEdited again.\n", encoding="utf-8")
-        raw, _ = self.run_assets(src_skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        raw, _ = self.run_assets(src_skill / "bin/launch.sh", "check", "--manifest", str(manifest), "--json", code=1)
         self.assertIn("playbooks/shipping.md", json.loads(raw)["drifts"][0]["changed"])
 
     def test_source_checkout_commit_ignores_inherited_git_dir(self):
@@ -871,7 +874,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertNotEqual(heads["source"], heads["other"])
         skill = self.temp / "source/plugins/byte-stack/skills/bmode"
         shutil.copytree(SKILLS / "bmode", skill)
-        raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--json",
+        raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--json",
                                  env={**self.base_env, "GIT_DIR": str(self.temp / "other/.git")})
         loaded = json.loads(raw)["loaded"]
         self.assertTrue(loaded["source_checkout"])
@@ -886,7 +889,7 @@ class DriftAndPinTests(unittest.TestCase):
 
         # Corrupt JSON exits 2.
         reg_path.write_text("{corrupt", encoding="utf-8")
-        self.run_assets(old_skill / "scripts" / "assets.py", "check", code=2)
+        self.run_assets(old_skill / "bin/launch.sh", "check", code=2)
 
         # Unreadable file falls back to `claude plugin list --json`.
         reg_path.write_text("{}", encoding="utf-8")
@@ -909,18 +912,19 @@ class DriftAndPinTests(unittest.TestCase):
 
         if os.geteuid() != 0:
             env_with_fake = {**self.base_env, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
-            raw, _ = self.run_assets(old_skill / "scripts" / "assets.py", "check", "--json", code=1, env=env_with_fake)
+            raw, _ = self.run_assets(old_skill / "bin/launch.sh", "check", "--json", code=1, env=env_with_fake)
             self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
 
             env_no_claude = {**self.base_env, "PATH": str(self.temp / "empty-bin")}
             (self.temp / "empty-bin").mkdir(exist_ok=True)
-            self.run_assets(old_skill / "scripts" / "assets.py", "check", code=2, env=env_no_claude)
+            (self.temp / "empty-bin/uname").symlink_to(shutil.which("uname"))  # launch.sh needs it
+            self.run_assets(old_skill / "bin/launch.sh", "check", code=2, env=env_no_claude)
 
         # Missing manifest / missing scan path exits 2.
         reg_path.chmod(0o600)
         reg_path.unlink()
-        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--manifest", str(self.temp / "missing.json"), code=2)
-        self.run_assets(old_skill / "scripts" / "assets.py", "check", "--scan", str(self.temp / "missing-dir"), code=2)
+        self.run_assets(old_skill / "bin/launch.sh", "check", "--manifest", str(self.temp / "missing.json"), code=2)
+        self.run_assets(old_skill / "bin/launch.sh", "check", "--scan", str(self.temp / "missing-dir"), code=2)
 
     def test_filled_implementor_brief_passes_scan_without_pinned_path(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
@@ -940,7 +944,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertIn(playbook.split("---", 2)[2].strip(), brief_text)
         self.assertIn("Skills: `how`, `blast-radius`, `unslop`", brief_text)
         self.assertIn("Principles: `principle-fix-root-causes`", brief_text)
-        raw, _ = self.run_assets(skill / "scripts/assets.py", "check", "--scan", str(run_dir), "--json")
+        raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(run_dir), "--json")
         self.assertEqual(json.loads(raw)["pinned_paths"], [])
 
     def test_filled_implementor_brief_uses_repo_local_playbook_override(self):
@@ -967,21 +971,21 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertIn("Skills: `how`", brief_text)
         self.assertIn("Principles: `principle-fix-root-causes`", brief_text)
 
-    def test_saved_check_log_is_scanned_only_when_named(self):
+    def test_a_saved_check_log_in_the_run_folder_is_reported(self):
         cache = self.codex_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         _, skill = self.make_plugin_root(cache, "2.4.0")
-        resolver = skill / "scripts" / "assets.py"
+        resolver = skill / "bin/launch.sh"
         self.run_assets(resolver, "record", "--out", "manifest.json")
         check = (resolver, "check", "--manifest", "manifest.json")
         output, _ = self.run_assets(*check)
         log = self.run_dir / "check.log"
         log.write_text(output, encoding="utf-8")
-        self.run_assets(*check)
-        self.run_assets(*check, "--scan", ".")
-        raw, _ = self.run_assets(*check, "--scan", "check.log", "--json", code=1)
-        self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(log)])
+        for scan in ((), ("--scan", "."), ("--scan", "check.log")):
+            with self.subTest(scan=scan):
+                raw, _ = self.run_assets(*check, *scan, "--json", code=1)
+                self.assertEqual([Path(hit["path"]).name for hit in json.loads(raw)["pinned_paths"]], ["check.log"])
 
-    def test_scan_skips_symlinks_binaries_oversized_and_rejects_hostile_neighbours(self):
+    def test_scan_skips_symlinks_and_rejects_hostile_neighbours_of_any_type_and_size(self):
         cache_base = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         plugin, skill = self.make_plugin_root(cache_base, "171f80800625", shipping_text="Same.\n", include_pr_check=True)
         self.write_claude_registry(plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
@@ -999,20 +1003,26 @@ class DriftAndPinTests(unittest.TestCase):
             ]) + "\n",
             encoding="utf-8",
         )
-        # Symlink, binary file, and >1 MiB file are skipped.
+        # A symlink is skipped.
         outside = self.temp / "outside.sh"
         outside.write_text("X=plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n", encoding="utf-8")
         (scan_dir / "link.sh").symlink_to(outside)
         (scan_dir / "bin").mkdir()
         (scan_dir / "bin" / "link.log").symlink_to(outside)
-        (scan_dir / "blob.bin").write_bytes(b"\x00plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n")
-        (scan_dir / "huge.txt").write_text(("a" * (1024 * 1024 + 10)) + "\nplugins/cache/josh-skills/byte-stack/ba7edf0e1622/\n", encoding="utf-8")
 
-        self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), code=0)
+        self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(scan_dir), code=0)
 
-        (scan_dir / "brief.md.log").write_bytes(outside.read_bytes())
+        # A binary file and a file over 1 MiB are read to the end.
+        for name, data in (("blob.bin", b"\x00plugins/cache/josh-skills/byte-stack/ba7edf0e1622/skills/bmode\n"),
+                           ("huge.txt", b"a" * (1024 * 1024 + 10) + b"\n" + outside.read_bytes())):
+            with self.subTest(name=name):
+                (scan_dir / name).write_bytes(data)
+                raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(scan_dir), "--json", code=1)
+                self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(scan_dir / name)])
+                (scan_dir / name).unlink()
+
         (scan_dir / "sub" / "bin").mkdir(parents=True)
-        for name in ("brief.md", "brief.md.claims", "bin/helper.log", "sub/bin/helper.log", "executable.log",
+        for name in ("brief.md", "brief.md.claims", "brief.md.log", "bin/helper.log", "sub/bin/helper.log", "executable.log",
                      "group-exec.log", "x.log.sh", ".log", "..log", "upper.LOG"):
             with self.subTest(name=name):
                 path = scan_dir / name
@@ -1021,21 +1031,9 @@ class DriftAndPinTests(unittest.TestCase):
                     path.chmod(0o755)
                 if name == "group-exec.log":
                     path.chmod(0o610)
-                raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(scan_dir), "--json", code=1)
+                raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(scan_dir), "--json", code=1)
                 self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(path)])
                 path.unlink()
-
-        # A saved log is still skipped when an ancestor of the scan root is named bin,
-        # but a log inside a directly scanned bin/ folder is still scanned.
-        bin_run = self.temp / "bin" / "run"
-        bin_run.mkdir(parents=True)
-        (bin_run / "check.log").write_bytes(outside.read_bytes())
-        self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_run), code=0)
-        bin_dir = scan_dir / "bin"
-        (bin_dir / "helper.log").write_bytes(outside.read_bytes())
-        raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(bin_dir), "--json", code=1)
-        self.assertEqual([hit["path"] for hit in json.loads(raw)["pinned_paths"]], [str(bin_dir / "helper.log")])
-        (bin_dir / "helper.log").unlink()
 
         # Hostile neighbours of allowed forms must all be rejected (per CODING_STANDARDS.md).
         hostile_cases = [
@@ -1056,7 +1054,7 @@ class DriftAndPinTests(unittest.TestCase):
             with self.subTest(sample=sample):
                 case_file = self.temp / f"hostile-{idx}.sh"
                 case_file.write_text(f"echo {sample}\n", encoding="utf-8")
-                raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(case_file), "--json", code=1)
+                raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(case_file), "--json", code=1)
                 data = json.loads(raw)
                 self.assertEqual(len(data["pinned_paths"]), 1, sample)
                 self.assertEqual(data["pinned_paths"][0]["line"], 1)
@@ -1068,7 +1066,7 @@ class DriftAndPinTests(unittest.TestCase):
         c_old, _ = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
         self.write_claude_registry(c_old, "ba7edf0e1622", "ba7edf0e16220000000000000000000000000000")
         _, x_skill = self.make_plugin_root(codex_cache, "2.4.0", shipping_text="New.\n", include_pr_check=True)
-        resolver = x_skill / "scripts" / "assets.py"
+        resolver = x_skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
 
         # Unrecorded, the older Claude copy is drift; once recorded at run start it is reported but not new.
@@ -1100,42 +1098,43 @@ class DriftAndPinTests(unittest.TestCase):
         self.assertEqual(json.loads(raw)["drifts"][0]["version"], "171f80800625")
 
         # Recovery as documented. The old Claude session cannot re-record: the current install replaced
-        # its root, so record exits 1; after re-reading the files, the new root's assets.py records it.
+        # its root, so record exits 1; after re-reading the files, the new root's program records it.
         (c_old / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
-        old_resolver = c_old / "skills" / "bmode" / "scripts" / "assets.py"
+        old_resolver = c_old / "skills" / "bmode" / "bin/launch.sh"
         self.run_assets(old_resolver, "record", "--out", str(manifest), code=1)
-        self.run_assets(c_new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(c_new_skill / "bin/launch.sh", "record", "--out", str(manifest))
         self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
 
     def test_record_refuses_a_root_the_current_install_already_replaced(self):
         claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n", include_pr_check=True)
-        new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n")
+        new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n",
+                                                      include_pr_check=True)
         # The update changes the merge gate: the new review check blocks where the old one passed.
-        (old_skill / "scripts" / "pr_review_status.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
-        (new_skill / "scripts" / "pr_review_status.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+        (old_skill / "scripts/pr_check.sh").write_text("exit 0\n", encoding="utf-8")
+        (new_skill / "scripts/pr_check.sh").write_text("exit 1\n", encoding="utf-8")
         # The registry already points at the replacement before the run records, and the old root has no marker.
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
-        resolver = old_skill / "scripts" / "assets.py"
+        resolver = old_skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
 
         self.run_assets(resolver, "check", code=1)
         out, err = self.run_assets(resolver, "record", "--out", str(manifest), code=1)
         self.assertIn("changed: playbooks/shipping.md", out)
-        self.assertIn("changed: scripts/pr_review_status.py", out)
-        self.assertIn("new root's scripts/assets.py", err)
+        self.assertIn("changed: scripts/pr_check.sh", out)
+        self.assertIn("the new root's byte-stack program", err)
         self.assertFalse(manifest.exists())
 
-        # Recovery: record, resolve and check with the new root's assets.py, so the gate run is the new one.
-        new_resolver = new_skill / "scripts" / "assets.py"
+        # Recovery: record, resolve and check with the new root's program, so the gate run is the new one.
+        new_resolver = new_skill / "bin/launch.sh"
         self.run_assets(new_resolver, "record", "--out", str(manifest))
         recorded = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertEqual(recorded["loaded_root"], str(new_skill))
         self.assertEqual(recorded["plugin_version"], "171f80800625")
-        out, _ = self.run_assets(new_resolver, "resolve", "scripts", "pr_review_status.py")
+        out, _ = self.run_assets(new_resolver, "resolve", "scripts", "pr_check.sh")
         gate = Path(out.strip().split("\t")[1])
-        self.assertEqual(gate, new_skill / "scripts" / "pr_review_status.py")
-        self.assertEqual(subprocess.run([sys.executable, "-I", str(gate)]).returncode, 1)
+        self.assertEqual(gate, new_skill / "scripts" / "pr_check.sh")
+        self.assertEqual(subprocess.run(["/bin/sh", str(gate)]).returncode, 1)
         raw, _ = self.run_assets(new_resolver, "check", "--manifest", str(manifest), "--json", code=0)
         self.assertEqual(json.loads(raw)["drifts"], [])
 
@@ -1150,10 +1149,10 @@ class DriftAndPinTests(unittest.TestCase):
         _, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n", orphaned=True)
         new_plugin, new_skill = self.make_plugin_root(claude_cache, "171f80800625", shipping_text="New.\n", include_pr_check=True)
         self.write_claude_registry(new_plugin, "171f80800625", "171f808006254814a8a77f69aeaa0a065afb9bb9")
-        resolver = old_skill / "scripts" / "assets.py"
+        resolver = old_skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
         self.run_assets(resolver, "record", "--out", str(manifest), code=1)
-        self.run_assets(new_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(new_skill / "bin/launch.sh", "record", "--out", str(manifest))
         self.run_assets(resolver, "check", "--manifest", str(manifest), code=0)
         newer_plugin, _ = self.make_plugin_root(claude_cache, "2b1f3c4d5e6f", shipping_text="Newer.\n")
         self.write_claude_registry(newer_plugin, "2b1f3c4d5e6f", "2b1f3c4d5e6f0000000000000000000000000000")
@@ -1163,13 +1162,13 @@ class DriftAndPinTests(unittest.TestCase):
         same_plugin, _ = self.make_plugin_root(claude_cache, "3c4d5e6f7a8b", shipping_text="Same.\n")
         _, same_old_skill = self.make_plugin_root(claude_cache, "4d5e6f7a8b9c", shipping_text="Same.\n")
         self.write_claude_registry(same_plugin, "3c4d5e6f7a8b", "3c4d5e6f7a8b0000000000000000000000000000")
-        same_resolver = same_old_skill / "scripts" / "assets.py"
+        same_resolver = same_old_skill / "bin/launch.sh"
         self.run_assets(same_resolver, "record", "--out", str(manifest))
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
         # Once that identical copy is orphaned, recording from the current install recovers.
         (same_old_skill.parents[1] / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=1)
-        self.run_assets(same_plugin / "skills" / "bmode" / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(same_plugin / "skills" / "bmode" / "bin/launch.sh", "record", "--out", str(manifest))
         self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["loaded_root"],
                          str(same_plugin / "skills" / "bmode"))
         self.run_assets(same_resolver, "check", "--manifest", str(manifest), code=0)
@@ -1184,7 +1183,7 @@ class DriftAndPinTests(unittest.TestCase):
         ]}}
         (self.claude_dir / "plugins").mkdir(parents=True, exist_ok=True)
         (self.claude_dir / "plugins" / "installed_plugins.json").write_text(json.dumps(registry), encoding="utf-8")
-        resolver = old_skill / "scripts" / "assets.py"
+        resolver = old_skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
 
         # In the project, its own install applies, so the user-scope record of the loaded root does not count.
@@ -1193,7 +1192,7 @@ class DriftAndPinTests(unittest.TestCase):
         self.run_assets(resolver, "record", "--out", str(manifest), code=1)
         self.assertFalse(manifest.exists())
         # The project's own root records, and the user-scope root is reported but not new.
-        new_resolver = new_skill / "scripts" / "assets.py"
+        new_resolver = new_skill / "bin/launch.sh"
         self.run_assets(new_resolver, "record", "--out", str(manifest))
         raw, _ = self.run_assets(new_resolver, "check", "--manifest", str(manifest), "--json", code=0)
         self.assertEqual([k["version"] for k in json.loads(raw)["known"]], ["ba7edf0e1622"])
@@ -1206,7 +1205,7 @@ class DriftAndPinTests(unittest.TestCase):
     def test_project_install_selection_follows_the_session_project_from_a_sibling_worktree(self):
         claude_cache = self.claude_dir / "plugins" / "cache" / "josh-skills" / "byte-stack"
         old_plugin, old_skill = self.make_plugin_root(claude_cache, "ba7edf0e1622", shipping_text="Old.\n")
-        resolver = old_skill / "scripts" / "assets.py"
+        resolver = old_skill / "bin/launch.sh"
         self.write_claude_registry(old_plugin, "ba7edf0e1622", None)
         self.run_assets(resolver, "record", "--out", str(self.run_dir / "manifest.json"))
         # A project-scope update for the session project supersedes the loaded user-scope root.
@@ -1230,53 +1229,53 @@ class DriftAndPinTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
     def test_unreadable_asset_directory_is_unknown_in_record_and_check(self):
         _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
-        resolver = skill / "scripts" / "assets.py"
+        resolver = skill / "bin/launch.sh"
         opaque = skill / "scripts" / "internal"
-        opaque.mkdir()
+        opaque.mkdir(parents=True)
         (opaque / "gate.py").write_text("print('gate')\n", encoding="utf-8")
         manifest = self.run_dir / "manifest.json"
         self.addCleanup(opaque.chmod, 0o700)
 
         opaque.chmod(0)
         _, err = self.run_assets(resolver, "record", "--out", str(manifest), code=2)
-        self.assertIn("I/O error during record", err)
+        self.assertIn("assets record: Permission denied", err)
         self.assertFalse(manifest.exists())
         _, err = self.run_assets(resolver, "check", code=2)
-        self.assertIn("I/O error during check", err)
+        self.assertIn("assets check: Permission denied", err)
 
         opaque.chmod(0o700)
         self.run_assets(resolver, "record", "--out", str(manifest))
         self.assertIn("scripts/internal/gate.py", json.loads(manifest.read_text(encoding="utf-8"))["files"])
         opaque.chmod(0)
         _, err = self.run_assets(resolver, "check", "--manifest", str(manifest), code=2)
-        self.assertIn("I/O error during check", err)
+        self.assertIn("assets check: Permission denied", err)
 
     def test_missing_recorded_root_without_replacement_is_unknown(self):
         _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
         survivor_plugin, survivor = self.make_plugin_root(self.temp / "survivor", "2.4.0")
         manifest = self.run_dir / "manifest.json"
-        self.run_assets(skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(skill / "bin/launch.sh", "record", "--out", str(manifest))
         shutil.rmtree(skill.parents[1])
-        _, err = self.run_assets(survivor / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=2)
-        self.assertEqual(err, "recorded skill root is missing and no current install of its plugin replaces it\n")
+        _, err = self.run_assets(survivor / "bin/launch.sh", "check", "--manifest", str(manifest), code=2)
+        self.assertEqual(err, "assets check: recorded skill root is missing and no current install of its plugin replaces it\n")
 
         # A source-checkout manifest skips discovery, so a removed checkout root is unknown too.
         src_repo = self.temp / "src-repo"
         subprocess.run(["git", "init", "-q", str(src_repo)], check=True)
         src_skill = src_repo / "plugins" / "byte-stack" / "skills" / "bmode"
         shutil.copytree(SKILLS / "bmode", src_skill)
-        self.run_assets(src_skill / "scripts" / "assets.py", "record", "--out", str(manifest))
+        self.run_assets(src_skill / "bin/launch.sh", "record", "--out", str(manifest))
         shutil.rmtree(src_repo)
-        _, err = self.run_assets(survivor / "scripts" / "assets.py", "check", "--manifest", str(manifest), code=2)
+        _, err = self.run_assets(survivor / "bin/launch.sh", "check", "--manifest", str(manifest), code=2)
         self.assertIn("recorded skill root is missing", err)
 
     def test_asset_validation_errors_print_fixed_text(self):
         _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
-        resolver = skill / "scripts" / "assets.py"
+        resolver = skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
         self.run_assets(resolver, "record", "--out", str(manifest))
-        link = skill / "scripts" / "fixture-marker-RVJS51"
-        link.symlink_to(skill / "scripts" / "assets.py")
+        link = skill / "references/fixture-marker-RVJS51"
+        link.symlink_to(skill / "bin/launch.sh")
         for argv in (("record", "--out", str(self.run_dir / "other.json")), ("check",),
                      ("check", "--manifest", str(manifest))):
             with self.subTest(argv=argv):
@@ -1291,10 +1290,10 @@ class DriftAndPinTests(unittest.TestCase):
         rules_v2.write_text("Rule v2\n", encoding="utf-8")
         agents.symlink_to(rules_v1)
         manifest = self.run_dir / "manifest.json"
-        self.run_assets(skill / "scripts" / "assets.py", "record", "--out", str(manifest), "--watch", str(agents))
+        self.run_assets(skill / "bin/launch.sh", "record", "--out", str(manifest), "--watch", str(agents))
         agents.unlink()
         agents.symlink_to(rules_v2)
-        raw, _ = self.run_assets(skill / "scripts" / "assets.py", "check", "--manifest", str(manifest), "--json", code=1)
+        raw, _ = self.run_assets(skill / "bin/launch.sh", "check", "--manifest", str(manifest), "--json", code=1)
         self.assertEqual(json.loads(raw)["watched"], [{"path": str(agents), "status": "changed"}])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads unreadable directories")
@@ -1305,12 +1304,12 @@ class DriftAndPinTests(unittest.TestCase):
         (hidden / "pinned.sh").write_text("ASSET=~/.claude/plugins/cache/m/byte-stack/2.4.0/x\n", encoding="utf-8")
         hidden.chmod(0)
         self.addCleanup(hidden.chmod, 0o700)
-        _, err = self.run_assets(skill / "scripts" / "assets.py", "check", "--scan", str(self.run_dir), code=2)
-        self.assertIn("I/O error during check", err)
+        _, err = self.run_assets(skill / "bin/launch.sh", "check", "--scan", str(self.run_dir), code=2)
+        self.assertIn("assets check: Permission denied", err)
 
     def test_malformed_manifest_fields_and_usage_errors_exit_2_with_fixed_text(self):
         _, skill = self.make_plugin_root(self.temp / "standalone", "2.4.0")
-        resolver = skill / "scripts" / "assets.py"
+        resolver = skill / "bin/launch.sh"
         manifest = self.run_dir / "manifest.json"
         good = {"schema_version": 1, "loaded_root": str(skill), "files": {}}
         for field, value in (("plugin_root", 5), ("host", []), ("source_checkout", "yes"),
@@ -1340,7 +1339,7 @@ class ExpandPlaybookTests(unittest.TestCase):
 
     def run_assets(self, resolver, *args, cwd=None, code=0, env=None):
         result = subprocess.run(
-            [sys.executable, "-I", str(resolver), *args],
+            ["/bin/sh", str(resolver), "byte-stack", "assets", *args],
             cwd=cwd or self.repo,
             env=env,
             capture_output=True,
@@ -1350,7 +1349,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         return result.stdout, result.stderr
 
     def test_expand_full_install_strict_and_investigation_read_only(self):
-        resolver = SKILLS / "bmode/scripts/assets.py"
+        resolver = SKILLS / "bmode/bin/launch.sh"
         out, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring", "--strict")
         lines = out.splitlines()
         self.assertEqual(lines[0], f"bundled\t{SKILLS / 'bmode/playbooks/refactoring.md'}")
@@ -1380,7 +1379,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertEqual(declared_refs, {"unslop", "principle-prove-it-works"})
 
     def test_expand_selective_install_fallback_and_strict_failure(self):
-        resolver = self.selective / "scripts/assets.py"
+        resolver = self.selective / "bin/launch.sh"
         out, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring")
         lines = out.splitlines()
         self.assertEqual(lines[0], f"bundled\t{self.selective / 'playbooks/refactoring.md'}")
@@ -1397,7 +1396,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.assertIn("blast-radius", strict_err)
 
     def test_expand_without_frontmatter_empty_scalars_and_unknown_key(self):
-        resolver = SKILLS / "bmode/scripts/assets.py"
+        resolver = SKILLS / "bmode/bin/launch.sh"
         playbooks_dir = self.local / "playbooks"
         playbooks_dir.mkdir(parents=True)
         plain = playbooks_dir / "plain.md"
@@ -1416,10 +1415,10 @@ class ExpandPlaybookTests(unittest.TestCase):
                 self.assertEqual(self.run_assets(resolver, "resolve", "playbooks", key)[0].strip(), f"repo\t{path}")
                 self.assertEqual(self.run_assets(resolver, "expand", "playbooks", key, "--strict")[0].strip(), f"repo\t{path}")
         _, err = self.run_assets(resolver, "expand", "playbooks", "missing-playbook", code=1)
-        self.assertIn("unknown playbooks key: missing-playbook", err)
+        self.assertIn("unknown playbooks key. Available: ", err)
 
     def test_expand_rejects_hostile_skill_refs_and_symlinks(self):
-        resolver = SKILLS / "bmode/scripts/assets.py"
+        resolver = SKILLS / "bmode/bin/launch.sh"
         playbooks_dir = self.local / "playbooks"
         playbooks_dir.mkdir(parents=True)
         bad = playbooks_dir / "bad.md"
@@ -1441,7 +1440,7 @@ class ExpandPlaybookTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 _, err = self.run_assets(resolver, "expand", "playbooks", "bad", code=2)
-                self.assertIn("invalid frontmatter skills entry", err)
+                self.assertIn("invalid skill name in frontmatter", err)
                 self.assertNotIn("RVJS51", err)
 
         # Symlinked sibling skill in a selective install is reported as missing, not exit 2.
@@ -1449,11 +1448,11 @@ class ExpandPlaybookTests(unittest.TestCase):
         outside_skill.mkdir()
         (outside_skill / "SKILL.md").write_text("---\nname: unslop\ndescription: x\n---\n", encoding="utf-8")
         (self.selective.parent / "unslop").symlink_to(outside_skill, target_is_directory=True)
-        out, _ = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=0)
+        out, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "investigation", code=0)
         self.assertIn("skills\tunslop\tmissing", out.splitlines())
         self.assertNotIn(str(outside_skill), out)
         strict_out, strict_err = self.run_assets(
-            self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", "--strict", code=1
+            self.selective / "bin/launch.sh", "expand", "playbooks", "investigation", "--strict", code=1
         )
         self.assertIn("skills\tunslop\tmissing", strict_out.splitlines())
         self.assertIn("missing declared skill(s):", strict_err)
@@ -1461,7 +1460,7 @@ class ExpandPlaybookTests(unittest.TestCase):
 
         # A regular file where a sibling skill directory is expected is also reported as missing.
         (self.selective.parent / "principle-prove-it-works").write_text("not a dir\n", encoding="utf-8")
-        out_file, _ = self.run_assets(self.selective / "scripts/assets.py", "expand", "playbooks", "investigation", code=0)
+        out_file, _ = self.run_assets(self.selective / "bin/launch.sh", "expand", "playbooks", "investigation", code=0)
         self.assertIn("principles\tprinciple-prove-it-works\tmissing", out_file.splitlines())
 
         # A symlink in the playbook's own path still exits 2 through resolve.
@@ -1505,7 +1504,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         (claude_dir / "plugins/installed_plugins.json").write_text(json.dumps(reg), encoding="utf-8")
 
         out, _ = self.run_assets(
-            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            c_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{c_arch_skill}", out)
 
@@ -1521,14 +1520,14 @@ class ExpandPlaybookTests(unittest.TestCase):
         x_arch_skill.write_text("---\nname: state-machine-audit\ndescription: x\n---\n", encoding="utf-8")
 
         out_x, _ = self.run_assets(
-            x_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            x_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{x_arch_skill}", out_x)
 
         # Orphaned Codex companion is skipped and reported as missing.
         (x_arch_plugin / ".orphaned_at").write_text("1733350036974", encoding="utf-8")
         out_orph, _ = self.run_assets(
-            x_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            x_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_orph)
 
@@ -1562,7 +1561,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         (arch_cache / "4.0.0/skills").symlink_to(outside / "skills", target_is_directory=True)
 
         expected = arch_cache / "1.10.0/skills/state-machine-audit/SKILL.md"
-        out, _ = self.run_assets(bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env)
+        out, _ = self.run_assets(bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env)
         self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{expected}", out)
 
         # Once numeric versions are orphaned, the non-numeric commit hash directory is used.
@@ -1570,7 +1569,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         (arch_cache / "1.9.0/.orphaned_at").write_text("1733350036974", encoding="utf-8")
         expected_hash = arch_cache / "ffffffff/skills/state-machine-audit/SKILL.md"
         out_hash, _ = self.run_assets(
-            bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn(f"optional-companions\tarch-skills:state-machine-audit\tinstalled\t{expected_hash}", out_hash)
 
@@ -1599,7 +1598,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         reg_path = claude_dir / "plugins/installed_plugins.json"
         reg_path.write_text("{corrupt json", encoding="utf-8")
         out_corrupt, _ = self.run_assets(
-            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            c_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_corrupt.splitlines())
         self.assertFalse(marker.exists())
@@ -1608,7 +1607,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         reg_path.unlink()
         reg_path.mkdir()
         out_unreadable, _ = self.run_assets(
-            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            c_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_unreadable.splitlines())
         self.assertFalse(marker.exists())
@@ -1617,7 +1616,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         reg_path.rmdir()
         reg_path.write_bytes(b'{"plugins": {"\xff\xfe": []}}')
         out_bad_utf8, _ = self.run_assets(
-            c_bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            c_bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out_bad_utf8.splitlines())
         self.assertFalse(marker.exists())
@@ -1648,13 +1647,11 @@ class ExpandPlaybookTests(unittest.TestCase):
         self.addCleanup(blocked.chmod, 0o755)
 
         out, _ = self.run_assets(
-            bmode_plugin / "skills/bmode/scripts/assets.py", "expand", "playbooks", "refactoring", env=env
+            bmode_plugin / "skills/bmode/bin/launch.sh", "expand", "playbooks", "refactoring", env=env
         )
         self.assertIn("optional-companions\tarch-skills:state-machine-audit\tmissing", out.splitlines())
 
     def test_discover_codex_installs_keeps_byte_stack_with_symlinked_skills_dir(self):
-        from unittest import mock
-
         codex_dir = self.temp / "codex-symlink-skills"
         v1 = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
         shutil.copytree(SKILLS / "bmode", v1 / "skills/bmode")
@@ -1665,38 +1662,28 @@ class ExpandPlaybookTests(unittest.TestCase):
         v2.mkdir(parents=True)
         (v2 / "skills").symlink_to(real_skills, target_is_directory=True)
 
-        spec = importlib.util.spec_from_file_location("assets_codex_symlink_test", SKILLS / "bmode/scripts/assets.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_dir)}):
-            records = mod.discover_codex_installs()
-        self.assertEqual(sorted(rec["plugin_root"].name for rec in records), ["1.0.0", "2.0.0"])
+        env = {**os.environ, "HOME": str(self.temp), "CLAUDE_CONFIG_DIR": str(self.temp / "claude"),
+               "CODEX_HOME": str(codex_dir)}
+        manifest = self.temp / "manifest.json"
+        self.run_assets(v1 / "skills/bmode/bin/launch.sh", "record", "--out", str(manifest), env=env)
+        self.assertEqual(self.run_assets(v1 / "skills/bmode/bin/launch.sh", "check", "--manifest", str(manifest), env=env)[1], "")
+        # The second install counts: a change in it is drift.
+        with (real_skills / "bmode/SKILL.md").open("a", encoding="utf-8") as skill:
+            skill.write("changed\n")
+        raw, _ = self.run_assets(v1 / "skills/bmode/bin/launch.sh", "check", "--manifest", str(manifest), "--json", env=env, code=1)
+        self.assertEqual([drift["version"] for drift in json.loads(raw)["drifts"]], ["2.0.0"])
 
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root can read every file")
     def test_list_and_resolve_do_not_read_sibling_skills(self):
-        spec = importlib.util.spec_from_file_location("assets_lazy_test", SKILLS / "bmode/scripts/assets.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        opened = []
-        real_open = Path.open
-
-        def tracking_open(path_self, *args, **kwargs):
-            opened.append(Path(path_self).resolve())
-            return real_open(path_self, *args, **kwargs)
-
-        playbooks_root = (SKILLS / "bmode/playbooks").resolve()
-        Path.open = tracking_open
-        try:
-            mod.catalog(self.repo, "playbooks", mod.SKILL)
-            list_opens = list(opened)
-            opened.clear()
-            mod.resolve(self.repo, "playbooks", "refactoring", mod.SKILL)
-            resolve_opens = list(opened)
-        finally:
-            Path.open = real_open
-
-        self.assertEqual(len(list_opens), len(list(playbooks_root.glob("*.md"))))
-        self.assertTrue(all(p.parent == playbooks_root for p in list_opens), list_opens)
-        self.assertEqual(resolve_opens, [playbooks_root / "refactoring.md"])
+        launch = self.selective / "bin/launch.sh"
+        sibling = self.selective.parent / "how/SKILL.md"
+        sibling.parent.mkdir()
+        sibling.write_text("---\nname: how\ndescription: x\n---\n", encoding="utf-8")
+        commands = (("list-playbooks",), ("resolve", "playbooks", "refactoring"))
+        before = [self.run_assets(launch, *command) for command in commands]
+        sibling.parent.chmod(0)
+        self.addCleanup(sibling.parent.chmod, 0o700)
+        self.assertEqual([self.run_assets(launch, *command) for command in commands], before)
 
 
 if __name__ == "__main__":
