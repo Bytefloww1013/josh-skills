@@ -1,5 +1,7 @@
 //! Reads what a `sed` call writes.
 
+use std::slice::Iter;
+
 use super::analyze::{Arg, ArgKind};
 use crate::rx::rx;
 
@@ -12,7 +14,8 @@ rx! {
 /// with an address.
 ///
 /// Returns `None` when an expression is something else or is not known, so that the caller warns instead of guessing.
-/// The same goes for a script file, an unknown option, and a word that only the shell knows and that can be an option.
+/// The same goes for a script file, an unknown or shortened option, and a word that only the shell knows and that can
+/// be an option.
 ///
 /// # Examples
 ///
@@ -33,26 +36,20 @@ pub fn sed_written_text(args: &[Arg]) -> Option<Vec<String>> {
             plain = plain.or_else(|| rest.next());
             break;
         }
-        if may_be_option(arg) {
+        if may_be_option(arg) || is_short_form(text) {
             return None;
         }
         if !text.starts_with('-') || text == "-" {
             plain = plain.or(Some(arg));
         } else {
-            // A value that is not in the word is the next word.
-            let mut value = |at: usize| {
-                if at < text.len() {
-                    Some(arg.after(at))
-                } else {
-                    rest.next().cloned()
-                }
-            };
             match read_option(text)? {
-                SedOption::Switches => {}
-                SedOption::Expression(at) => expressions.push(value(at)?),
+                SedOption::Switches | SedOption::InPlace => {}
+                SedOption::Expression(at) => expressions.push(option_value(arg, at, &mut rest)?),
                 SedOption::Length(at) => {
-                    value(at)?;
+                    // The shell can split a computed length into more options.
+                    option_value(arg, at, &mut rest)?.known()?;
                 }
+                SedOption::File(_) => return None,
             }
         }
     }
@@ -77,35 +74,46 @@ fn may_be_option(arg: &Arg) -> bool {
     }
 }
 
-/// One word of `sed` options. A number is where the value starts, or the word's length when the next word holds it.
+/// One word of `sed` options. A number is where the value starts, and `None` means that the next word is the value.
 enum SedOption {
     /// Options without a value.
     Switches,
-    /// `-e` or `--expression`, which can follow switches, as in `-ne`.
-    Expression(usize),
+    /// `-i` or `--in-place`, which can follow switches, as in `-ni`. The rest of the word is the backup suffix.
+    InPlace,
+    /// `-e` or `--expression`.
+    Expression(Option<usize>),
+    /// `-f` or `--file`.
+    File(Option<usize>),
     /// `-l` or `--line-length`.
-    Length(usize),
+    Length(Option<usize>),
 }
 
-/// Reads an option word. Returns `None` for a script file and for an unknown option.
+/// Reads an option word. Returns `None` for an unknown option.
 fn read_option(text: &str) -> Option<SedOption> {
     if text.starts_with("--") {
+        // An empty value after `=` is still a value.
         let (name, value) = match text.split_once('=') {
-            Some((name, value)) => (name, text.len() - value.len()),
-            None => (text, text.len()),
+            Some((name, value)) => (name, Some(text.len() - value.len())),
+            None => (text, None),
         };
-        return match name {
+        // GNU `sed` takes the start of a long name when it fits one option.
+        let mut names = LONG_OPTIONS.iter().filter(|full| full.starts_with(name));
+        let full = names.next().filter(|_| names.next().is_none())?;
+        return match *full {
             "--expression" => Some(SedOption::Expression(value)),
+            "--file" => Some(SedOption::File(value)),
             "--line-length" => Some(SedOption::Length(value)),
-            _ => LONG_SWITCHES.contains(&name).then_some(SedOption::Switches),
+            "--in-place" => Some(SedOption::InPlace),
+            _ => Some(SedOption::Switches),
         };
     }
     for (at, letter) in text.char_indices().skip(1) {
+        let value = (at + 1 < text.len()).then_some(at + 1);
         match letter {
-            'e' => return Some(SedOption::Expression(at + 1)),
-            'l' => return Some(SedOption::Length(at + 1)),
-            // The rest of the word is the suffix of the backup file.
-            'i' => return Some(SedOption::Switches),
+            'e' => return Some(SedOption::Expression(value)),
+            'f' => return Some(SedOption::File(value)),
+            'l' => return Some(SedOption::Length(value)),
+            'i' => return Some(SedOption::InPlace),
             'n' | 'E' | 'r' | 's' | 'u' | 'z' | 'b' => {}
             _ => return None,
         }
@@ -113,24 +121,23 @@ fn read_option(text: &str) -> Option<SedOption> {
     Some(SedOption::Switches)
 }
 
-/// Returns where the expression starts in `--expression=...` or `-e...`.
-fn expression_start(text: &str) -> Option<usize> {
-    ["--expression=", "-e"]
-        .into_iter()
-        .find(|option| text.len() > option.len() && text.starts_with(option))
-        .map(str::len)
+/// Returns an option's value: the rest of its word, or the next word.
+fn option_value(arg: &Arg, at: Option<usize>, rest: &mut Iter<'_, Arg>) -> Option<Arg> {
+    match at {
+        Some(at) => Some(arg.after(at)),
+        None => rest.next().cloned(),
+    }
 }
 
-fn is_script_file(text: &str) -> bool {
-    text.starts_with("--file") || (text.starts_with("-f") && !text.starts_with("--"))
-}
-
-/// The long GNU options without a value in the next word.
-const LONG_SWITCHES: [&str; 13] = [
+/// The long GNU options that this reader knows.
+const LONG_OPTIONS: [&str; 16] = [
     "--binary",
     "--debug",
+    "--expression",
+    "--file",
     "--follow-symlinks",
     "--in-place",
+    "--line-length",
     "--null-data",
     "--posix",
     "--quiet",
@@ -141,6 +148,12 @@ const LONG_SWITCHES: [&str; 13] = [
     "--unbuffered",
     "--zero-terminated",
 ];
+
+/// Reports a long option whose name is not written in full.
+fn is_short_form(text: &str) -> bool {
+    let name = text.split_once('=').map_or(text, |(name, _)| name);
+    name.starts_with("--") && !LONG_OPTIONS.contains(&name)
+}
 
 fn written_text(expression: &str) -> Option<String> {
     if let Some(groups) = TEXT_COMMAND.groups(expression) {
@@ -171,36 +184,39 @@ fn written_text(expression: &str) -> Option<String> {
 }
 
 /// Returns the files that `sed -i` changes, or nothing without `-i`.
+///
+/// An unknown option can hold the script or take the next word. Then every plain word counts as a file.
 pub(super) fn in_place_files(args: &[Arg]) -> Vec<Arg> {
-    let is_in_place = |arg: &Arg| {
-        let text = &arg.text;
-        text.starts_with("--in-place")
-            || text.strip_prefix('-').is_some_and(|flags| {
-                !flags.starts_with('-')
-                    && flags.find('i').is_some_and(|at| {
-                        // `-e` and `-f` take the rest of the word, so an `i` after one is no flag.
-                        !flags[..at].contains(['e', 'f', 'l'])
-                    })
-            })
-    };
-    if !args.iter().any(is_in_place) {
-        return Vec::new();
-    }
     let mut files = Vec::new();
+    let mut in_place = false;
     let mut has_script = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let text = arg.text.as_str();
-        if matches!(text, "-e" | "--expression" | "-f" | "--file") {
-            has_script = true;
-            rest.next();
-        } else if expression_start(text).is_some() || is_script_file(text) {
-            has_script = true;
-        } else if text == "--" {
+        if text == "--" {
             files.extend(rest.by_ref().cloned());
-        } else if !text.starts_with('-') || text.len() == 1 {
+        } else if !text.starts_with('-') || text == "-" {
             files.push(arg.clone());
+        } else {
+            match read_option(text) {
+                Some(SedOption::Switches) => {}
+                Some(SedOption::InPlace) => in_place = true,
+                Some(SedOption::Expression(at) | SedOption::File(at)) => {
+                    has_script = true;
+                    option_value(arg, at, &mut rest);
+                }
+                Some(SedOption::Length(at)) => {
+                    option_value(arg, at, &mut rest);
+                }
+                None => {
+                    has_script = true;
+                    in_place |= !text.starts_with("--") && text.contains('i');
+                }
+            }
         }
+    }
+    if !in_place {
+        return Vec::new();
     }
     if !has_script && !files.is_empty() {
         files.remove(0);

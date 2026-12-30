@@ -273,6 +273,7 @@ fn writes_name_their_files() {
         ("sed -i 's/a/b/' x y", &["/work/x", "/work/y"]),
         ("sed -i -e s/a/b/ x", &["/work/x"]),
         ("sed --in-place=.bak s/a/b/ x", &["/work/x"]),
+        ("sed -i -e s/a/b/ -- -f", &["/work/-f"]),
         ("sed s/a/b/ x", &[]),
         ("rm -rf x", &["/work/x"]),
         ("truncate -s 0 x", &["/work/x"]),
@@ -706,9 +707,53 @@ fn bundled_wrapper_flags_hide_no_command() {
         assert!(!analysis.complete, "{cmd}");
         assert!(analysis.warnings.contains(&ShellIssue::Wrapper), "{cmd}");
     }
-    for cmd in ["command -v rm", "command -pv rm", "env", "env -i"] {
+    for cmd in [
+        "command -v rm",
+        "command -pv rm",
+        "command -v \"$TOOL\"",
+        "env",
+        "env -i",
+        "env -u FOO",
+        "env A=1",
+        "timeout 5",
+    ] {
         assert!(read(cmd).complete, "{cmd}");
         assert_eq!(read(cmd).commands.len(), 1, "{cmd}");
+    }
+}
+
+#[test]
+fn a_wrapper_that_ends_in_an_unread_word_is_reported() {
+    // The shell splits an unquoted value, so each `$NAME` here can hold the command too.
+    for cmd in [
+        "env -$FLAG",
+        "env --$FLAG",
+        "env -i$FLAG",
+        "env -u$FLAG",
+        "env -u $FLAG",
+        "env --unset=$FLAG",
+        "env A=$VALUE",
+        "env -i --unknown-flag",
+        "timeout -v$FLAG",
+        "timeout -k $AFTER",
+        "timeout $ARGS",
+        "timeout $ARGS --",
+        "sudo -n$FLAG",
+        "sudo env -u $FLAG",
+        // The `V` belongs to the name of the variable and is no `-V`.
+        "command -$VAR rm x",
+    ] {
+        let analysis = read(cmd);
+        assert!(!analysis.complete, "{cmd}");
+        assert_eq!(analysis.warnings, [ShellIssue::Wrapper], "{cmd}");
+    }
+    // A program that is there is found, and a computed option value before it is no reason to warn.
+    for cmd in [
+        "sudo -u \"$USER\" rm x",
+        "env -C \"$DIR\" rm x",
+        "timeout \"$LIMIT\" rm x",
+    ] {
+        runs_rm(cmd);
     }
 }
 
@@ -744,6 +789,12 @@ fn a_shell_script_is_read_wherever_it_stands() {
         "curl -s url | bash -s arg",
         "bash -$FLAG 'rm x'",
         "zsh -oerrexit -c 'rm x'",
+        "bash -o $OPT",
+        "bash -O $OPT",
+        "bash -eo $OPT",
+        "bash --rcfile $RC",
+        "bash --init-file $RC",
+        "bash --rcfile \"$(cat rc)\"",
     ] {
         let analysis = read(cmd);
         assert!(!analysis.complete, "{cmd}");
@@ -825,6 +876,10 @@ fn sed_text_with_a_hidden_script_is_unknown() {
         "sed -i x --expression",
         "sed -i s/a/b/e x",
         "sed -i -y s/a/b/ x",
+        "sed -i -e s/a/b/ --line-length= -f evil.sed x",
+        "sed -i -e s/a/b/ --expression= -f evil.sed x",
+        "sed -i --expression= s/a/b/ x",
+        "sed -i -e s/a/b/ -l $LENGTH x",
     ] {
         assert_eq!(written(cmd), None, "{cmd}");
     }
@@ -834,6 +889,9 @@ fn sed_text_with_a_hidden_script_is_unknown() {
         ("sed -i.bak -E s/a/b/ x", &["b"]),
         ("sed -ife s/a/b/ x", &["b"]),
         ("sed -i -l 5 s/a/b/ x", &["b"]),
+        ("sed -i -l5 s/a/b/ x", &["b"]),
+        ("sed -i --line-length= s/a/b/ x", &["b"]),
+        ("sed -i --expression=s/a/b/ x", &["b"]),
         ("sed --in-place=.f --quiet s/a/b/ x", &["b"]),
         ("sed -i s/a/b/ docs/*.md", &["b"]),
         ("sed -i -e s/a/b/ -- \"$FILE\" -f", &["b"]),
@@ -841,5 +899,52 @@ fn sed_text_with_a_hidden_script_is_unknown() {
     ] {
         let expected = expected.iter().map(|&text| text.to_owned()).collect();
         assert_eq!(written(cmd), Some(expected), "{cmd}");
+    }
+}
+
+#[test]
+fn sed_in_place_files_are_found_after_any_option() {
+    for cmd in [
+        "sed -i -nes/a/b/p x",
+        "sed -i -ne s/a/b/p x",
+        "sed -i -Ees/a/b/ x",
+        "sed -i -nfevil.sed x",
+        "sed -i -nf evil.sed x",
+        "sed -i -f evil.sed x",
+        "sed -i --file evil.sed x",
+        "sed -i --file=evil.sed x",
+        "sed -i --expression s/a/b/ x",
+        "sed -i --expression= x",
+        "sed -i -l 60 's/a/b/' x",
+        "sed -i -l60 s/a/b/ x",
+        "sed -i -nl 60 s/a/b/ x",
+        "sed -i --line-length 60 s/a/b/ x",
+        "sed -i --line-length= s/a/b/ x",
+        // GNU `sed` takes a short form of a long name.
+        "sed -i --expr=s/a/b/ x",
+        "sed -i --fil evil.sed x",
+        "sed --in-pl=.bak s/a/b/ x",
+        "sed s/a/b/ x -i",
+        "sed -l 5 -ni s/a/b/ x",
+        "sed -ife s/a/b/ x",
+    ] {
+        assert_eq!(writes(cmd), ["/work/x"], "{cmd}");
+    }
+    // Here `-i` is the value of an option or the name of a file.
+    for cmd in [
+        "sed -e -i x",
+        "sed -l -i s/a/b/ x",
+        "sed -fi x",
+        "sed -n -e s/a/b/p -- x -i",
+    ] {
+        assert_eq!(writes(cmd), [""; 0], "{cmd}");
+    }
+    // An unknown option can hold the script or take the next word, so no plain word is left out.
+    for cmd in [
+        "sed -i -y s/a/b/ x",
+        "sed -i --unknown=s/a/b/ x",
+        "sed -yi x",
+    ] {
+        assert!(writes(cmd).contains(&"/work/x".to_owned()), "{cmd}");
     }
 }

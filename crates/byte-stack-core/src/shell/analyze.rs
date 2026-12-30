@@ -1321,8 +1321,9 @@ impl<'a> ShellCall<'a> {
                 letters.matches(['o', 'O']).count()
             };
             for value in args.iter().skip(at).take(values) {
-                // zsh also takes `-oNAME`. Then this word is the next option and not a value.
-                call.unsure |= value.text.starts_with(['-', '+']);
+                // The shell can split a computed value into more options. zsh also takes `-oNAME`, and then this
+                // word is the next option and not a value.
+                call.unsure |= value.known().is_none() || value.text.starts_with(['-', '+']);
             }
             at += values;
         }
@@ -1621,7 +1622,7 @@ impl Peeled {
                 continue;
             }
             if in_flags && text.starts_with('-') && text.len() > 1 {
-                if wrapper.name == "command" && text.contains(['v', 'V']) {
+                if wrapper.name == "command" && arg.known().is_some() && text.contains(['v', 'V']) {
                     return false;
                 }
                 at += 1;
@@ -1660,11 +1661,13 @@ impl Peeled {
         if wrapper.name == "xargs" {
             self.issue = Some(ShellIssue::Wrapper);
         }
-        if at >= self.argv.len() {
-            return false;
-        }
-        if unknown {
+        let ends = at >= self.argv.len();
+        // The shell can split a computed word, so without a program after it, that word can hold the command.
+        if unknown || (ends && self.argv.iter().any(|arg| arg.known().is_none())) {
             self.issue = Some(ShellIssue::Wrapper);
+        }
+        if ends {
+            return false;
         }
         self.argv.drain(..at);
         true
