@@ -62,6 +62,9 @@ const COMPACTING_FOR: f64 = 900.0;
 /// How long the state of an ended session stays, in seconds.
 const STATE_FOR: f64 = 3.0 * 86_400.0;
 
+/// Linux file mtimes use the coarse kernel clock, which can lag wall time by one timer tick (~4-10 ms).
+const FS_MTIME_SLACK: f64 = 0.05;
+
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const READ_ONLY: [&str; 7] = [
@@ -434,7 +437,7 @@ impl Guard<'_> {
         let mut saved: Option<(f64, PathBuf)> = None;
         let mut incomplete: Option<(PathBuf, String)> = None;
         for file in self.own_handoffs(&root) {
-            let changed = modified(&file).filter(|&at| at >= since);
+            let changed = modified(&file).filter(|&at| at >= since - FS_MTIME_SLACK);
             let saved_at = if is_local {
                 changed
             } else {
