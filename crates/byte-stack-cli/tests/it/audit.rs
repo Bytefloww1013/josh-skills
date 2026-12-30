@@ -172,3 +172,22 @@ fn a_finding_counts_only_with_a_quote_that_is_at_its_line() {
     // Almost every line has a quote this short, so it shows nothing.
     assert!(!is_proven("work.", 5));
 }
+
+#[test]
+fn a_plan_reports_how_hosts_invoke_the_skill() {
+    let audit = Audit::plan();
+    let checks = audit.json("static.json");
+    assert_eq!(
+        checks["model_invocable_description_chars"],
+        checks["total_description_chars"]
+    );
+    let found: Vec<_> = checks["findings"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|item| item["kind"] == "invocation")
+        .map(|item| (item["path"].as_str(), item["severity"].as_str()))
+        .collect();
+    // `alpha` says nothing about its invocation and has no Codex metadata.
+    assert_eq!(found, [(Some("skills/alpha/SKILL.md"), Some("Low")); 2]);
+}

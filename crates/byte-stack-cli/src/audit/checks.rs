@@ -1,4 +1,5 @@
-//! The checks that need no reader: files that nothing names, references to nothing, and size limits.
+//! The checks that need no reader: files that nothing names, references to nothing, size limits, and how hosts invoke
+//! each skill.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -20,10 +21,20 @@ rx!(LIST_ITEM = r"^\s*(?:[-*+]|\d+\.)\s+");
 rx!(SENTENCE_GAP = r"(?<=[.!?])\s+");
 rx!(CONTENTS = r"(?im)^(?:##+\s+(?:table of\s+)?contents\b|contents:)");
 
-/// The longest description that every host shows in full, in characters.
-const DESCRIPTION_LIMIT: usize = 1024;
-/// The characters of all descriptions together that a host lists before it shortens them.
-pub(super) const DESCRIPTION_BUDGET: i64 = 8000;
+rx!(TRIGGER = concat!(
+    r"(?i)\buse\s+(?:when(?:ever)?|for|to|on|before|after|if|as|this|it)\b",
+    r"|\bwhen\s+(?:asked|the\s+user)\b|\btriggers?\s+(?:on|when)\b"
+));
+rx!(SLASH_COMMAND = r"(?<![A-Za-z0-9_./-])/[a-z][a-z0-9-]*(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])");
+
+/// The longest description of one skill, in characters. Hosts put every description in the context of each session.
+const DESCRIPTION_LIMIT: usize = 250;
+/// The most characters for all descriptions together.
+pub(super) const DESCRIPTION_BUDGET: i64 = 5000;
+/// The most characters for the descriptions of the skills that the model may start by itself.
+pub(super) const MODEL_INVOCABLE_BUDGET: i64 = 3000;
+/// Skill names that a host already uses for a command of its own.
+const HOST_COMMANDS: [&str; 4] = ["compact", "grill-me", "plan", "swarm"];
 /// The longest body of a `SKILL.md`, in lines.
 const BODY_LIMIT: usize = 500;
 /// The longest reference file without a contents list, in lines.
@@ -35,7 +46,14 @@ pub(super) const UNREFERENCED: &str = "No plugin file names this file. Callers o
 const NON_REFERRERS: [&str; 2] = ["CHANGELOG.md", "NOTICE"];
 
 /// Folders whose files are found by their place, not by a name in a text.
-const LOADED_BY_FOLDER: [&str; 2] = ["skills/bmode/references/briefs/", "skills/bmode/playbooks/"];
+const LOADED_BY_FOLDER: [&str; 3] = [
+    "skills/bmode/references/briefs/",
+    PRINCIPLES,
+    "skills/bmode/playbooks/",
+];
+
+/// The folder of the principle cards. A playbook names a card by its file name without `.md`.
+const PRINCIPLES: &str = "skills/bmode/references/principles/";
 
 /// The files of the plugin's snapshot by path, with the text of each file that is UTF-8 without a NUL.
 #[derive(Debug, Default)]
@@ -133,27 +151,78 @@ impl<'t> Head<'t> {
         }
     }
 
+    fn entry(&self, key: &str) -> Option<&Entry<'t>> {
+        self.entries.iter().rfind(|entry| entry.key == key)
+    }
+
     fn description_chars(&self) -> usize {
-        self.entries
-            .iter()
-            .rfind(|entry| entry.key == "description")
+        self.entry("description")
             .map_or(0, |entry| entry.value.chars().count())
     }
 
-    /// Returns the bare skill names that a playbook declares: the line, the name, and whether it is optional.
-    fn declared_skills(&self) -> impl Iterator<Item = (usize, &'t str, bool)> {
+    /// Reports whether only the user can start the skill. `None` means that the file does not say so.
+    fn is_manual_only(&self) -> Option<bool> {
+        flag(self.entry("disable-model-invocation")?.value)
+    }
+
+    /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
+    fn declared_skills(&self) -> impl Iterator<Item = (&Entry<'t>, &'t str)> {
         self.entries
             .iter()
             .filter(|entry| matches!(entry.key, "skills" | "principles" | "optional-companions"))
             .flat_map(|entry| {
-                let optional = entry.key == "optional-companions";
                 entry
                     .value
                     .split(',')
                     .map(strip)
                     .filter(|name| !name.is_empty() && !name.contains(':'))
-                    .map(move |name| (entry.line, name, optional))
+                    .map(move |name| (entry, name))
             })
+    }
+}
+
+/// Reads a YAML boolean, with or without a comment after it.
+fn flag(value: &str) -> Option<bool> {
+    let value = value.split_once(" #").map_or(value, |(value, _)| value);
+    strip(value).parse().ok()
+}
+
+/// What a skill's `agents/openai.yaml` tells Codex.
+#[derive(Default)]
+struct CodexMetadata {
+    has_interface: bool,
+    allows_implicit: Option<bool>,
+}
+
+impl CodexMetadata {
+    /// Reads the direct children of the top-level `interface` and `policy` blocks.
+    fn parse(text: &str) -> Self {
+        let mut found = Self::default();
+        let mut block = "";
+        let mut child_indent = None;
+        for row in lines(text) {
+            let content = strip(row);
+            if content.is_empty() || content.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = content.split_once(':') else {
+                continue;
+            };
+            let indent = row.len() - row.trim_start().len();
+            if indent == 0 {
+                (block, child_indent) = (strip(key), None);
+                continue;
+            }
+            if *child_indent.get_or_insert(indent) != indent {
+                continue;
+            }
+            match (block, strip(key)) {
+                ("interface", _) => found.has_interface = true,
+                ("policy", "allow_implicit_invocation") => found.allows_implicit = flag(value),
+                _ => {}
+            }
+        }
+        found
     }
 }
 
@@ -168,7 +237,7 @@ fn unquoted(value: &str) -> &str {
 pub(super) fn declared_skills<'f>(files: &'f Files, playbook: &str) -> BTreeSet<&'f str> {
     let text = files.text(&playbook_path(playbook)).unwrap_or_default();
     let head = Head::parse(text);
-    head.declared_skills().map(|(_, name, _)| name).collect()
+    head.declared_skills().map(|(_, name)| name).collect()
 }
 
 pub(super) fn playbook_path(playbook: &str) -> String {
@@ -364,6 +433,7 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
     for skill in &scope.skills {
         if let Some(head) = heads.get(skill.as_str()) {
             findings.extend(skill_sizes(skill, head));
+            findings.extend(invocation(files, skill, head));
         }
     }
     let paths: Vec<String> = if scope.playbook.is_empty() {
@@ -388,8 +458,13 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
             check_markdown(files, &skills, path, text, &mut findings);
         }
     }
-    let total: usize = heads.values().map(Head::description_chars).sum();
-    let total = i64::try_from(total).unwrap_or(i64::MAX);
+    let chars = |model_only: bool| {
+        let counted = heads
+            .values()
+            .filter(|head| !model_only || head.is_manual_only() != Some(true));
+        i64::try_from(counted.map(Head::description_chars).sum::<usize>()).unwrap_or(i64::MAX)
+    };
+    let (total, model_invocable) = (chars(false), chars(true));
     if scope.full && total > DESCRIPTION_BUDGET {
         findings.push(size(
             "skills",
@@ -397,7 +472,16 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
                 "Total description text is {total} characters across {} skills (listing budget {DESCRIPTION_BUDGET}).",
                 skills.len()
             ),
-            "Trim skill descriptions if listings truncate.",
+            "Trim skill descriptions.",
+        ));
+    }
+    if scope.full && model_invocable > MODEL_INVOCABLE_BUDGET {
+        findings.push(size(
+            "skills",
+            format!(
+                "Model-invocable description text is {model_invocable} characters (budget {MODEL_INVOCABLE_BUDGET})."
+            ),
+            "Trim these descriptions, or make a skill that the user starts manual-only.",
         ));
     }
     findings.sort_by(|a, b| {
@@ -407,6 +491,7 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
     Static {
         total_skills: i64::try_from(skills.len()).unwrap_or(i64::MAX),
         description_chars: total,
+        model_invocable_chars: model_invocable,
         findings,
     }
 }
@@ -467,21 +552,149 @@ fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
     found
 }
 
-/// Finds the skills that a playbook declares and the plugin does not have.
+fn invocation_finding(path: &str, line: usize, problem: String, fix: String) -> Finding {
+    Finding {
+        proposed: fix,
+        ..finding("invocation", Severity::Low, path, line, problem)
+    }
+}
+
+/// Finds what makes a host start a skill at the wrong time, or show it under the wrong name.
+fn invocation(files: &Files, skill: &str, head: &Head<'_>) -> Vec<Finding> {
+    let path = format!("skills/{skill}/SKILL.md");
+    let mut found = Vec::new();
+    if HOST_COMMANDS.contains(&skill) {
+        found.push(invocation_finding(
+            &path,
+            1,
+            format!("Skill name `{skill}` is a command that a host already has."),
+            "Rename the skill.".to_owned(),
+        ));
+    }
+    let manual_only = head.is_manual_only();
+    if manual_only.is_none() {
+        found.push(invocation_finding(
+            &path,
+            1,
+            "The frontmatter does not set `disable-model-invocation` to `true` or `false`."
+                .to_owned(),
+            "Set `disable-model-invocation` explicitly.".to_owned(),
+        ));
+    }
+    found.extend(codex_metadata(files, skill, manual_only));
+    if let Some(manual_only) = manual_only {
+        let (line, description) = head
+            .entry("description")
+            .map_or((1, ""), |entry| (entry.line, entry.value));
+        found.extend(
+            description_problems(skill, description, manual_only)
+                .into_iter()
+                .map(|(problem, fix)| invocation_finding(&path, line, problem, fix)),
+        );
+    }
+    found
+}
+
+/// Compares a skill's `agents/openai.yaml` with its frontmatter.
+fn codex_metadata(files: &Files, skill: &str, manual_only: Option<bool>) -> Vec<Finding> {
+    let path = format!("skills/{skill}/agents/openai.yaml");
+    let Some(text) = files.text(&path) else {
+        return vec![invocation_finding(
+            &format!("skills/{skill}/SKILL.md"),
+            1,
+            "The skill has no `agents/openai.yaml`.".to_owned(),
+            format!("Add `{path}` with `interface` and `policy` blocks."),
+        )];
+    };
+    let metadata = CodexMetadata::parse(text);
+    let mut found = Vec::new();
+    if !metadata.has_interface {
+        found.push(invocation_finding(
+            &path,
+            1,
+            "The file has no `interface` block.".to_owned(),
+            "Add `interface` with a display name, a short description and a default prompt."
+                .to_owned(),
+        ));
+    }
+    if let Some(manual_only) = manual_only
+        && metadata.allows_implicit != Some(!manual_only)
+    {
+        let wanted = !manual_only;
+        found.push(invocation_finding(
+            &path,
+            1,
+            format!(
+                "`policy.allow_implicit_invocation` is not `{wanted}`, but `disable-model-invocation` is `{manual_only}`."
+            ),
+            format!("Set `policy.allow_implicit_invocation: {wanted}`."),
+        ));
+    }
+    found
+}
+
+/// Returns each problem of a description with its fix.
+fn description_problems(
+    skill: &str,
+    description: &str,
+    manual_only: bool,
+) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let has_trigger = TRIGGER.is_match(description, false);
+    if manual_only {
+        let ending = format!("Manual only (/{skill}).");
+        if !description.ends_with(&ending) {
+            found.push((
+                format!("The description of a manual-only skill does not end with `{ending}`."),
+                format!("End the description with `{ending}`."),
+            ));
+        }
+        if has_trigger {
+            found.push((
+                "The description of a manual-only skill has a trigger phrase.".to_owned(),
+                "Say what the skill does, without a phrase such as `Use when`.".to_owned(),
+            ));
+        }
+        return found;
+    }
+    if !has_trigger {
+        found.push((
+            "The description of a model-invocable skill has no trigger phrase.".to_owned(),
+            "Add a phrase such as `Use when`.".to_owned(),
+        ));
+    }
+    if SLASH_COMMAND.is_match(description, false) {
+        found.push((
+            "The description of a model-invocable skill names a slash command.".to_owned(),
+            "Name the skill without the slash.".to_owned(),
+        ));
+    }
+    found
+}
+
+/// Finds the skills and principles that a playbook declares and the plugin does not have.
 fn undeclared(files: &Files, skills: &BTreeSet<String>, path: &str) -> Vec<Finding> {
     let text = files.text(path).unwrap_or_default();
     let rows = lines(text);
     Head::parse(text)
         .declared_skills()
-        .filter(|(_, name, _)| !skills.contains(*name))
-        .map(|(line, name, optional)| {
-            dangling(
+        .filter_map(|(entry, name)| {
+            let (what, is_bundled) = if entry.key == "principles" {
+                let card = format!("{PRINCIPLES}{name}.md");
+                ("principle", files.0.contains_key(&card))
+            } else {
+                ("skill", skills.contains(name))
+            };
+            if is_bundled {
+                return None;
+            }
+            Some(dangling(
                 path,
-                (line, rows[line - 1]),
-                optional,
-                format!("Declared skill `{name}` is not bundled."),
-                "Add the skill or fix the frontmatter name.".to_owned(),
-            )
+                (entry.line, rows[entry.line - 1]),
+                entry.key == "optional-companions",
+                format!("Declared {what} `{name}` is not bundled."),
+                format!("Add the {what} or fix the frontmatter name."),
+            ))
         })
         .collect()
 }
@@ -553,5 +766,298 @@ fn check_markdown(
                 "Fix or remove the skill name.".to_owned(),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &str = "name: alpha\ndescription: Sort files. Use when asked to sort.\ndisable-model-invocation: false";
+    const MANUAL: &str = "name: alpha\ndescription: Sort files. Manual only (/alpha).\ndisable-model-invocation: true";
+
+    fn codex(allows: bool) -> String {
+        format!(
+            "interface:\n  display_name: \"Alpha\"\n\npolicy:\n  allow_implicit_invocation: {allows}\n"
+        )
+    }
+
+    fn plugin(files: &[(&str, &str)]) -> Files {
+        Files(
+            files
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), Some((*text).to_owned())))
+                .collect(),
+        )
+    }
+
+    fn audit(files: &Files, full: bool) -> Static {
+        let skills = files.skills().into_iter().collect();
+        run(
+            files,
+            &Scope {
+                skills,
+                full,
+                playbook: "",
+            },
+        )
+    }
+
+    /// Returns the invocation problems of one skill, each as its file and its text.
+    fn problems(skill: &str, front: &str, metadata: Option<&str>) -> Vec<String> {
+        let path = format!("skills/{skill}/SKILL.md");
+        let metadata_path = format!("skills/{skill}/agents/openai.yaml");
+        let text = format!("---\n{front}\n---\nDo it.\n");
+        let mut files = vec![(path.as_str(), text.as_str())];
+        files.extend(metadata.map(|text| (metadata_path.as_str(), text)));
+        audit(&plugin(&files), false)
+            .findings
+            .into_iter()
+            .filter(|found| found.kind == "invocation")
+            .map(|found| {
+                assert_eq!(
+                    (found.severity, found.removal_label.as_str()),
+                    (Severity::Low, "")
+                );
+                format!("{}: {}", found.path, found.problem)
+            })
+            .collect()
+    }
+
+    fn assert_only(found: &[String], part: &str) {
+        assert!(
+            found.len() == 1 && found[0].contains(part),
+            "{part}: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_consistent_skill_has_no_invocation_problem() {
+        assert_eq!(problems("alpha", MODEL, Some(&codex(true))), [""; 0]);
+        assert_eq!(problems("alpha", MANUAL, Some(&codex(false))), [""; 0]);
+    }
+
+    #[test]
+    fn the_invocation_mode_must_be_an_explicit_boolean() {
+        let without = MODEL.replace("\ndisable-model-invocation: false", "");
+        for front in [
+            without.clone(),
+            format!("{without}\n# disable-model-invocation: false"),
+            format!("{without}\nmetadata:\n  disable-model-invocation: false"),
+            format!("{without}\ndisable-model-invocation: maybe"),
+        ] {
+            let found = problems("alpha", &front, Some(&codex(true)));
+            assert_only(&found, "does not set `disable-model-invocation`");
+        }
+        let commented = format!("{MODEL} # the model may start it");
+        assert_eq!(problems("alpha", &commented, Some(&codex(true))), [""; 0]);
+    }
+
+    #[test]
+    fn codex_metadata_must_exist_and_agree() {
+        assert_only(
+            &problems("alpha", MODEL, None),
+            "has no `agents/openai.yaml`",
+        );
+        let policy = "policy:\n  allow_implicit_invocation: true\n";
+        for no_interface in [
+            policy.to_owned(),
+            format!("# interface:\n{policy}"),
+            format!("interface:\n{policy}"),
+        ] {
+            let found = problems("alpha", MODEL, Some(&no_interface));
+            assert_only(&found, "openai.yaml: The file has no `interface` block");
+        }
+        let interface = "interface:\n  display_name: \"Alpha\"\n";
+        for mismatch in [
+            codex(false),
+            interface.to_owned(),
+            format!("{interface}policy:\n  # allow_implicit_invocation: true\n"),
+            format!("{interface}allow_implicit_invocation: true\n"),
+            format!("{interface}dependencies:\n  allow_implicit_invocation: true\n"),
+            format!("{interface}policy:\n  products:\n    allow_implicit_invocation: true\n"),
+        ] {
+            let found = problems("alpha", MODEL, Some(&mismatch));
+            assert_only(&found, "`policy.allow_implicit_invocation` is not `true`");
+        }
+        let found = problems("alpha", MANUAL, Some(&codex(true)));
+        assert_only(&found, "`policy.allow_implicit_invocation` is not `false`");
+    }
+
+    #[test]
+    fn a_manual_only_description_ends_with_its_command_and_has_no_trigger() {
+        let metadata = codex(false);
+        let check = |description: &str| {
+            let front =
+                format!("name: alpha\ndescription: {description}\ndisable-model-invocation: true");
+            problems("alpha", &front, Some(&metadata))
+        };
+        for ending in [
+            "Sort files.",
+            "Sort files. Manual only (/beta).",
+            "Sort files. Manual only (/alpha). Fast.",
+        ] {
+            assert_only(&check(ending), "does not end with `Manual only (/alpha).`");
+        }
+        for trigger in [
+            "Use when idle.",
+            "use for lists.",
+            "Use to sort.",
+            "Use on lists.",
+        ] {
+            let found = check(&format!("{trigger} Manual only (/alpha)."));
+            assert_only(&found, "has a trigger phrase");
+        }
+        for near in [
+            "Not for docs (use docs-review).",
+            "Reuse for life.",
+            "Use fortran.",
+        ] {
+            assert_eq!(check(&format!("{near} Manual only (/alpha).")), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_model_invocable_description_has_a_trigger_and_no_command() {
+        let metadata = codex(true);
+        let check = |description: &str| {
+            let front =
+                format!("name: alpha\ndescription: {description}\ndisable-model-invocation: false");
+            problems("alpha", &front, Some(&metadata))
+        };
+        for none in [
+            "Sort files.",
+            "Reuse whenever.",
+            "Not for docs (use docs-review).",
+        ] {
+            assert_only(&check(none), "has no trigger phrase");
+        }
+        for command in [
+            "/alpha",
+            "(/alpha)",
+            "'/alpha'",
+            "/alpha.",
+            "/byte-stack:alpha",
+        ] {
+            let found = check(&format!("Use when asked for {command}"));
+            assert_only(&found, "names a slash command");
+        }
+        for near in [
+            "and/or",
+            "a/b/c",
+            "src/alpha.rs",
+            "/tmp/x",
+            "./alpha",
+            "/alpha.md",
+        ] {
+            assert_eq!(
+                check(&format!("Use when {near} is named.")),
+                [""; 0],
+                "{near}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_skill_can_not_take_the_name_of_a_host_command() {
+        for (skill, is_taken) in [
+            ("swarm", true),
+            ("plan", true),
+            ("compact", true),
+            ("grill-me", true),
+            ("byte-swarm", false),
+            ("planner", false),
+        ] {
+            let found = problems(skill, MODEL, Some(&codex(true)));
+            assert_eq!(!found.is_empty(), is_taken, "{skill}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_description_limits_count_manual_only_text_apart() {
+        let front = |mode: &str, chars: usize| {
+            format!(
+                "---\ndescription: {}\ndisable-model-invocation: {mode}\n---\n",
+                "x".repeat(chars)
+            )
+        };
+        let sizes = |full: bool, manual: usize, model: usize| {
+            let (manual, model) = (front("true", manual), front("false", model));
+            let checks = audit(
+                &plugin(&[
+                    ("skills/a/SKILL.md", &manual),
+                    ("skills/b/SKILL.md", &model),
+                ]),
+                full,
+            );
+            let problems: Vec<String> = checks
+                .findings
+                .into_iter()
+                .filter(|found| found.kind == "size")
+                .map(|found| format!("{} {}", found.path, found.problem))
+                .collect();
+            (
+                checks.description_chars,
+                checks.model_invocable_chars,
+                problems,
+            )
+        };
+        assert_eq!(sizes(true, 250, 250), (500, 250, Vec::new()));
+        let (_, _, over) = sizes(false, 250, 251);
+        assert_only(
+            &over,
+            "skills/b/SKILL.md Description is 251 characters (limit 250)",
+        );
+
+        // A long manual-only text counts for the plugin's budget, but not for the model's.
+        let count =
+            |found: &[String], part: &str| found.iter().filter(|text| text.contains(part)).count();
+        for (manual, model, totals) in [
+            (2000, 3000, (0, 0)),
+            (2001, 3000, (1, 0)),
+            (0, 3001, (0, 1)),
+        ] {
+            let (_, _, found) = sizes(true, manual, model);
+            let seen = (count(&found, "Total "), count(&found, "Model-invocable "));
+            assert_eq!(seen, totals, "{manual} {model}: {found:?}");
+        }
+        let (_, _, found) = sizes(false, 2001, 3001);
+        assert_eq!(
+            count(&found, "skills Total") + count(&found, "skills Model"),
+            0
+        );
+    }
+
+    #[test]
+    fn a_principle_is_a_card_and_not_a_skill() {
+        let playbook = "---\nskills: how\nprinciples: principle-a, how, principle-b\n---\n# P\n";
+        let files = plugin(&[
+            ("skills/bmode/SKILL.md", "# bmode\n"),
+            ("skills/bmode/playbooks/p.md", playbook),
+            ("skills/bmode/references/principles/principle-a.md", "# A\n"),
+            (
+                "skills/bmode/references/principles-old/principle-c.md",
+                "# C\n",
+            ),
+            ("skills/how/SKILL.md", "# How\n"),
+            ("skills/principle-b/SKILL.md", "# B\n"),
+        ]);
+        let scope = Scope {
+            skills: vec!["bmode".to_owned()],
+            full: false,
+            playbook: "p",
+        };
+        let kind = |checks: Static, kind: &str| -> Vec<String> {
+            let found = checks.findings.into_iter().filter(|it| it.kind == kind);
+            found.map(|it| it.path + " " + &it.problem).collect()
+        };
+        let dangling = kind(run(&files, &scope), "dangling reference");
+        assert_eq!(dangling.len(), 2, "{dangling:?}");
+        assert!(dangling[0].contains("principle `how`"));
+        assert!(dangling[1].contains("principle `principle-b`"));
+
+        // Cards are found by their folder. A folder with a similar name gets no such pass.
+        let unreferenced = kind(audit(&files, true), "unreferenced file");
+        assert_only(&unreferenced, "principles-old/principle-c.md");
     }
 }

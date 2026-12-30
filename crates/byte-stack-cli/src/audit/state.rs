@@ -248,6 +248,8 @@ pub(super) fn report_findings(fields: &Fields) -> Result<Vec<Finding>, Reason> {
 pub(super) struct Static {
     pub(super) total_skills: i64,
     pub(super) description_chars: i64,
+    /// The part of `description_chars` that hosts load for the model to choose from.
+    pub(super) model_invocable_chars: i64,
     pub(super) findings: Vec<Finding>,
 }
 
@@ -256,6 +258,7 @@ impl Static {
         json!({
             "total_skills": self.total_skills,
             "total_description_chars": self.description_chars,
+            "model_invocable_description_chars": self.model_invocable_chars,
             "findings": self.findings.iter().map(Finding::static_json).collect::<Vec<_>>(),
         })
     }
@@ -270,6 +273,7 @@ impl Static {
         Ok(Self {
             total_skills: total("total_skills")?,
             description_chars: total("total_description_chars")?,
+            model_invocable_chars: total("model_invocable_description_chars")?,
             findings: findings_with(fields, Finding::from_static)?,
         })
     }
