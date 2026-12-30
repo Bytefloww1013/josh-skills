@@ -5,7 +5,6 @@ the version sits at the newest byte-stack-v* tag or exactly one major, minor or 
 check skips when the checkout has no such tag, for example before the first release or in a shallow clone.
 """
 import json
-import os
 from pathlib import Path
 import re
 import shutil

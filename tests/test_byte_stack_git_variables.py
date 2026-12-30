@@ -215,21 +215,40 @@ class GitVariableTests(unittest.TestCase):
         self.for_each_case(check, roots=(source, linked))
 
 
+def starts_git(tree):
+    """A list that starts with "git", or a call of a `run` or `command` helper whose first argument is "git"."""
+    for node in ast.walk(tree):
+        words = node.elts if isinstance(node, ast.List) else []
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            words = node.args if name in ("run", "command") else []
+        if words and isinstance(words[0], ast.Constant) and words[0].value == "git":
+            return True
+    return False
+
+
+def loads_helper(tree):
+    return any(isinstance(node, ast.ImportFrom) and node.module == "git_env"
+               or isinstance(node, ast.Import) and "git_env" in {name.name for name in node.names}
+               for node in tree.body)
+
+
 class HelperTests(unittest.TestCase):
     def test_every_module_that_starts_git_loads_the_helper(self):
-        """The command has to be a list or an argument list that starts with "git", as in every module today."""
-        starts, missing = set(), []
-        for path in sorted((ROOT / "tests").glob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            commands = (getattr(node, "elts", None) or getattr(node, "args", None) for node in ast.walk(tree))
-            if any(isinstance(words, list) and words and isinstance(words[0], ast.Constant) and words[0].value == "git"
-                   for words in commands):
-                starts.add(path.name)
-                loaded = {name.name for node in tree.body if isinstance(node, ast.Import) for name in node.names}
-                if "git_env" not in loaded:
-                    missing.append(path.name)
-        self.assertLess({"test_evals.py", "check_byte_stack_claude_live.py"}, starts)
-        self.assertEqual(missing, [])
+        trees = {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in (ROOT / "tests").glob("*.py")}
+        starting = {name for name, tree in trees.items() if starts_git(tree)}
+        self.assertLess({"test_evals.py", "check_byte_stack_claude_live.py"}, starting)
+        self.assertEqual(sorted(name for name in starting if not loads_helper(trees[name])), [])
+
+    def test_the_word_git_alone_needs_no_helper(self):
+        for code, starts in (('self.assertIn("git", text)', False), ('for tool in ("git", "rg"): pass', False),
+                             ('shutil.which("git")', False), ('subprocess.run(["git", "init"])', True),
+                             ('self.command("git", "init")', True)):
+            with self.subTest(code=code):
+                self.assertEqual(starts_git(ast.parse(code)), starts)
+        for code in ("import git_env", "from git_env import redirects"):
+            with self.subTest(code=code):
+                self.assertTrue(loads_helper(ast.parse(code)))
 
 
 if __name__ == "__main__":
