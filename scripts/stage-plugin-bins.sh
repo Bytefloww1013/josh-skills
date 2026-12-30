@@ -77,6 +77,10 @@ for program in "${built[@]}"; do
 	mv -f "$BIN/$platform/.$program.new" "$BIN/$platform/$program"
 done
 cd "$BIN"
-LC_ALL=C "${sha256[@]}" */byte-stack* >SHA256SUMS.new
+# The shell sorts the names before it starts the command, so the locale has to be set for the shell itself.
+(
+	export LC_ALL=C
+	"${sha256[@]}" */byte-stack* >SHA256SUMS.new
+)
 mv -f SHA256SUMS.new SHA256SUMS
 cat SHA256SUMS

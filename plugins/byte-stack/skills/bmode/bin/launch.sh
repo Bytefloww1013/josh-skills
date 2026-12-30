@@ -34,7 +34,13 @@ while [ -L "$self" ] && [ "$links" -lt 40 ]; do
 	target=$(readlink "$self") || break
 	case $target in
 		/*) self=$target ;;
-		*) self=${self%/*}/$target ;;
+		*)
+			# Without a slash, the link is in the current folder.
+			case $self in
+				*/*) self=${self%/*}/$target ;;
+				*) self=$target ;;
+			esac
+			;;
 	esac
 	links=$((links + 1))
 done

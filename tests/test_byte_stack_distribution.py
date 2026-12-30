@@ -76,7 +76,8 @@ def unexpected_term_hits(plugin, pattern):
 PROGRAMS = "skills/bmode/bin"
 PLATFORMS = {"linux-x86_64", "linux-aarch64", "darwin-x86_64", "darwin-aarch64"}
 MAX_BINARY_BYTES = 50_000_000
-TEXT_RUN = re.compile(rb"[\x20-\x7e]{8,}")
+# The shortest forbidden terms have three characters.
+TEXT_RUN = re.compile(rb"[\x20-\x7e]{3,}")
 # A name starts with a letter or digit, so the path patterns inside byte-stack's own programs don't count.
 HOME_PATH = re.compile(rb"/(home|Users)/[A-Za-z0-9][A-Za-z0-9._-]*/")
 PINNED_CACHE = re.compile(rb"plugins/cache/[^/<]+/[^/<]+/([0-9a-f]{7,12}|[0-9]+\.[0-9]+\.[0-9]+)/")
@@ -272,6 +273,8 @@ class DistributionTests(unittest.TestCase):
         cases = (
             ("forbidden term", b"\x01model: Opus here\0"),
             ("forbidden term", b"\xffsee DeepSeek here\xff"),
+            *(("forbidden term", b"\0%s\0" % term) for term in
+              (b"opus", b"sonnet", b"haiku", b"fable", b"neon", b"gpt-5", b"sol", b"hy4")),
             ("home path", b"\0/home/%s/.cargo/registry/x.rs\0" % b"someone"),
             ("home path", b"\0/Users/%s/dev/x.rs\0" % b"someone"),
             ("home path", b"\0" + os.fsencode(Path.home()) + b"/x.rs\0"),
@@ -319,6 +322,35 @@ class DistributionTests(unittest.TestCase):
             self.assertNotIn(os.fsencode(self.temp), program.read_bytes())
             digests.append(hashlib.sha256(program.read_bytes()).hexdigest())
         self.assertEqual(digests[0], digests[1])
+
+    @unittest.skipUnless("en_US.utf8" in subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout
+                         if shutil.which("locale") else False, "needs a locale that sorts unlike C")
+    def test_the_stage_script_sorts_the_checksums_the_same_in_every_locale(self):
+        repo = self.temp / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        script = repo / "scripts/stage-plugin-bins.sh"
+        shutil.copy2(ROOT / "scripts/stage-plugin-bins.sh", script)
+        # C sorts a capital first, and en_US sorts it by its letter.
+        for platform_name in ("Zeta", "alpha"):
+            other = repo / "plugins/byte-stack" / PROGRAMS / platform_name / "byte-stack"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"x")
+        tools = self.temp / "tools"
+        tools.mkdir()
+        for name, body in (
+            ("rustc", "echo /sysroot"),
+            ("cargo", 'mkdir -p target/stage/x86_64-unknown-linux-gnu/release\n'
+                      'echo x > target/stage/x86_64-unknown-linux-gnu/release/byte-stack'),
+        ):
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            (tools / name).chmod(0o755)
+        for locale in ("C", "en_US.utf8"):
+            with self.subTest(locale=locale):
+                self.env.pop("LC_ALL", None)
+                self.env.update(PATH=f"{tools}:{os.environ['PATH']}", LC_ALL=locale)
+                out = self.command("bash", str(script), "--target", "x86_64-unknown-linux-gnu")
+                self.assertEqual([line.split("  ")[1] for line in out.splitlines()],
+                                 ["Zeta/byte-stack", "alpha/byte-stack", "linux-x86_64/byte-stack"])
 
     @unittest.skipUnless(shutil.which("codex"), "Codex CLI unavailable")
     def test_codex_install(self):
