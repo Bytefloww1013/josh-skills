@@ -139,8 +139,10 @@ Pass `--out <path>` to write to another file, or `--out -` to print the JSON to 
 Run the synthetic unit suite without `hyperfine`:
 
 ```sh
-python3 -m unittest tests/test_byte_stack_perf.py
+PYTHONPATH=tests python3 -m unittest test_byte_stack_perf test_byte_stack_perf_ru
 ```
+
+`test_byte_stack_perf_ru` holds the two tests that limit the CPU time and the memory of a real process. `scripts/verify.sh` runs that module after the other checks have ended, so that their load can't raise those numbers.
 
 Run the offline external checks (compiling `ru.c`, V4 schema validation, V3 missing `ru`, and V6 unknown selector):
 

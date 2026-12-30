@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ PASSING_TEST = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_p
 STUBS = {
     "tests/test_one.py": PASSING_TEST,
     "tests/test_byte_stack_perf.py": PASSING_TEST,
+    "tests/test_byte_stack_perf_ru.py": PASSING_TEST,
     "tests/test_evals.py": PASSING_TEST,
     "tests/test_antigravity_plugin_install.py": "",
     "plugins/arch-skills/hooks/hook.py": "",
@@ -35,6 +37,8 @@ STUBS = {
     "evals/run.py": "",
     "Cargo.toml": "",
 }
+XARGS = shutil.which("xargs")
+CI_LEAVES_OUT = ("byte_stack_perf", "byte_stack_perf_ru", "antigravity_plugin_install", "evals")
 # Writes down its arguments, and fails for the call that FAIL_CARGO names.
 CARGO = '#!/bin/sh\necho "$*" >>"$(dirname "$0")/calls"\necho "cargo ran"\n[ "$*" != "$FAIL_CARGO" ]\n'
 CARGO_CALLS = [
@@ -184,7 +188,7 @@ class RunTests(RepoCase):
     def test_ci_names_each_check_it_leaves_out(self):
         code, output = self.verify("--ci")
         self.assertEqual(code, 0, output)
-        for name in ("byte_stack_perf", "antigravity_plugin_install", "evals"):
+        for name in CI_LEAVES_OUT:
             self.assertRegex(output, rf"(?m)^skip  tests/test_{name}\.py  \w+")
 
     def test_ci_runs_the_evals_test_when_evals_change(self):
@@ -195,7 +199,7 @@ class RunTests(RepoCase):
 
     def test_the_ci_list_holds_the_checks_that_ci_runs(self):
         full, ci = (set(self.verify(*args)[1].splitlines()) for args in (["--list"], ["--ci", "--list"]))
-        left_out = {f"tests/test_{name}.py" for name in ("byte_stack_perf", "antigravity_plugin_install", "evals")}
+        left_out = {f"tests/test_{name}.py" for name in CI_LEAVES_OUT}
         self.assertEqual(full - ci, left_out)
         self.assertLess(ci, full)
 
@@ -217,6 +221,75 @@ class RunTests(RepoCase):
         code, output = self.verify("--fast")
         self.assertEqual(code, 2)
         self.assertNotIn("--fast", output)
+
+    def jobs(self, *args, cores):
+        """The most checks that a run starts at the same time on a machine with this many cores."""
+        seen = self.repo.parent / "jobs"
+        seen.unlink(missing_ok=True)
+        for name, body in {
+            "nproc": f"echo {cores}\n",
+            "xargs": f'for arg; do [ "$last" != -P ] || echo "$arg" >>"{seen}"; last=$arg; done\nexec {XARGS} "$@"\n',
+        }.items():
+            stub = self.cargo.with_name(name)
+            stub.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+            stub.chmod(0o755)
+        code, output = self.verify("--ci", *args)
+        self.assertEqual(code, 0, output)
+        return int(seen.read_text(encoding="utf-8").split()[0])
+
+    def test_the_cores_and_the_limit_of_12_set_the_jobs(self):
+        self.assertEqual([self.jobs(cores=cores) for cores in (2, 12, 64)], [2, 12, 12])
+
+    def test_jobs_replaces_the_default(self):
+        self.assertEqual([self.jobs("--jobs", n, cores=4) for n in ("1", "20")], [1, 20])
+
+    def test_a_bad_number_of_jobs_is_refused_with_fixed_text(self):
+        for args in (["0"], ["-1"], ["08"], ["1000"], ["2x"], ["2\n3"], ["1.5"], [""], ["--ci"], []):
+            with self.subTest(args=args):
+                code, output = self.verify("--jobs", *args)
+                self.assertEqual(code, 2)
+                self.assertEqual(output, "verify: --jobs needs a whole number from 1 to 999\n")
+
+    def test_only_the_ru_limits_run_alone(self):
+        flags = self.repo.parent / "flags"
+        flags.mkdir()
+        head = f"import pathlib, time\nflags = pathlib.Path({str(flags)!r})\n"
+        # This check ends only after the perf check has started, so the two have to run at the same time.
+        self.write("tests/test_one.py", head + (
+            "end = time.monotonic() + 30\n"
+            "while not (flags / 'perf').exists():\n"
+            "    assert time.monotonic() < end, 'the perf check did not start'\n"
+            "    time.sleep(0.01)\n"
+            "time.sleep(0.3)\n"
+            "(flags / 'one').touch()\n"
+        ) + PASSING_TEST)
+        self.write("tests/test_byte_stack_perf.py", head + "(flags / 'perf').touch()\n" + PASSING_TEST)
+        self.write("tests/test_byte_stack_perf_ru.py", head + "assert (flags / 'one').exists()\n" + PASSING_TEST)
+        output = self.verify("--jobs", "4")[1]
+        for name in ("one", "byte_stack_perf", "byte_stack_perf_ru"):
+            self.assert_result(output, "ok", f"tests/test_{name}.py")
+
+    def test_compiled_python_goes_to_a_folder_that_the_run_removes(self):
+        seen = self.repo.parent / "prefix"
+        self.write("tests/helper.py", "")
+        self.write("tests/test_one.py", (
+            "import pathlib, sys\nimport helper\n"
+            f"pathlib.Path({str(seen)!r}).write_text(sys.pycache_prefix)\n"
+            "assert pathlib.Path(helper.__cached__).is_file()\n"
+        ) + PASSING_TEST)
+        env = {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
+        kill = "import os, signal, time; time.sleep(0.5); os.killpg(0, signal.SIGTERM)"
+        for end, code in (("pass", 0), ("self.fail()", 1), (kill, -signal.SIGTERM)):
+            with self.subTest(end=end):
+                self.write("tests/test_two.py", PASSING_TEST.replace("        pass\n", f"        {end}\n"))
+                seen.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", str(self.repo / "scripts/verify.sh"), "--ci"], cwd=self.repo, env=env,
+                    capture_output=True, text=True, start_new_session=True,
+                )
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertFalse(Path(seen.read_text(encoding="utf-8")).parent.exists())
+                self.assertEqual(list(self.repo.rglob("__pycache__")), [])
 
 
 class ArchSkillsVersionTests(RepoCase):
