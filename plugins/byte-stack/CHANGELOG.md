@@ -2,6 +2,11 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.8
+
+- Resolve 18 audit findings in architect, issue-queue, and swarm skills (#240). <!-- #265 -->
+- Resolve the audit findings in the skill, playbooks and briefs. <!-- #267 -->
+
 ## 1.10.7
 
 - Resolve 12 audit findings in sharpen, technical-writing, how, and TypeScript skills (#242). <!-- #263 -->
