@@ -11,11 +11,13 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +29,6 @@ BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
 PRINCIPLE_CARDS = BYTE_STACK_SKILLS / "bmode/references/principles"
 CONTEXT_GUARD_CARD = PRINCIPLE_CARDS / "principle-guard-the-context-window.md"
 LAUNCH = BYTE_STACK_SKILLS / "bmode/bin/launch.sh"
-[PROGRAM] = LAUNCH.parent.glob("*/byte-stack")
 PLUGIN_SKILL_ROOTS = (
     ("byte-stack", BYTE_STACK_SKILLS),
     ("arch-skills", ARCH_SKILLS),
@@ -352,6 +353,15 @@ def run_assets(launch: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def host_program(programs: Path = LAUNCH.parent) -> Path:
+    """Return the committed byte-stack program for this computer, from the folder that `launch.sh` picks."""
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    program = programs / f"{platform.system().lower()}-{machine}/byte-stack"
+    if not program.is_file():
+        raise FileNotFoundError(f"no byte-stack program for this computer: {program}")
+    return program
+
+
 def audit_skills(skills_dir: Path) -> dict:
     """Run the shipped `byte-stack audit` on a folder of skills, and return its static checks.
 
@@ -377,7 +387,7 @@ def audit_skills(skills_dir: Path) -> dict:
         launch = plugin / "skills/bmode/bin/launch.sh"
         proc = subprocess.run(
             ["/bin/sh", str(launch), "byte-stack", "audit", "plan", "--full", "--out", f"{tmp}/run"],
-            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(PROGRAM)}, capture_output=True, text=True, check=False,
+            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(host_program())}, capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             raise RuntimeError(f"byte-stack audit failed: {proc.stderr}")
@@ -847,6 +857,28 @@ class Tier1StructuralTests(unittest.TestCase):
         for bad in ("metadata:\n  - a\n  b: c", "metadata:\n  b: c\n  - a", "name2: x\n  b: c"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_skill_frontmatter(f"---\nname: x\n{bad}\n---\n", allow_nested=True)
+
+    def test_the_audit_runs_the_program_for_this_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in ("linux-x86_64", "linux-aarch64", "darwin-aarch64"):
+                (Path(tmp) / folder).mkdir()
+                (Path(tmp) / folder / "byte-stack").touch()
+            for system, machine, folder in (
+                ("Linux", "x86_64", "linux-x86_64"),
+                ("Linux", "aarch64", "linux-aarch64"),
+                ("Darwin", "arm64", "darwin-aarch64"),
+                ("Darwin", "x86_64", None),
+            ):
+                with (
+                    self.subTest(system=system, machine=machine),
+                    mock.patch("platform.system", return_value=system),
+                    mock.patch("platform.machine", return_value=machine),
+                ):
+                    if folder is None:
+                        with self.assertRaisesRegex(FileNotFoundError, "darwin-x86_64/byte-stack"):
+                            host_program(Path(tmp))
+                    else:
+                        self.assertEqual(host_program(Path(tmp)), Path(tmp) / folder / "byte-stack")
 
     def test_each_rule_of_the_shipped_audit_reaches_the_skill_checks(self):
         # The unit tests in crates/byte-stack-cli/src/audit/checks.rs cover the hostile forms of each rule.

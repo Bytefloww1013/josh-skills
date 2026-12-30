@@ -281,6 +281,80 @@ fn frontmatter_is_flat_and_closed() {
 }
 
 #[test]
+fn a_frontmatter_value_is_a_scalar_on_one_line() {
+    let read = |value: &str| {
+        let front = parse_frontmatter(&format!("---\nuse-when: {value}\n---\nbody\n"));
+        front.map(|front| front.get("use-when").unwrap().to_owned())
+    };
+    for (value, text) in [
+        ("", ""),
+        ("# note", ""),
+        ("Sort files.", "Sort files."),
+        ("Sort files. # note", "Sort files."),
+        ("Sort files.\t# note", "Sort files."),
+        ("issue#12 and C#", "issue#12 and C#"),
+        ("it''s \"so\" 'odd' a:b -x", "it''s \"so\" 'odd' a:b -x"),
+        ("''", ""),
+        ("''''", "'"),
+        ("'it''s #1: C:\\n'", "it's #1: C:\\n"),
+        ("'Sort ''all'' # files' # don't", "Sort 'all' # files"),
+        ("\"\"", ""),
+        ("\"Fix #1: all\" # say \"when\"", "Fix #1: all"),
+        ("\"Fix all\"\t#", "Fix all"),
+        (r#""a \"b\" \\" # \"#, "a \"b\" \\"),
+        (r#""\x41\u00e9\U0001F600\uD83D\uDE00""#, "Aé😀😀"),
+        (
+            r#""\0\a\b\t\n\v\f\r\e\ \/\N\_\L\P""#,
+            "\0\x07\x08\t\n\x0b\x0c\r\x1b /\u{85}\u{a0}\u{2028}\u{2029}",
+        ),
+        ("\"a\tb\\\tc\"", "a\tb\tc"),
+    ] {
+        assert_eq!(read(value).as_deref().ok(), Some(text), "{value}");
+    }
+    for value in [
+        "\"",
+        "'",
+        "\"no end",
+        "'no end",
+        "'it''s",
+        "'it''",
+        "\"no end\\\"",
+        "\"no end\\",
+        "\"no end # note",
+        "\"a\" b",
+        "\"a\"# note",
+        "'a' b",
+        "'a'# note",
+        r#""\q""#,
+        r#""\x4""#,
+        r#""\x+4""#,
+        r#""\xé""#,
+        r#""\uD83D""#,
+        r#""\uD83Dx""#,
+        r#""\uD83D\u0041""#,
+        r#""\uDE00""#,
+        r#""\U00110000""#,
+        "\"a\u{1}b\"",
+        "|",
+        ">-",
+        "[a, b]",
+        "{a: b}",
+        "&a b",
+        "*a",
+        "!!str a",
+        "@a",
+        "`a`",
+        "%a",
+        "- a",
+        "? a",
+        "a: b",
+        "a:",
+    ] {
+        assert!(read(value).is_err(), "{value}");
+    }
+}
+
+#[test]
 fn skill_names_are_plain_slugs() {
     let list = parse_skill_list("how, arch-skills:review").unwrap();
     assert_eq!(
@@ -831,6 +905,20 @@ fn a_frontmatter_key_is_never_repeated() {
         assert_eq!(error.message(), "duplicate frontmatter key");
         let problems = validate_playbook_text(&twice, None, None);
         assert!(!format!("{problems:?}").contains(&marker), "{problems:?}");
+    }
+}
+
+#[test]
+fn a_captured_trigger_reads_back_as_written() {
+    for trigger in [
+        "`verify.sh` fails on one check",
+        "a check fails\t# or is slow",
+        "@owner asks for a \"clean\" run",
+        "it's slow: find out why",
+    ] {
+        let text = render_playbook(&payload(&json!({"use_when": trigger}))).unwrap();
+        let front = parse_frontmatter(&text).unwrap();
+        assert_eq!(front.get("use-when"), Some(trigger));
     }
 }
 

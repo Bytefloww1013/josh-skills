@@ -10,11 +10,12 @@ import subprocess
 import tempfile
 import unittest
 
+from test_byte_stack_routing import host_program
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/audit"
 LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
-[PROGRAM] = LAUNCH.parent.glob("*/byte-stack")
 AGENTS_DIR = PLUGIN / "agents"
 DOCS_REVIEW_LINES = (PLUGIN / "skills/docs-review/SKILL.md").read_text(encoding="utf-8").splitlines()
 
@@ -55,7 +56,7 @@ def run_audit(launch: Path, *args: str, path: Path | None = None) -> subprocess.
         ["/bin/sh", str(launch), "byte-stack", "audit", *args],
         capture_output=True,
         text=True,
-        env={**os.environ, "BYTE_STACK_BIN": str(PROGRAM), "PATH": str(path or os.environ["PATH"])},
+        env={**os.environ, "BYTE_STACK_BIN": str(host_program()), "PATH": str(path or os.environ["PATH"])},
         check=False,
     )
 

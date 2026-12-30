@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use crate::rx::{is_printable, lines, strip};
 use crate::safety::FixedError;
 
+use super::scalar::parse_scalar;
+
 /// A folder of assets in a skill or a repo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -116,11 +118,12 @@ impl Frontmatter {
     }
 }
 
-/// Reads flat `key: value` frontmatter. A value can be plain, or in single or double quotes.
+/// Reads flat `key: value` frontmatter. [`parse_scalar`] says which values it accepts.
 ///
 /// # Errors
 ///
-/// Returns a [`FixedError`] for frontmatter without an end, a nested or repeated key, or a broken quoted text.
+/// Returns a [`FixedError`] for frontmatter without an end, a nested or repeated key, or a value that is not a
+/// scalar on one line.
 pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
     let rows = lines(content);
     if rows.first() != Some(&"---") {
@@ -143,8 +146,11 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         if !is_slug(key) {
             return Err(FixedError::new("invalid frontmatter key"));
         }
-        let value = scalar(strip(value)).ok_or(FixedError::new("invalid frontmatter string"))?;
-        if meta.insert(key.to_owned(), value).is_some() {
+        let value = parse_scalar(value).ok_or(FixedError::new("invalid frontmatter string"))?;
+        if meta
+            .insert(key.to_owned(), value.as_str().to_owned())
+            .is_some()
+        {
             return Err(FixedError::new("duplicate frontmatter key"));
         }
     }
@@ -152,17 +158,6 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         meta,
         body: rows[end + 2..].join("\n"),
     })
-}
-
-/// Reads one value. `None` means a quoted text without its end or with a bad escape.
-fn scalar(value: &str) -> Option<String> {
-    if value.starts_with('"') {
-        return serde_json::from_str(value).ok();
-    }
-    let Some(rest) = value.strip_prefix('\'') else {
-        return Some(value.to_owned());
-    };
-    Some(rest.strip_suffix('\'')?.replace("''", "'"))
 }
 
 /// Matches `[a-z0-9][a-z0-9-]*`, the form of a frontmatter key, a plugin name and a skill name.

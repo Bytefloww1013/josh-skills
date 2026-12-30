@@ -1,10 +1,10 @@
 //! The checks that need no reader: files that nothing names, references to nothing, size limits, and how hosts invoke
 //! each skill.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use byte_stack_core::assets::{Scalar, parse_scalar};
 use byte_stack_core::rx::{lines, rx, strip};
 
 use super::state::{Finding, Severity, Static};
@@ -105,9 +105,8 @@ pub(super) struct Scope<'s> {
 struct Entry<'t> {
     line: usize,
     key: &'t str,
-    /// The value as written, with its quotes. YAML reads `"false"` as text, not as a boolean.
-    raw: &'t str,
-    value: &'t str,
+    /// `None` for a value that is not a scalar on one line, such as a list or a text that goes on in the next line.
+    value: Option<Scalar<'t>>,
 }
 
 /// The frontmatter of a file, and the number of lines after it.
@@ -133,18 +132,17 @@ impl<'t> Head<'t> {
                 body_lines: rows.len(),
             };
         };
-        let entries = rows[1..=end]
+        let front = &rows[1..=end];
+        let entries = front
             .iter()
             .zip(2..)
             .filter(|(row, _)| !row.starts_with([' ', '\t', '#']))
             .filter_map(|(row, line)| {
                 let (key, value) = row.split_once(':')?;
-                let raw = strip(value);
                 Some(Entry {
                     line,
                     key: strip(key),
-                    raw,
-                    value: unquoted(raw),
+                    value: parse_scalar(value).filter(|_| !goes_on(&front[line - 1..])),
                 })
             })
             .collect();
@@ -160,31 +158,33 @@ impl<'t> Head<'t> {
         self.entries.iter().rfind(|entry| entry.key == key)
     }
 
-    /// Returns the description as a host reads it, without its quotes and escapes.
-    fn description(&self) -> Cow<'t, str> {
-        let Some(entry) = self.entry("description") else {
-            return Cow::Borrowed("");
-        };
-        if entry.raw.starts_with('\'') {
-            return Cow::Owned(entry.value.replace("''", "'"));
-        }
-        // JSON has the escapes that a double-quoted YAML text needs. Any other text stays as written.
-        serde_json::from_str(entry.raw).map_or(Cow::Borrowed(entry.value), Cow::Owned)
+    /// Returns the description as a host reads it, without its quotes, escapes and comment.
+    ///
+    /// It is empty when the file has none, and when [`invocation`] reports that the audit can't read it.
+    fn description(&self) -> &str {
+        self.entry("description")
+            .and_then(|entry| entry.value.as_ref())
+            .map_or("", Scalar::as_str)
     }
 
     /// Reports whether only the user can start the skill. `None` means that the file does not say so.
     fn is_manual_only(&self) -> Option<bool> {
-        flag(self.entry("disable-model-invocation")?.raw)
+        flag(self.entry("disable-model-invocation")?.value.as_ref()?)
     }
 
-    /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
-    fn declared_skills(&self) -> impl Iterator<Item = (&Entry<'t>, &'t str)> {
+    /// Returns the entries of a playbook that list skills or principles.
+    fn skill_lists(&self) -> impl Iterator<Item = &Entry<'t>> {
         self.entries
             .iter()
             .filter(|entry| matches!(entry.key, "skills" | "principles" | "optional-companions"))
-            .flat_map(|entry| {
-                entry
-                    .value
+    }
+
+    /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
+    fn declared_skills(&self) -> impl Iterator<Item = (&Entry<'t>, &str)> {
+        self.skill_lists()
+            .filter_map(|entry| Some((entry, entry.value.as_ref()?.as_str())))
+            .flat_map(|(entry, names)| {
+                names
                     .split(',')
                     .map(strip)
                     .filter(|name| !name.is_empty() && !name.contains(':'))
@@ -193,26 +193,36 @@ impl<'t> Head<'t> {
     }
 }
 
-/// Reads a YAML boolean, with or without a comment after it. A quoted value is text, not a boolean.
-fn flag(value: &str) -> Option<bool> {
-    strip(uncommented(value)).parse().ok()
+/// Reports whether a value goes on in the rows after it, as a nested map, a list or more text.
+fn goes_on(after: &[&str]) -> bool {
+    after
+        .iter()
+        .find(|row| !matches!(strip(row).chars().next(), None | Some('#')))
+        .is_some_and(|row| row.starts_with([' ', '\t', '-']))
 }
 
-/// Reports whether a YAML value on one line holds text. Quotes around nothing, a comment and a null do not.
+/// Reads a YAML boolean. A quoted value is text, not a boolean.
+fn flag(value: &Scalar<'_>) -> Option<bool> {
+    match value {
+        Scalar::Plain(text) => text.parse().ok(),
+        Scalar::Quoted(_) => None,
+    }
+}
+
+/// Reports whether a YAML value is a scalar on one line that holds text. A null does not.
 fn has_text(value: &str) -> bool {
-    let value = strip(uncommented(value));
-    !matches!(value, "~" | "null" | "[]") && !strip(unquoted(value)).is_empty()
+    match parse_scalar(value) {
+        Some(Scalar::Plain(text)) => !matches!(text, "" | "~" | "null"),
+        Some(Scalar::Quoted(text)) => !strip(&text).is_empty(),
+        None => false,
+    }
 }
 
-/// Cuts a YAML comment, which starts at a `#` that is first or follows whitespace.
-///
-/// It also cuts at such a `#` inside quotes. The rest still shows whether the value is a boolean or holds text.
-fn uncommented(value: &str) -> &str {
-    value
-        .match_indices('#')
-        .map(|(at, _)| &value[..at])
-        .find(|before| before.chars().next_back().is_none_or(char::is_whitespace))
-        .unwrap_or(value)
+/// Reports whether a YAML list on one line has an item.
+fn has_item(value: &str) -> bool {
+    strip(value)
+        .strip_prefix('[')
+        .is_some_and(|items| !strip(items).is_empty() && !strip(items).starts_with(']'))
 }
 
 /// The keys that `interface` must fill in for Codex. Any one name of a group is enough.
@@ -269,11 +279,13 @@ impl<'t> CodexMetadata<'t> {
             match (block, key) {
                 ("interface", _) => {
                     found.has_interface = true;
-                    if has_text(value) {
+                    if has_text(value) || (key == "default_prompts" && has_item(value)) {
                         found.filled.insert(key);
                     }
                 }
-                ("policy", "allow_implicit_invocation") => found.allows_implicit = flag(value),
+                ("policy", "allow_implicit_invocation") => {
+                    found.allows_implicit = parse_scalar(value).as_ref().and_then(flag);
+                }
                 _ => {}
             }
         }
@@ -290,18 +302,13 @@ impl<'t> CodexMetadata<'t> {
     }
 }
 
-fn unquoted(value: &str) -> &str {
-    ['"', '\'']
-        .iter()
-        .find_map(|&quote| value.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(value)
-}
-
 /// Returns the skills that a playbook of the snapshot declares.
-pub(super) fn declared_skills<'f>(files: &'f Files, playbook: &str) -> BTreeSet<&'f str> {
+pub(super) fn declared_skills(files: &Files, playbook: &str) -> BTreeSet<String> {
     let text = files.text(&playbook_path(playbook)).unwrap_or_default();
     let head = Head::parse(text);
-    head.declared_skills().map(|(_, name)| name).collect()
+    head.declared_skills()
+        .map(|(_, name)| name.to_owned())
+        .collect()
 }
 
 pub(super) fn playbook_path(playbook: &str) -> String {
@@ -651,10 +658,20 @@ fn invocation(files: &Files, skill: &str, head: &Head<'_>) -> Vec<Finding> {
         ));
     }
     found.extend(codex_metadata(files, skill, manual_only));
-    if let Some(manual_only) = manual_only {
-        let line = head.entry("description").map_or(1, |entry| entry.line);
+    let description = head.entry("description");
+    let line = description.map_or(1, |entry| entry.line);
+    if description.is_some_and(|entry| entry.value.is_none()) {
+        found.push(invocation_finding(
+            &path,
+            line,
+            "The description is not a YAML text on one line, so its length is not counted."
+                .to_owned(),
+            "Write the description on one line, in double quotes if it holds `: ` or ` #`."
+                .to_owned(),
+        ));
+    } else if let Some(manual_only) = manual_only {
         found.extend(
-            description_problems(skill, &head.description(), manual_only)
+            description_problems(skill, head.description(), manual_only)
                 .into_iter()
                 .map(|(problem, fix)| invocation_finding(&path, line, problem, fix)),
         );
@@ -691,7 +708,7 @@ fn codex_metadata(files: &Files, skill: &str, manual_only: Option<bool>) -> Vec<
             &path,
             1,
             problem,
-            "Fill in `display_name`, `short_description` and `default_prompt` under `interface`."
+            "Fill in `display_name`, `short_description` and `default_prompt` under `interface`, each on one line."
                 .to_owned(),
         )
     }));
@@ -754,8 +771,23 @@ fn description_problems(
 fn undeclared(files: &Files, skills: &BTreeSet<String>, path: &str) -> Vec<Finding> {
     let text = files.text(path).unwrap_or_default();
     let rows = lines(text);
-    Head::parse(text)
-        .declared_skills()
+    let head = Head::parse(text);
+    let unreadable = head
+        .skill_lists()
+        .filter(|entry| entry.value.is_none())
+        .map(|entry| {
+            dangling(
+                path,
+                (entry.line, rows[entry.line - 1]),
+                false,
+                format!(
+                    "The value of `{}` is not a YAML text on one line.",
+                    entry.key
+                ),
+                "Write the names on one line, with commas between them.".to_owned(),
+            )
+        });
+    head.declared_skills()
         .filter_map(|(entry, name)| {
             let (what, is_bundled) = if entry.key == "principles" {
                 let card = format!("{PRINCIPLES}{name}.md");
@@ -774,6 +806,7 @@ fn undeclared(files: &Files, skills: &BTreeSet<String>, path: &str) -> Vec<Findi
                 format!("Add the {what} or fix the frontmatter name."),
             ))
         })
+        .chain(unreadable)
         .collect()
 }
 
@@ -1015,6 +1048,9 @@ mod tests {
                 " ''\t# Alpha",
                 " ~",
                 " null",
+                " \"Alpha",
+                " 'Alpha",
+                " [Alpha]",
             ] {
                 assert_missing(&[&format!("{key}:{empty}")]);
             }
@@ -1054,6 +1090,7 @@ mod tests {
         for rows in [
             &["default_prompts:"][..],
             &["default_prompts: []"],
+            &["default_prompts: [ ] # $alpha sort"],
             &["default_prompts:", "  -", "  - \"\"", "  - # $alpha sort"],
             &["default_prompts:", "examples:", "  - \"$alpha sort\""],
             &["default_prompts:", "  nested:", "    - \"$alpha sort\""],
@@ -1172,13 +1209,59 @@ mod tests {
             (r#""\u00e9\\""#, 2),
             ("'it''s'", 4),
             ("it''s", 5),
-            (r#""a \q""#, 4),
+            ("a \"b\" # note", 5),
+            ("'it''s #1' # note", 7),
+            (r##""\x41 \"#1\"" # note"##, 6),
         ] {
             assert_eq!(sizes(description), chars, "{description}");
         }
+        let front = MANUAL.replace("\ndisable", " # note\ndisable");
+        assert_eq!(problems("alpha", &front, Some(&codex(false))), [""; 0]);
         let front = MODEL.replace("Sort files. Use when", r#""Sort files. Use\twhen"#);
         let front = front.replace("to sort.", "to sort.\"");
         assert_eq!(problems("alpha", &front, Some(&codex(true))), [""; 0]);
+    }
+
+    #[test]
+    fn a_description_that_the_audit_can_not_read_is_one_finding() {
+        for description in [
+            "\"Use when no end",
+            "'Use when it''s",
+            r#""Use when \q""#,
+            "Use when: now",
+            "[Use when]",
+            "|\n  Use when asked.",
+            "Use when\n  asked.",
+            "Use when\n\n  # note\n  asked.",
+            "\n  Use when asked.",
+            "\"Use when\"\n  asked.",
+        ] {
+            let front = format!("disable-model-invocation: false\ndescription: {description}");
+            let found = problems("alpha", &front, Some(&codex(true)));
+            assert_only(&found, "The description is not a YAML text on one line");
+        }
+        let front = "description: Use when asked.\n  # note\n\ndisable-model-invocation: false";
+        assert_eq!(problems("alpha", front, Some(&codex(true))), [""; 0]);
+    }
+
+    #[test]
+    fn a_list_of_skills_that_the_audit_can_not_read_is_a_finding() {
+        const UNREADABLE: &str = "The value of `skills` is not a YAML text on one line.";
+        for (value, problem) in [
+            ("alpha # note", None),
+            ("\"alpha\"", None),
+            ("beta", Some("Declared skill `beta` is not bundled.")),
+            ("[alpha]", Some(UNREADABLE)),
+            ("\n  - alpha", Some(UNREADABLE)),
+            ("\n- alpha", Some(UNREADABLE)),
+        ] {
+            let path = playbook_path("p");
+            let text = format!("---\nskills: {value}\n---\n");
+            let files = plugin(&[("skills/alpha/SKILL.md", ""), (&path, &text)]);
+            let found = undeclared(&files, &files.skills(), &path);
+            let found: Vec<&str> = found.iter().map(|found| found.problem.as_str()).collect();
+            assert_eq!(found, Vec::from_iter(problem), "{value}");
+        }
     }
 
     #[test]
