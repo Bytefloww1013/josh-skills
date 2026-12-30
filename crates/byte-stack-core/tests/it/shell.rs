@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use byte_stack_core::shell::{
-    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, check_argv, mutated_paths,
-    parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text, tokenize,
+    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, SimpleCommand, check_argv,
+    mutated_paths, parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text,
+    tokenize,
 };
 
 fn read(cmd: &str) -> ShellAnalysis {
@@ -953,5 +954,74 @@ fn sed_in_place_files_are_found_after_any_option() {
         "sed --in-place=$SUF x",
     ] {
         assert!(writes(cmd).contains(&"/work/x".to_owned()), "{cmd}");
+    }
+}
+
+#[test]
+fn commands_that_can_run_side_by_side_overlap() {
+    for cmd in [
+        "a | b",
+        "a |& b",
+        "a | { true; b; }",
+        "(a; true) | b",
+        "sh -c 'a | b'",
+        "a & b",
+        "a && true & b",
+        "for i in 1 2; do a; b; done",
+        "true <(a) <(b)",
+        "f() { a; }; b; f",
+    ] {
+        let analysis = read(cmd);
+        let at = |name| {
+            let is_it = |command: &SimpleCommand| command.name() == Some(name);
+            analysis.commands.iter().position(is_it).expect(name)
+        };
+        assert!(analysis.may_overlap(at("a"), at("b")), "{cmd}");
+    }
+    for cmd in [
+        "a; b",
+        "a\nb",
+        "a && b",
+        "a || b",
+        "a | c; b",
+        "a && c | b",
+        "{ a; b; } | c",
+        "sh -c 'a; b'",
+        "f() { c; }; a; b",
+        "a 'x & y do done' && b",
+    ] {
+        let analysis = read(cmd);
+        let at = |name| {
+            let is_it = |command: &SimpleCommand| command.name() == Some(name);
+            analysis.commands.iter().position(is_it).expect(name)
+        };
+        assert!(!analysis.may_overlap(at("a"), at("b")), "{cmd}");
+    }
+}
+
+#[test]
+fn a_gh_post_tells_its_computed_target_from_other_words() {
+    let post = |cmd: &str| {
+        let analysis = read(cmd);
+        parse_gh_post(analysis.commands[0].args()).expect("a post")
+    };
+    let quoted = post("gh pr edit \"$PR\" --add-label \"$LABEL\"");
+    let target = quoted.computed_target.expect("a target");
+    assert_eq!((target.text.as_str(), quoted.unsure), ("$PR", false));
+    let attached = post("gh pr edit 3 --title=\"$TITLE\"");
+    assert!(attached.title.is_some_and(|title| title.known().is_none()) && !attached.unsure);
+    for cmd in [
+        "gh pr edit $PR",
+        "gh pr edit \"$PR\" \"$X\"",
+        "gh pr edit 3 \"$X\"",
+        "gh pr edit 3 --title $TITLE",
+        "gh pr edit 3 --milestone $NAME",
+        "gh pr edit 3 -m$NAME",
+        "gh pr create \"$X\"",
+        "gh -R $REPO pr edit 3",
+        "gh -R$REPO pr edit 3",
+    ] {
+        let post = post(cmd);
+        assert!(post.unsure && post.computed_target.is_none(), "{cmd}");
     }
 }

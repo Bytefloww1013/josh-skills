@@ -42,6 +42,8 @@ const HOW_TO_POST: &str = "Run `python3 \"<bmode directory>/scripts/assets.py\" 
     \"<bmode directory>/scripts/assets.py\" resolve scripts check_claims.py`. Run `python3 <checker> <file>` until it \
     passes, then post with `--body-file <literal path>`, or with `-F body=@<literal path>` for `gh api`.";
 
+const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the hook can't read it";
+
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
 
@@ -79,7 +81,6 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static s
     let gate = Gate {
         checker: ClaimsChecker::new(context.runner.clone(), context.env),
         folder: context.cwd(),
-        text: command.text,
         analysis,
     };
     for (at, one) in analysis.commands.iter().enumerate() {
@@ -136,13 +137,18 @@ struct Gate<'a> {
     checker: ClaimsChecker,
     /// The session's folder, for a command whose own folder is unknown.
     folder: PathBuf,
-    text: &'a str,
     analysis: &'a ShellAnalysis,
 }
 
 impl Gate<'_> {
     /// Checks one `gh issue` or `gh pr` post.
     fn post(&self, at: usize, command: &SimpleCommand, post: &GhPost) -> Result<(), Refused> {
+        if post.unsure {
+            return refused(
+                "a word of the call is computed by the shell and can add a title, a body or a flag, so the hook can't read \
+                 it. Write each option out, and put a variable that names the issue or pull request in double quotes",
+            );
+        }
         let title = match &post.title {
             None => "",
             Some(title) => title.known().map_or_else(
@@ -173,9 +179,8 @@ impl Gate<'_> {
                 _ => refused("the body is computed by the shell, so the hook can't read it"),
             };
         }
-        // These need a text, so a word that the shell fills in must hold it.
-        let needs_text = ["issue create", "pr create", "issue comment", "pr comment"];
-        if post.unsure && title.is_empty() && needs_text.contains(&post.command) {
+        // A comment needs a text, so a word that the shell fills in must hold it.
+        if post.computed_target.is_some() && post.command.ends_with("comment") {
             return refused("the body is computed by the shell, so the hook can't read it");
         }
         self.inline(command, title, "")
@@ -185,11 +190,26 @@ impl Gate<'_> {
     fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
         let endpoint = call.endpoint.as_ref();
         let path = endpoint.map_or("", |endpoint| endpoint.text.as_str());
-        let mut parts = path.split('?').next().unwrap_or_default().split('/');
-        if parts.clone().next_back() == Some("graphql") {
+        let mut parts = path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split('/')
+            .filter(|part| !part.is_empty());
+        let is_known = endpoint.is_some_and(|endpoint| endpoint.known().is_some());
+        let is_graphql = parts
+            .clone()
+            .next_back()
+            .is_some_and(|part| part.eq_ignore_ascii_case("graphql"));
+        // An endpoint that only the shell knows can be this one too.
+        let has_query = || {
+            call.fields
+                .iter()
+                .any(|field| field.text.starts_with("query="))
+        };
+        if is_graphql || (!is_known && has_query()) {
             return self.graphql(at, command, call);
         }
-        let is_known = endpoint.is_some_and(|endpoint| endpoint.known().is_some());
         if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
             return Ok(());
         }
@@ -205,10 +225,7 @@ impl Gate<'_> {
         let mut bodies = Vec::new();
         for field in &call.fields {
             let (name, value) = field.text.split_once('=').unwrap_or((&field.text, ""));
-            let is_plain = name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-[]".contains(c));
-            if is_plain && !is_text_field(name) {
+            if is_plain(name) && !is_text_field(name) {
                 continue;
             }
             if field.known().is_none() {
@@ -261,38 +278,49 @@ impl Gate<'_> {
         command: &SimpleCommand,
         call: &GhApiCommand,
     ) -> Result<(), Refused> {
+        if call.unsure {
+            return refused(
+                "a part of the call is computed by the shell, so the hook can't read it",
+            );
+        }
         if let Some(input) = &call.input {
             return self.request(at, command, input);
         }
-        let mut query = None;
+        // gh sends one of several queries, and which one depends on its version and on `-f` or `-F`. So each one counts.
+        let mut queries = Vec::new();
         let mut texts = Vec::new();
-        let mut has_hidden = call.unsure;
+        let mut has_hidden = false;
+        let mut has_text = false;
         for field in &call.fields {
             let (name, value) = field.text.split_once('=').unwrap_or((&field.text, ""));
+            has_text |= is_text_field(name);
             match (name, field.known(), value.strip_prefix('@')) {
+                (_, None, _) if name == "query" || !is_plain(name) => {
+                    return refused(HIDDEN_QUERY);
+                }
                 (_, None, _) => has_hidden |= !is_id(field),
-                ("query", _, Some("-")) => query = Some(input_text(command)?.to_owned()),
+                ("query", _, Some("-")) => queries.push(input_text(command)?.to_owned()),
                 ("query", _, Some(path)) => {
                     let file = locate(command, path)?;
                     self.unchanged(at, &file)?;
-                    query = Some(read_request(&file)?);
+                    queries.push(read_request(&file)?);
                 }
-                ("query", ..) => query = Some(value.to_owned()),
+                ("query", ..) => queries.push(value.to_owned()),
                 _ => texts.push(value),
             }
         }
-        let Some(query) = query else {
-            return refused(
-                "the GraphQL query is computed by the shell, so the hook can't read it",
-            );
-        };
-        if !changes_text(&query) {
+        if queries.is_empty() {
+            return refused(HIDDEN_QUERY);
+        }
+        let posts_text =
+            |query: &String| changes_text(query) || (has_text && query.contains("mutation"));
+        if !queries.iter().any(posts_text) {
             return Ok(());
         }
         if has_hidden {
             return refused("a GraphQL field is computed by the shell, so the hook can't read it");
         }
-        self.inline(command, "", &query)?;
+        self.inline(command, "", &queries.join("\n"))?;
         texts
             .iter()
             .try_for_each(|value| self.field(at, command, "", value))
@@ -358,23 +386,13 @@ impl Gate<'_> {
             name.push(end);
             PathBuf::from(name)
         });
-        let repeats = has_loop(self.text);
-        let post_end = self.analysis.commands[post].span.end;
         let is_changed = self
             .analysis
             .commands
             .iter()
             .enumerate()
             .any(|(at, command)| {
-                let between = self
-                    .text
-                    .get(post_end..command.span.start)
-                    .unwrap_or_default();
-                // What follows in the same pipe runs at the same time.
-                let is_piped = between.contains('|')
-                    && !between.contains([';', '\n', '&'])
-                    && !between.contains("||");
-                (at <= post || repeats || is_piped)
+                (at <= post || self.analysis.may_overlap(post, at))
                     && kept.iter().any(|kept| may_change(command, kept))
             });
         if is_changed {
@@ -415,20 +433,6 @@ fn read_request(file: &Path) -> Result<String, Refused> {
         _ => None,
     }
     .map_or_else(|| refused("can't read the request file"), Ok)
-}
-
-/// Reports a command line that can run a later part before an earlier one, or run a part again.
-fn has_loop(text: &str) -> bool {
-    let is_word = |wanted: &str| {
-        text.split(|c: char| c.is_whitespace() || ";&|(){}'\"".contains(c))
-            .any(|word| word == wanted)
-    };
-    let bytes = text.as_bytes();
-    let near = |at: Option<usize>| at.and_then(|at| bytes.get(at)).copied().unwrap_or(b' ');
-    let has_background = text.match_indices('&').any(|(at, _)| {
-        !b"&<>|".contains(&near(at.checked_sub(1))) && !b"&>".contains(&near(Some(at + 1)))
-    });
-    has_background || (is_word("do") && is_word("done"))
 }
 
 /// Reports a command that may write, move or remove `kept`.
@@ -489,34 +493,45 @@ fn glob_parent(path: &Path) -> Option<PathBuf> {
         .then(|| path.iter().take_while(|part| !is_pattern(part)).collect())
 }
 
+/// Reports a field's name in which the shell computes nothing.
+fn is_plain(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_-[]".contains(c))
+}
+
 /// Reports a field such as `body`, `title` or `comments[][body]`.
 fn is_text_field(name: &str) -> bool {
     let last = name.rsplit('[').next().unwrap_or_default();
     ["title", "body"].contains(&last.trim_end_matches(']'))
 }
 
-/// Reports a computed field that can hold no prose by its name, such as `threadId` or `owner`.
+/// Reports a computed field that can hold no prose by its name, such as `threadId` or `owner`. Without quotes, its value
+/// can add more fields.
 fn is_id(field: &Arg) -> bool {
     let name = field.text.split_once('=').map_or("", |(name, _)| name);
     let is_plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let is_reference = ["id", "Id", "ID", "oid", "Oid", "number"]
         .iter()
         .any(|end| name.ends_with(end));
-    is_plain && (is_reference || ["owner", "repo", "name"].contains(&name))
+    !field.splits && is_plain && (is_reference || ["owner", "repo", "name"].contains(&name))
 }
 
 /// Reports a GraphQL document that can write text for people. Resolving a review thread writes none.
 fn changes_text(query: &str) -> bool {
     let query = query.to_lowercase();
+    // GraphQL ignores comments, white space and commas.
+    let compact: String = query
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .collect();
+    // A variable for the whole input can carry any field.
     query.contains("mutation")
-        && ["body", "title", "comment", "input"].iter().any(|word| {
-            // `$input` can carry any field.
-            if *word == "input" {
-                query.contains("$input")
-            } else {
-                query.contains(word)
-            }
-        })
+        && (["body", "title", "comment", "$input"]
+            .iter()
+            .any(|word| query.contains(word))
+            || compact.contains("input:$"))
 }
 
 /// Collects the texts that a request posts: each title and body, and everything that goes with a GraphQL query.

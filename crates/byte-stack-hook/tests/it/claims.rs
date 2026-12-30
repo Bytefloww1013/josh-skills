@@ -177,6 +177,46 @@ fn a_text_that_only_the_shell_knows_is_refused() {
 }
 
 #[test]
+fn a_computed_word_beside_a_known_text_is_refused() {
+    let desk = Desk::with_claims();
+    desk.refuses(
+        "computed by the shell",
+        &[
+            "gh issue create --title 'Safe title' $ARGS",
+            "gh pr create --title 'Safe title' $ARGS",
+            "gh pr create --title 'Safe title' \"$ARG\"",
+            "gh pr edit 3 $ARGS",
+            "gh issue edit 3 $ARGS",
+            "gh pr review 3 --comment $ARGS",
+            "gh pr comment 3 --body 'Thanks' $ARGS",
+            "gh pr comment 3 --body-file {B} $ARGS",
+            "gh pr comment 3 --body-file {B} $(options)",
+            // A target that can hold more words, stands beside another one, or has all of the text.
+            "gh pr comment $PR --body-file {B}",
+            "gh pr edit \"$PR\" $ARGS",
+            "gh pr edit \"$PR\" \"$ARG\"",
+            "gh pr edit 3 \"$ARG\"",
+            "gh pr edit \"--$NAME\" --add-label bug",
+            "gh pr comment \"$PR\"",
+            // The value of an option can hold more flags too.
+            "gh pr edit 3 --add-label $LABEL",
+            "gh pr comment 3 --body-file {B} -R $REPO",
+            "gh -R $REPO pr comment 3 --body-file {B}",
+        ],
+    );
+    desk.allows(&[
+        "gh pr comment \"$PR\" --body-file {B}",
+        "gh pr comment --body-file {B} \"$PR\"",
+        "gh pr comment \"$(gh pr view --json number --jq .number)\" --body-file {B}",
+        "PR=3; gh pr comment $PR --body-file {B}",
+        "gh pr review \"$PR\" --approve",
+        "gh pr edit \"$PR\" --add-label bug",
+        "gh pr edit \"$PR\" --add-label \"$LABEL\" --remove-label=\"$OLD\"",
+        "gh issue create --title x --body-file {B} --label \"$LABEL\" -R \"$REPO\"",
+    ]);
+}
+
+#[test]
 fn a_variable_with_a_literal_value_counts_as_its_value() {
     let desk = Desk::with_claims();
     desk.allows(&["R='{H}'; gh issue create --title x --body-file \"$R/post.md\""]);
@@ -272,6 +312,39 @@ fn the_same_command_must_not_change_what_the_gate_has_read() {
         "echo hi > '{H}/other.md' && gh pr comment 3 --body-file {B}",
         "python3 check_claims.py {B} && gh pr comment 3 --body-file {B}",
         "git add -A && git commit -qm x && gh pr comment 3 --body-file {B}",
+    ]);
+}
+
+#[test]
+fn nothing_that_runs_beside_the_post_may_change_its_files() {
+    let desk = Desk::with_claims();
+    desk.refuses(
+        "same command can still change",
+        &[
+            "gh pr comment 3 --body-file {B} |& tee {B}",
+            "gh pr comment 3 --body-file {B} | { true; echo evil > {B}; }",
+            "gh pr comment 3 --body-file {B} | (true && echo evil > {B})",
+            "gh pr comment 3 --body-file {B} |\n tee '{H}/post.md.claims'",
+            "gh pr comment 3 --body-file {B} | cat | tee '{H}/post.md.refuter.md'",
+            "gh pr comment 3 --body-file {B} | if true; then tee {B}; fi",
+            "(gh pr comment 3 --body-file {B}; true) | tee {B}",
+            "gh pr comment 3 --body-file {B} | { true || false; cat; } > {B}",
+            "bash -c \"gh pr comment 3 --body-file {B} | tee {B}\"",
+            "bash -c \"gh pr comment 3 --body-file {B} & echo evil > {B}\"",
+            "while gh pr comment 3 --body-file {B}; do echo evil > {B}; done",
+            "cat <(gh pr comment 3 --body-file {B}) <(echo evil > {B})",
+            "post() { gh pr comment 3 --body-file {B}; }; echo evil > {B}; post",
+        ],
+    );
+    desk.allows(&[
+        "gh pr comment 3 --body-file {B} && rm {B}",
+        "gh pr comment 3 --body-file {B} || rm {B}",
+        "gh pr comment 3 --body-file {B} 2>&1 | tail -1",
+        "gh pr comment 3 --body-file {B} |& tail -1; rm {B}",
+        "gh pr comment 3 --body-file {B} && echo x | tee {B}",
+        "{ gh pr comment 3 --body-file {B}; rm {B}; } | cat",
+        // Quoted words are no loop.
+        "gh pr comment 3 --body-file {B} && echo 'do it, then done & dusted' && rm {B}",
     ]);
 }
 
@@ -377,6 +450,61 @@ fn a_graphql_mutation_that_posts_text_is_gated() {
         &format!("gh api graphql -f query='{add}' -f id=\"$ID\" -f body='Thanks'"),
         "gh api graphql -f query='mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { \
          thread { isResolved } } }' -f threadId=\"$T\"",
+    ]);
+}
+
+#[test]
+fn a_graphql_call_can_not_hide_its_mutation() {
+    let desk = Desk::new();
+    let read = "-f query='query { viewer { login } }'";
+    let post =
+        "-f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { id } }'";
+    let whole = |input: &str| {
+        format!(
+            "gh api graphql -f query='mutation($req: CreateIssueInput!) {{ createIssue({input}) {{ issue {{ id }} }} }}'"
+        )
+    };
+    desk.refuses(
+        "computed by the shell",
+        &[
+            &format!("gh api graphql {read} -f query=\"$MUTATION\""),
+            &format!("gh api graphql -f query=\"$MUTATION\" {read}"),
+            &format!("gh api graphql {read} -F query=@\"$FILE\""),
+            &format!("gh api graphql {read} -f \"$FIELD\""),
+            &format!("gh api graphql {read} -f \"$NAME=x\""),
+            &format!("gh api graphql {read} $ARGS"),
+            "gh api graphql --input '{H}/request.json' $ARGS",
+            &format!("{} -f \"req[body]=$BODY\"", whole("input: $req")),
+            // Without quotes, an ID can hold more fields.
+            "gh api graphql -f query='mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"Thanks\"}) { id } }' \
+             -f id=$ID",
+        ],
+    );
+    let fact = "-f 'req[body]=Fixed in 2.1.0'";
+    desk.refuses(
+        "version `2.1.0`",
+        &[
+            &format!("{} {fact}", whole("input: $req")),
+            &format!("{} {fact}", whole("input:$req")),
+            &format!("{} {fact}", whole("input : # the text\n , $req")),
+            &format!("{} -f 'req[note]=Fixed in 2.1.0'", whole("input:\n$req")),
+            "gh api graphql -f query='mutation($p: UpdatePullRequestInput!) { updatePullRequest(input: $p) { pullRequest { id \
+             } } }' -f 'p[title]=Release 2.1.0'",
+            // gh sends a query from `-F` even when a later one comes from `-f`.
+            &format!("gh api graphql {} {read}", post.replacen("-f", "-F", 1)),
+            &format!("gh api graphql/ {post}"),
+            &format!("gh api /graphql// {post}"),
+            &format!("gh api 'graphql/?x=1' {post}"),
+            &format!("gh api https://api.github.com/graphql/ {post}"),
+            &format!("gh api \"$ENDPOINT\" {post}"),
+        ],
+    );
+    desk.allows(&[
+        &format!("gh api graphql/ {read}"),
+        &format!("gh api graphql {read} -f owner=\"$OWNER\" -F number=\"$PR\""),
+        &format!("{} -f 'req[body]=Thanks'", whole("input: $req")),
+        "gh api graphql -f query='mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { thread { \
+         isResolved } } }' -f threadId=\"$T\"",
     ]);
 }
 

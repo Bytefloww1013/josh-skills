@@ -20,7 +20,8 @@ use byte_stack_core::hook::{Event, HookOutput};
 use byte_stack_core::proc::{Call, EnvMap, Runner};
 use byte_stack_core::safety::SafeLabel;
 use byte_stack_core::shell::{
-    Arg, ArgKind, Input, SimpleCommand, Stage, pipelines, sed_written_text,
+    Arg, ArgKind, Input, ShellAnalysis, SimpleCommand, Stage, pipelines, sed_in_place,
+    sed_written_text,
 };
 use serde_json::{Value, json};
 
@@ -641,34 +642,107 @@ fn classify(hosts: &Hosts, command: &Command<'_>) -> Verdict {
         .map(|one| classify_command(hosts, one));
     let pipes = pipelines(tokens);
     let pipes = pipes.iter().map(|stages| classify_pipe(hosts, stages));
-    commands.chain(pipes).fold(unread, Ord::max)
+    commands
+        .chain(pipes)
+        .chain([classify_printed(hosts, analysis)])
+        .fold(unread, Ord::max)
 }
 
-fn classify_command(hosts: &Hosts, command: &SimpleCommand) -> Verdict {
-    let name = program(command.name());
-    let args = command.args();
-    let outs: Vec<String> = command
+/// Returns the files that a command's standard output goes to.
+fn kept_outs(command: &SimpleCommand) -> Vec<String> {
+    command
         .redirects
         .iter()
         .filter(|redirect| redirect.writes() && redirect.fd.is_none_or(|fd| fd == 1))
         .map(|redirect| redirect.target.text())
         .filter(|target| !NULL_TARGETS.contains(&target.as_str()))
-        .collect();
+        .collect()
+}
+
+/// Reports a command that can put what it names or reads into a file.
+fn may_write(command: &SimpleCommand) -> bool {
+    let name = program(command.name());
+    !kept_outs(command).is_empty()
+        || (name == "sed" && sed_in_place(command.args()))
+        || ["tee", "dd"].contains(&name)
+        || (INTERPRETERS.contains(&name) && stage_text(command).to_lowercase().contains("write"))
+}
+
+/// Returns what to do when a text goes into a file: refuse a path on this machine, and warn about any other one.
+fn judge(hosts: &Hosts, text: &str) -> Verdict {
+    let pins = Pins::find(hosts, text);
+    if pins.has_local() {
+        Verdict::Deny
+    } else if pins.any() {
+        Verdict::Warn
+    } else {
+        Verdict::Silent
+    }
+}
+
+/// Returns the known words of an `echo` or a `printf`, whatever its format does with them.
+fn printed_words(command: &SimpleCommand) -> String {
+    let words: Vec<String> = command.args().iter().map(known_part).collect();
+    words.join(" ")
+}
+
+/// Checks for a pinned path that an `echo`, a `printf` or a `cat` sends through a pipe into a file.
+///
+/// The words have their variables filled in here, unlike in [`classify_pipe`].
+fn classify_printed(hosts: &Hosts, analysis: &ShellAnalysis) -> Verdict {
+    let mut verdict = Verdict::Silent;
+    for stages in &analysis.pipes {
+        let mut carried = Verdict::Silent;
+        for stage in stages {
+            let mut passed = Verdict::Silent;
+            for command in &analysis.commands[stage.clone()] {
+                let read = match &command.input {
+                    Input::Text(text) => judge(hosts, text),
+                    Input::Unknown => carried,
+                    Input::Inherited => Verdict::Silent,
+                };
+                let is_kept = !kept_outs(command).is_empty();
+                let args = command.args();
+                let (output, keeps) = match program(command.name()) {
+                    "echo" | "printf" => (judge(hosts, &printed_words(command)), is_kept),
+                    "cat" if args.iter().all(is_flag) => (read, is_kept),
+                    "tee" => (read, is_kept || args.iter().any(is_kept_target)),
+                    _ => {
+                        // It can change the text on the way.
+                        if may_write(command) {
+                            verdict = verdict.max(read.min(Verdict::Warn));
+                        }
+                        continue;
+                    }
+                };
+                if keeps {
+                    verdict = verdict.max(output);
+                }
+                if !is_kept {
+                    passed = passed.max(output);
+                }
+            }
+            carried = passed;
+        }
+    }
+    verdict
+}
+
+fn classify_command(hosts: &Hosts, command: &SimpleCommand) -> Verdict {
+    let name = program(command.name());
+    let args = command.args();
+    let is_kept = !kept_outs(command).is_empty();
     let is_literal_pin = |text: &str| Pins::find(hosts, text).has_local();
     let input = match &command.input {
         Input::Text(text) => text.as_str(),
         Input::Inherited | Input::Unknown => "",
     };
-    let is_in_place = name == "sed" && args.iter().any(|arg| is_in_place_flag(&arg.text));
     let is_write = match name {
-        "echo" | "printf" => {
-            let words: Vec<String> = args.iter().map(known_part).collect();
-            !outs.is_empty() && is_literal_pin(&words.join(" "))
-        }
-        "cat" => !outs.is_empty() && args.iter().all(is_flag) && is_literal_pin(input),
+        "echo" | "printf" => is_kept && is_literal_pin(&printed_words(command)),
+        "cat" => is_kept && args.iter().all(is_flag) && is_literal_pin(input),
         "tee" => args.iter().any(is_kept_target) && is_literal_pin(input),
         // A substitution may compute the written text, so only a literal one denies.
-        "sed" if is_in_place => sed_written_text(args)
+        "sed" if sed_in_place(args) => sed_written_text(args)
             .into_iter()
             .flatten()
             .any(|text| !text.contains("$(") && !text.contains('`') && is_literal_pin(&text)),
@@ -677,12 +751,7 @@ fn classify_command(hosts: &Hosts, command: &SimpleCommand) -> Verdict {
     if is_write {
         return Verdict::Deny;
     }
-    let all = stage_text(command);
-    let may_write = !outs.is_empty()
-        || is_in_place
-        || ["tee", "dd"].contains(&name)
-        || (INTERPRETERS.contains(&name) && all.to_lowercase().contains("write"));
-    if may_write && Pins::find(hosts, &all).any() {
+    if may_write(command) && Pins::find(hosts, &stage_text(command)).any() {
         Verdict::Warn
     } else {
         Verdict::Silent
@@ -745,17 +814,6 @@ fn is_flag(arg: &Arg) -> bool {
 
 fn is_kept_target(arg: &Arg) -> bool {
     !is_flag(arg) && !NULL_TARGETS.contains(&arg.text.as_str())
-}
-
-/// Reports `-i`, `-Ei.bak` or `--in-place`.
-fn is_in_place_flag(arg: &str) -> bool {
-    let Some(flags) = arg.strip_prefix('-') else {
-        return false;
-    };
-    flags.starts_with("-in-place")
-        || flags
-            .find('i')
-            .is_some_and(|at| flags[..at].bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
 /// Returns everything that a command names or reads, one word on a line.

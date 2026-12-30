@@ -390,6 +390,83 @@ fn a_path_that_the_shell_puts_together_is_denied_too() {
 }
 
 #[test]
+fn a_path_that_goes_through_a_pipe_is_found_with_its_variables_filled_in() {
+    let cache = Cache::new();
+    let home = cache.world.home.display();
+    let folder = cached(&["josh-skills"], "/");
+    let pin = format!("{home}/.claude/{folder}/$P/{NEW}/x");
+    let set = "P=byte-stack;";
+    check_all(
+        &cache,
+        "deny",
+        &[
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | tee prep.sh"),
+            format!("{set} printf 'A=%s B=%s\\n' \"{pin}\" x | sudo tee -a prep.sh"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | cat > prep.sh"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" |& cat | tee prep.sh"),
+            format!("{set} {{ echo '#!/bin/sh'; echo \"{pin}\"; }} | tee prep.sh"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | (umask 077; cat > prep.sh)"),
+            format!("{set} cat <<EOF |& tee prep.sh\n{pin}\nEOF"),
+        ],
+    );
+    check_all(
+        &cache,
+        "warn",
+        &[
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | sed 's/a/b/' > prep.sh"),
+            // The escape hides where the path starts.
+            format!("{set} echo -e \"a\\n{pin}\" | tee prep.sh"),
+        ],
+    );
+    check_all(
+        &cache,
+        "silent",
+        &[
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | head -5"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | tee /dev/stderr"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | wc -c | tee size.txt"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\"; date +%s | tee now.txt"),
+            format!("{set} printf \"ASSETS=%s\\n\" \"{pin}\" | tee now.txt <<< hi"),
+        ],
+    );
+}
+
+#[test]
+fn every_form_of_sed_in_place_counts() {
+    let cache = Cache::new();
+    let assets = cache.assets();
+    let edit = format!("\"s|X|{assets}|\"");
+    check_all(
+        &cache,
+        "warn",
+        &[
+            format!("sed --in {edit} prep.sh"),
+            format!("sed --i=.bak {edit} prep.sh"),
+        ],
+    );
+    check_all(
+        &cache,
+        "deny",
+        &[
+            format!("sed --in-place {edit} prep.sh"),
+            format!("sed -Ei.bak {edit} prep.sh"),
+            // The files can come from another command.
+            format!("ls | xargs sed -i {edit}"),
+        ],
+    );
+    check_all(
+        &cache,
+        "silent",
+        &[
+            format!("sed {edit} prep.sh"),
+            format!("sed -n -e {edit} prep.sh"),
+            format!("sed -f in.sed {edit}"),
+            format!("sed {edit} prep.sh | head -5"),
+        ],
+    );
+}
+
+#[test]
 fn a_stale_version_warns_with_the_installed_one() {
     let cache = Cache::new();
     let command = format!(

@@ -22,7 +22,7 @@ pub use check::{CHECK_FORMS, CheckArgv, CheckForm, check_argv, check_env, split_
 #[doc(inline)]
 pub use gh::{GhApiCommand, GhPost, parse_gh_api, parse_gh_post};
 #[doc(inline)]
-pub use sed::sed_written_text;
+pub use sed::{sed_in_place, sed_written_text};
 #[doc(inline)]
 pub use tokenize::{Heredoc, Op, Piece, Redirect, ShellError, Token, Word, tokenize};
 
