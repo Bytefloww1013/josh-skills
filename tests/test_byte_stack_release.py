@@ -19,9 +19,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-# Git sets these for its own hooks, where they would point the Git calls below at another repository.
-for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-    os.environ.pop(_name, None)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
@@ -456,8 +455,7 @@ class GitVariableTests(RepoCase):
         other, linked = Path(temp.name) / "other", Path(temp.name) / "linked"
         shutil.copytree(self.repo, other)  # it holds the same commit, so the command would succeed there too
         self.git("worktree", "add", "--quiet", "--detach", str(linked))
-        redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": f"{other}/.git/index",
-                     "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+        redirects = git_env.redirects(other)
         for root in (self.repo, linked):
             for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
                 with self.subTest(root=root.name, variables=list(variables)):

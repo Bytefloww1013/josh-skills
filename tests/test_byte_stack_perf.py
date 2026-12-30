@@ -20,9 +20,8 @@ import types
 import unittest
 from unittest import mock
 
-# Git sets these for its own hooks, where they would point the Git calls below at another repository.
-for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-    os.environ.pop(_name, None)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 
 try:
     import jsonschema  # type: ignore
@@ -1397,8 +1396,7 @@ class ScanCliSyntheticTests(unittest.TestCase):
         git("worktree", "add", "-q", "--detach", str(linked), second)
         git("init", "-q", str(other))
         git("-C", str(other), "commit", "-q", "--allow-empty", "-m", "other")
-        redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": f"{other}/.git/index",
-                     "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+        redirects = git_env.redirects(other)
         for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
             with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables):
                 self.assertEqual([scan_mod._git_head_sha(folder) for folder in (repo, linked)], [third, second])

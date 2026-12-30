@@ -5,6 +5,7 @@ Git sets GIT_DIR and others for its own hooks. No shipped byte-stack program may
 the variables set to another repository, and expects the answer for the folder. To run the tests against another build,
 set BYTE_STACK_BIN and BYTE_STACK_HOOK_BIN, which the launcher reads.
 """
+import ast
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,11 @@ import sys
 import tempfile
 import unittest
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
+from test_byte_stack_audit import build_synthetic_plugin
+from test_byte_stack_routing import host_program
 
 ROOT = Path(__file__).resolve().parents[1]
 BMODE = ROOT / "plugins/byte-stack/skills/bmode"
@@ -84,24 +90,23 @@ class GitVariableTests(unittest.TestCase):
         self.other = make_repo(self.temp / "other", {"AGENTS.md": "# Other\n"})
         git(self.other, "config", "remote.origin.url", "wrong/other")
 
-    def for_each_case(self, check, other=None):
+    def for_each_case(self, check, other=None, roots=None):
         """Calls check(root, env) for both checkouts, with each variable alone and with all five as in a Git hook.
 
         The other repository, which the variables name, has to stay as it was.
         """
         other = other or self.other
         before = sorted(other.rglob("*"))
-        together = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": f"{other}/.git/index",
-                    "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
-        for root in (self.repo, self.linked):
+        together = git_env.redirects(other)
+        for root in roots or (self.repo, self.linked):
             for variables in (*({name: value} for name, value in together.items()), together):
                 with self.subTest(root=root.name, variables=list(variables)):
                     check(root, {**CLEAN, "HOME": str(self.home), **variables})
                     self.assertEqual(sorted(other.rglob("*")), before)
 
-    def launch(self, root, env, *args, stdin=""):
+    def launch(self, root, env, *args, stdin="", launcher=LAUNCH):
         """The output of a shipped program that starts in a subfolder of the checkout."""
-        result = subprocess.run(["/bin/sh", str(LAUNCH), *map(str, args)], cwd=root / "sub", env=env, input=stdin,
+        result = subprocess.run(["/bin/sh", str(launcher), *map(str, args)], cwd=root / "sub", env=env, input=stdin,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -190,6 +195,41 @@ class GitVariableTests(unittest.TestCase):
             self.assertEqual(json.loads(latest.read_text(encoding="utf-8"))["version"], "2.0.0")
 
         self.for_each_case(check, other=self.temp / "wrong clone")
+
+    def test_audit_plans_from_the_commit_and_the_state_of_the_checkout(self):
+        source, _plugin = build_synthetic_plugin(self.temp / "source", source_mode=True)
+        commit(source, {"sub/a.txt": "a\n"})
+        linked = self.temp / "linked source"
+        git(source, "worktree", "add", "-q", "-b", "linked", str(linked))
+        commit(linked, {"sub/b.txt": "b\n"})
+        folder = self.temp / "audit"
+
+        def check(root, env):
+            shutil.rmtree(folder, ignore_errors=True)
+            launcher = root / "plugins/byte-stack/skills/bmode/bin/launch.sh"
+            env.setdefault("BYTE_STACK_BIN", str(host_program()))  # the synthetic plugin has no program of its own
+            self.launch(root, env, "byte-stack", "audit", "plan", "alpha", "--out", folder, launcher=launcher)
+            plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
+            self.assertEqual((plan["head"], plan["cleanliness"]), (git(root, "rev-parse", "--short", "HEAD"), "clean"))
+
+        self.for_each_case(check, roots=(source, linked))
+
+
+class HelperTests(unittest.TestCase):
+    def test_every_module_that_starts_git_loads_the_helper(self):
+        """The command has to be a list or an argument list that starts with "git", as in every module today."""
+        starts, missing = set(), []
+        for path in sorted((ROOT / "tests").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            commands = (getattr(node, "elts", None) or getattr(node, "args", None) for node in ast.walk(tree))
+            if any(isinstance(words, list) and words and isinstance(words[0], ast.Constant) and words[0].value == "git"
+                   for words in commands):
+                starts.add(path.name)
+                loaded = {name.name for node in tree.body if isinstance(node, ast.Import) for name in node.names}
+                if "git_env" not in loaded:
+                    missing.append(path.name)
+        self.assertLess({"test_evals.py", "check_byte_stack_claude_live.py"}, starts)
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

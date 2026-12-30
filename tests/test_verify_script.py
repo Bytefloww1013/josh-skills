@@ -8,9 +8,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ("scripts/verify.sh", "scripts/check_arch_skills_version.py")
@@ -56,8 +60,6 @@ class RepoCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, GIT_ENV)
         env.start()
         self.addCleanup(env.stop)
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-            os.environ.pop(name, None)  # in a Git hook, the setup would commit to the repository that they name
         temp = tempfile.TemporaryDirectory(prefix="verify script ")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name) / "repo"
@@ -297,10 +299,7 @@ class GitVariableTests(RepoCase):
             (other / path).write_text(json.dumps({"name": "arch-skills", "version": "0.1.0"}), encoding="utf-8")
         subprocess.run([*in_other, "commit", "--quiet", "-am", "lower"], check=True, capture_output=True)
         subprocess.run([*in_other, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, capture_output=True)
-        self.redirects = {
-            "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": str(other / ".git/index"),
-            "GIT_COMMON_DIR": str(other / ".git"), "GIT_OBJECT_DIRECTORY": str(other / ".git/objects"),
-        }
+        self.redirects = git_env.redirects(other)
 
     def assert_refuses_the_old_version(self, *command):
         for root in (self.repo, self.linked):
