@@ -8,6 +8,7 @@ arguments. With FAKE_FAIL it prints that text to stderr and fails, and with FAKE
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,7 @@ def thread(thread_id, outdated=False, line=12):
 class StatusTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")

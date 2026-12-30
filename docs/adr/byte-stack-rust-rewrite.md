@@ -94,6 +94,7 @@ Committed programs have a cost. Each code change adds a few megabytes to the Git
 | 3 | `launch.sh`, `stage-plugin-bins.sh` and the distribution test on `<os>-<arch>` | Name | Repository | 3 | OK | The test refuses a folder with another name |
 | 4 | `byte-stack-core` and the Python it will replace | Algorithm | Two languages | 2 | Temporary | The tests hold cases from the Python tests. #236, #237 and #238 delete the Python |
 | 5 | A repository's own review check and the merge gate | Name + Type | Cross-process | 2 | OK | `schema_version`, and a result of `unknown` for any other shape |
+| 6 | `MAX_BULLETS` in `.github/scripts/byte_stack_release.py` and `crates/byte-stack-release/src/changelog.rs` | Value | Two languages | 2 | OK | Release tests re-parse every written changelog entry |
 
 ## Fitness functions
 
