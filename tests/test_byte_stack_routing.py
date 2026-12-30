@@ -9,8 +9,10 @@ from collections import Counter
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -25,6 +27,7 @@ BMODE_SKILL = BYTE_STACK_SKILLS / "bmode/SKILL.md"
 PRINCIPLE_CARDS = BYTE_STACK_SKILLS / "bmode/references/principles"
 CONTEXT_GUARD_CARD = PRINCIPLE_CARDS / "principle-guard-the-context-window.md"
 LAUNCH = BYTE_STACK_SKILLS / "bmode/bin/launch.sh"
+[PROGRAM] = LAUNCH.parent.glob("*/byte-stack")
 PLUGIN_SKILL_ROOTS = (
     ("byte-stack", BYTE_STACK_SKILLS),
     ("arch-skills", ARCH_SKILLS),
@@ -48,20 +51,8 @@ CONTEXT_GUARD_SIGNALS = re.compile(
 )
 NOT_FOR_BOUNDARY = re.compile(r"\bnot for\b", re.IGNORECASE)
 
-# Host limits, in characters. The first applies to one skill, the next two to byte-stack, and the last to all roots.
-DESCRIPTION_LIMIT = 250
-BYTE_STACK_BUDGET = 5000
-BYTE_STACK_MODEL_BUDGET = 3000
+# The most characters for the model-invocable descriptions of all roots together. The audit holds the other limits.
 ALL_ROOTS_MODEL_BUDGET = 4500
-
-# Skill names that a host already uses for a command of its own.
-HOST_COMMANDS = frozenset({"compact", "grill-me", "plan", "swarm"})
-TRIGGER_RE = re.compile(
-    r"\buse\s+(?:when(?:ever)?|for|to|on|before|after|if|as|this|it)\b"
-    r"|\bwhen\s+(?:asked|the\s+user)\b|\btriggers?\s+(?:on|when)\b",
-    re.IGNORECASE,
-)
-SLASH_COMMAND_RE = re.compile(r"(?<![A-Za-z0-9_./-])/[a-z][a-z0-9-]*(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])")
 
 EXPECTED_BYTE_STACK_USER_ONLY = frozenset({
     "architect",
@@ -361,93 +352,49 @@ def run_assets(launch: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def uncommented(value: str) -> str:
-    """Cut a YAML comment, which starts at a `#` that is first or follows whitespace."""
-    return re.split(r"(?:^|(?<=\s))#", value, maxsplit=1)[0].strip()
+def audit_skills(skills_dir: Path) -> dict:
+    """Run the shipped `byte-stack audit` on a folder of skills, and return its static checks.
 
-
-def has_text(value: str) -> bool:
-    """Report whether a YAML value on one line holds text. Quotes around nothing and a null do not."""
-    value = uncommented(value)
-    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-        return bool(value[1:-1].strip())
-    return value not in ("", "~", "null", "[]")
-
-
-def parse_openai_yaml(text: str) -> tuple[set[str], bool | None]:
-    """Return the keys with text in the top-level `interface` block, and `policy.allow_implicit_invocation`."""
-    interface: set[str] = set()
-    list_key = ""
-    allows_implicit: bool | None = None
-    block = ""
-    child_indent: int | None = None
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip())
-        if indent and stripped.startswith("- "):
-            if (block, list_key) == ("interface", "default_prompts") and has_text(stripped[2:]):
-                interface.add(list_key)
-            continue
-        if ":" not in stripped:
-            continue
-        key, value = (part.strip() for part in stripped.split(":", 1))
-        list_key = ""
-        if indent == 0:
-            block, child_indent = key, None
-            continue
-        if child_indent is None:
-            child_indent = indent
-        if indent != child_indent:
-            continue
-        list_key = key
-        if block == "interface" and has_text(value):
-            interface.add(key)
-        elif block == "policy" and key == "allow_implicit_invocation":
-            allows_implicit = {"true": True, "false": False}.get(uncommented(value))
-    return interface, allows_implicit
-
-
-def find_openai_yaml_errors(skill_dir: Path, manual_only: bool) -> list[str]:
-    """Compare a skill's agents/openai.yaml with its disable-model-invocation value."""
-    openai_yaml = skill_dir / "agents/openai.yaml"
-    if not openai_yaml.is_file():
-        return ["missing agents/openai.yaml"]
-    interface, allows_implicit = parse_openai_yaml(openai_yaml.read_text(encoding="utf-8"))
-    errors = [
-        f"agents/openai.yaml interface has no {key}"
-        for key in ("display_name", "short_description")
-        if key not in interface
-    ]
-    if not interface & {"default_prompt", "default_prompts"}:
-        errors.append("agents/openai.yaml interface has no default_prompt")
-    if allows_implicit is not (not manual_only):
-        errors.append(
-            f"agents/openai.yaml policy.allow_implicit_invocation is {allows_implicit}, "
-            f"but disable-model-invocation is {manual_only}"
+    The audit holds the only copy of the rules for invocation, `agents/openai.yaml`, description length and host
+    commands. It reads just the plugin around it, so the skills of each root go into a temporary byte-stack plugin.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        plugin = Path(tmp) / "plugin"
+        for source in (*skills_dir.glob("*/SKILL.md"), *skills_dir.glob("*/agents/openai.yaml")):
+            target = plugin / "skills" / source.relative_to(skills_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        skills = len(list(plugin.glob("skills/*/SKILL.md")))
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin/plugin.json").write_text('{"name": "byte-stack"}\n', encoding="utf-8")
+        for needed in ("bmode/bin/launch.sh", "audit/references/reviewer.md", "audit/references/refuter.md"):
+            (plugin / "skills" / needed).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(BYTE_STACK_SKILLS / needed, plugin / "skills" / needed)
+        if not (plugin / "skills/bmode/SKILL.md").exists():
+            # The program looks for bmode to find its plugin. An empty description adds nothing to the budgets.
+            (plugin / "skills/bmode/SKILL.md").write_text("---\nname: bmode\n---\n", encoding="utf-8")
+            skills += 1
+        launch = plugin / "skills/bmode/bin/launch.sh"
+        proc = subprocess.run(
+            ["/bin/sh", str(launch), "byte-stack", "audit", "plan", "--full", "--out", f"{tmp}/run"],
+            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(PROGRAM)}, capture_output=True, text=True, check=False,
         )
-    return errors
+        if proc.returncode != 0:
+            raise RuntimeError(f"byte-stack audit failed: {proc.stderr}")
+        static = json.loads(Path(tmp, "run/static.json").read_text(encoding="utf-8"))
+    if static["total_skills"] != skills:
+        raise RuntimeError("byte-stack audit read another plugin")
+    return static
 
 
-def find_description_errors(name: str, desc: str, manual_only: bool) -> list[str]:
-    """Check the length of a description and whether it fits the way the skill starts."""
-    errors: list[str] = []
-    if len(desc) > DESCRIPTION_LIMIT:
-        errors.append(f"description is {len(desc)} characters (limit {DESCRIPTION_LIMIT})")
-    has_trigger = TRIGGER_RE.search(desc) is not None
-    if manual_only:
-        ending = f"Manual only (/{name})."
-        if not desc.endswith(ending):
-            errors.append(f"manual-only description must end with '{ending}'")
-        if has_trigger:
-            errors.append("manual-only description has a trigger phrase")
-    else:
-        if not has_trigger:
-            errors.append("model-invocable description has no trigger phrase")
-        if SLASH_COMMAND_RE.search(desc):
-            errors.append("model-invocable description names a slash command")
-    return errors
+def find_audit_errors(skills_dir: Path) -> list[str]:
+    """List what the shipped audit reports about invocation and size, one line for each finding."""
+    has_bmode = (skills_dir / "bmode").is_dir()
+    return [
+        f"{found['path'].removeprefix('skills/')}: {found['problem']}"
+        for found in audit_skills(skills_dir)["findings"]
+        if found["kind"] in ("invocation", "size") and (has_bmode or not found["path"].startswith("skills/bmode/"))
+    ]
 
 
 def _parse_yaml_scalar(raw_val: str, path: str) -> object:
@@ -584,9 +531,6 @@ def validate_skill_tree(skills_dir: Path, *, allow_nested: bool = False) -> list
             errors.append(f"{skill_name}: {exc}")
             continue
 
-        if skill_name in HOST_COMMANDS:
-            errors.append(f"{skill_name}: skill name is a command that a host already has")
-
         fm_name = meta.get("name")
         if not isinstance(fm_name, str) or fm_name != skill_name:
             errors.append(f"{skill_name}: frontmatter name {fm_name!r} does not match directory name")
@@ -595,23 +539,13 @@ def validate_skill_tree(skills_dir: Path, *, allow_nested: bool = False) -> list
         if not isinstance(fm_desc, str) or not fm_desc.strip():
             errors.append(f"{skill_name}: frontmatter description must be a non-empty string")
 
-        manual_only = meta.get("disable-model-invocation")
-        if not isinstance(manual_only, bool):
-            errors.append(
-                f"{skill_name}: disable-model-invocation must be an explicit true or false, got {manual_only!r}"
-            )
-        else:
-            found = find_openai_yaml_errors(skill_dir, manual_only)
-            if isinstance(fm_desc, str) and fm_desc.strip():
-                found.extend(find_description_errors(skill_name, fm_desc, manual_only))
-            errors.extend(f"{skill_name}: {error}" for error in found)
-
-        if USER_ONLY_BODY_RE.search(body) and manual_only is not True:
+        if USER_ONLY_BODY_RE.search(body) and meta.get("disable-model-invocation") is not True:
             errors.append(
                 f"{skill_name}: SKILL.md body contains a user-only invocation guard phrase "
                 "without disable-model-invocation: true"
             )
 
+    errors.extend(find_audit_errors(skills_dir))
     errors.extend(find_broken_sibling_links(skills_dir))
     return errors
 
@@ -890,19 +824,12 @@ class Tier1StructuralTests(unittest.TestCase):
                 errors = validate_skill_tree(skills_dir, allow_nested=True)
                 self.assertEqual(errors, [], "\n".join(errors))
 
-    def test_descriptions_stay_within_the_budgets_of_each_root(self):
-        chars: dict[str, dict[bool, int]] = {}
-        for root in (BYTE_STACK_SKILLS, ARCH_SKILLS, *STANDALONE_ROOTS):
-            totals = chars[root.parent.name + "/" + root.name] = {True: 0, False: 0}
-            for skill_md in sorted(root.glob("*/SKILL.md")):
-                meta, _ = parse_skill_frontmatter(
-                    skill_md.read_text(encoding="utf-8"), str(skill_md), allow_nested=root in STANDALONE_ROOTS
-                )
-                totals[meta["disable-model-invocation"] is True] += len(str(meta["description"]))
-        byte_stack = chars["byte-stack/skills"]
-        self.assertLessEqual(sum(byte_stack.values()), BYTE_STACK_BUDGET, chars)
-        self.assertLessEqual(byte_stack[False], BYTE_STACK_MODEL_BUDGET, chars)
-        self.assertLess(sum(totals[False] for totals in chars.values()), ALL_ROOTS_MODEL_BUDGET, chars)
+    def test_model_invocable_descriptions_of_all_roots_stay_within_one_budget(self):
+        chars = {
+            root.relative_to(ROOT): audit_skills(root)["model_invocable_description_chars"]
+            for root in (BYTE_STACK_SKILLS, ARCH_SKILLS, *STANDALONE_ROOTS)
+        }
+        self.assertLess(sum(chars.values()), ALL_ROOTS_MODEL_BUDGET, chars)
 
     def test_every_skill_in_the_repository_is_in_a_checked_root(self):
         roots = {BYTE_STACK_SKILLS, ARCH_SKILLS, *STANDALONE_ROOTS}
@@ -921,72 +848,54 @@ class Tier1StructuralTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_skill_frontmatter(f"---\nname: x\n{bad}\n---\n", allow_nested=True)
 
-    def test_synthetic_invocation_rules_and_their_hostile_neighbours(self):
-        def errors_for(name: str, desc: str, mode: str, codex: str | None) -> list[str]:
-            with tempfile.TemporaryDirectory() as tmp:
-                skill = Path(tmp) / "skills" / name
-                (skill / "agents").mkdir(parents=True)
-                (skill / "SKILL.md").write_text(
-                    f"---\nname: {name}\ndescription: {json.dumps(desc)}\n{mode}---\nBody.\n", encoding="utf-8"
-                )
-                if codex is not None:
-                    (skill / "agents/openai.yaml").write_text(codex, encoding="utf-8")
-                return validate_skill_tree(skill.parent)
-
-        interface = 'interface:\n  display_name: "D"\n  short_description: "S"\n  default_prompt: "P"\n'
+    def test_each_rule_of_the_shipped_audit_reaches_the_skill_checks(self):
+        # The unit tests in crates/byte-stack-cli/src/audit/checks.rs cover the hostile forms of each rule.
         model, manual = (f"disable-model-invocation: {value}\n" for value in ("false", "true"))
+        interface = 'interface:\n  display_name: "D"\n  short_description: "S"\n  default_prompt: "P"\n'
         allow, block = (interface + f"policy:\n  allow_implicit_invocation: {value}\n" for value in ("true", "false"))
         use = "Sort files. Use when asked to sort."
-        only = "Sort files. Manual only (/demo)."
-        cases = (
-            # name, description, mode line, openai.yaml, the one expected error or None
-            ("demo", use, model, allow, None),
-            ("demo", only, manual, block, None),
-            ("demo", use, "", allow, "must be an explicit true or false"),
-            ("demo", use, 'disable-model-invocation: "false"\n', allow, "must be an explicit true or false"),
-            ("demo", use, model, None, "missing agents/openai.yaml"),
-            ("demo", use, model, block, "allow_implicit_invocation is False"),
-            ("demo", only, manual, allow, "allow_implicit_invocation is True"),
-            ("demo", use, model, interface, "allow_implicit_invocation is None"),
-            ("demo", use, model, interface + "allow_implicit_invocation: true\n", "allow_implicit_invocation is None"),
-            ("demo", use, model, allow.replace("  allow", "  # allow"), "allow_implicit_invocation is None"),
-            ("demo", use, model, allow.replace("policy:\n", "policy:\n  a:\n  "), "allow_implicit_invocation is None"),
-            ("demo", use, model, allow.replace("  default_prompt", "  # default_prompt"), "has no default_prompt"),
-            ("demo", use, model, allow.replace("default_prompt", "default_prompts"), None),
-            ("demo", use, model, allow.replace('default_prompt: "P"', 'default_prompts:\n    - "P"'), None),
-            ("demo", use, model, allow.replace('default_prompt: "P"', 'default_prompts:\n    - ""'), "no default_p"),
-            ("demo", use, model, allow.replace('default_prompt: "P"', "default_prompts:"), "has no default_prompt"),
-            ("demo", use, model, allow.replace('"D"', "'D' # shown in the picker"), None),
-            ("demo", use, model, allow.replace('"D"', '"#1: D"'), None),
-            ("demo", use, model, allow.replace(' "D"', ""), "has no display_name"),
-            ("demo", use, model, allow.replace('"D"', '""'), "has no display_name"),
-            ("demo", use, model, allow.replace('"D"', "'' # D"), "has no display_name"),
-            ("demo", use, model, allow.replace('"S"', "# S"), "has no short_description"),
-            ("demo", use, model, allow.replace(' "S"', "\n    a: S"), "has no short_description"),
-            ("demo", "Sort files.", model, allow, "has no trigger phrase"),
-            ("demo", "Sort. Not for docs (use docs-review).", model, allow, "has no trigger phrase"),
-            ("demo", "Sort. Use for /demo.", model, allow, "names a slash command"),
-            ("demo", "Sort. Use for and/or, /tmp/x and src/a.rs.", model, allow, None),
-            ("demo", "Sort files.", manual, block, "must end with 'Manual only (/demo).'"),
-            ("demo", "Sort. Manual only (/demo2).", manual, block, "must end with 'Manual only (/demo).'"),
-            ("demo", "Use to sort. Manual only (/demo).", manual, block, "has a trigger phrase"),
-            ("demo", "Sort (use how). Manual only (/demo).", manual, block, None),
-            ("demo", "Use when " + "x" * 241, model, allow, None),
-            ("demo", "Use when " + "x" * 242, model, allow, "description is 251 characters"),
-            ("swarm", use, model, allow, "a command that a host already has"),
-            ("plan", use, model, allow, "a command that a host already has"),
-            ("compact", use, model, allow, "a command that a host already has"),
-            ("grill-me", use, model, allow, "a command that a host already has"),
-            ("byte-swarm", use, model, allow, None),
-        )
-        for name, desc, mode, codex, expected in cases:
-            with self.subTest(name=name, desc=desc[:50], mode=mode, codex=codex):
-                errors = errors_for(name, desc, mode, codex)
-                if expected is None:
-                    self.assertEqual(errors, [])
-                else:
-                    self.assertEqual(len(errors), 1, errors)
-                    self.assertIn(expected, errors[0])
+        cases = {
+            # name: description, mode line, openai.yaml, the one expected error or None
+            "good-model": (use, model, allow, None),
+            "good-manual": ("Sort files. Manual only (/good-manual).", manual, block, None),
+            "no-mode": (use, "", allow, "does not set `disable-model-invocation`"),
+            "quoted-mode": (use, 'disable-model-invocation: "false"\n', allow, "does not set `disable-model-invocation`"),
+            "no-metadata": (use, model, None, "has no `agents/openai.yaml`"),
+            "no-interface": (use, model, allow.removeprefix(interface), "has no `interface` block"),
+            "empty-name": (use, model, allow.replace('"D"', '""'), "has no text for `display_name`"),
+            "mismatch": (use, model, block, "`policy.allow_implicit_invocation` is not `true`"),
+            "no-trigger": ("Sort files.", model, allow, "has no trigger phrase"),
+            "command": ("Sort. Use for /command.", model, allow, "names a slash command"),
+            "no-ending": ("Sort files.", manual, block, "does not end with `Manual only (/no-ending).`"),
+            "manual-trigger": ("Use to sort. Manual only (/manual-trigger).", manual, block, "has a trigger phrase"),
+            "at-limit": ("Use when " + "x" * 241, model, allow, None),
+            "over-limit": ("Use when " + "x" * 242, model, allow, "Description is 251 characters"),
+            "swarm": (use, model, allow, "is a command that a host already has"),
+        }
+
+        def errors_for(cases: dict[str, tuple[str, str, str | None, str | None]]) -> list[str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, (desc, mode, codex, _) in cases.items():
+                    skill = Path(tmp) / name
+                    (skill / "agents").mkdir(parents=True)
+                    front = f"---\nname: {name}\ndescription: {json.dumps(desc)}\n{mode}---\nBody.\n"
+                    (skill / "SKILL.md").write_text(front, encoding="utf-8")
+                    if codex is not None:
+                        (skill / "agents/openai.yaml").write_text(codex, encoding="utf-8")
+                return validate_skill_tree(Path(tmp))
+
+        errors = errors_for(cases)
+        for name, (*_, expected) in cases.items():
+            with self.subTest(name=name):
+                found = [error for error in errors if error.startswith(f"{name}/")]
+                self.assertEqual(len(found), expected is not None, found)
+                self.assertIn(expected or "", "".join(found))
+
+        # 21 descriptions of 250 characters are over both budgets of a plugin.
+        over = errors_for({f"skill-{number}": cases["at-limit"] for number in range(21)})
+        self.assertEqual(len(over), 2, over)
+        self.assertIn("Model-invocable description text is 5250 characters (budget 3000)", over[0])
+        self.assertIn("Total description text is 5250 characters", over[1])
 
     def test_expected_byte_stack_user_only_skills_and_council_review_description(self):
         actual_user_only: set[str] = set()
@@ -1205,10 +1114,10 @@ class Tier1StructuralTests(unittest.TestCase):
             joined = "\n".join(errors)
             self.assertIn("bad-meta: frontmatter name 'wrong-name' does not match directory name", joined)
             self.assertIn("bad-meta: frontmatter description must be a non-empty string", joined)
-            self.assertIn("missing-oai: missing agents/openai.yaml", joined)
-            self.assertIn("commented-oai: agents/openai.yaml policy.allow_implicit_invocation is True", joined)
-            self.assertIn("unnested-oai: agents/openai.yaml policy.allow_implicit_invocation is None", joined)
-            self.assertIn("reverse-oai: agents/openai.yaml policy.allow_implicit_invocation is False", joined)
+            self.assertIn("missing-oai/SKILL.md: The skill has no `agents/openai.yaml`", joined)
+            self.assertIn("commented-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `false`", joined)
+            self.assertIn("unnested-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `false`", joined)
+            self.assertIn("reverse-oai/agents/openai.yaml: `policy.allow_implicit_invocation` is not `true`", joined)
             self.assertIn("body-guard: SKILL.md body contains a user-only invocation guard phrase", joined)
             self.assertIn("never-self: SKILL.md body contains a user-only invocation guard phrase", joined)
             self.assertIn("malformed: unterminated double-quoted YAML value", joined)

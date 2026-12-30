@@ -1,6 +1,7 @@
 //! The checks that need no reader: files that nothing names, references to nothing, size limits, and how hosts invoke
 //! each skill.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -159,9 +160,16 @@ impl<'t> Head<'t> {
         self.entries.iter().rfind(|entry| entry.key == key)
     }
 
-    fn description_chars(&self) -> usize {
-        self.entry("description")
-            .map_or(0, |entry| entry.value.chars().count())
+    /// Returns the description as a host reads it, without its quotes and escapes.
+    fn description(&self) -> Cow<'t, str> {
+        let Some(entry) = self.entry("description") else {
+            return Cow::Borrowed("");
+        };
+        if entry.raw.starts_with('\'') {
+            return Cow::Owned(entry.value.replace("''", "'"));
+        }
+        // JSON has the escapes that a double-quoted YAML text needs. Any other text stays as written.
+        serde_json::from_str(entry.raw).map_or(Cow::Borrowed(entry.value), Cow::Owned)
     }
 
     /// Reports whether only the user can start the skill. `None` means that the file does not say so.
@@ -518,7 +526,12 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
         let counted = heads
             .values()
             .filter(|head| !model_only || head.is_manual_only() != Some(true));
-        i64::try_from(counted.map(Head::description_chars).sum::<usize>()).unwrap_or(i64::MAX)
+        i64::try_from(
+            counted
+                .map(|head| head.description().chars().count())
+                .sum::<usize>(),
+        )
+        .unwrap_or(i64::MAX)
     };
     let (total, model_invocable) = (chars(false), chars(true));
     if scope.full && total > DESCRIPTION_BUDGET {
@@ -589,7 +602,7 @@ fn unreferenced(files: &Files, scope: &Scope<'_>) -> Vec<Finding> {
 
 fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
     let path = format!("skills/{skill}/SKILL.md");
-    let (chars, rows) = (head.description_chars(), head.body_lines);
+    let (chars, rows) = (head.description().chars().count(), head.body_lines);
     let mut found = Vec::new();
     if chars > DESCRIPTION_LIMIT {
         found.push(size(
@@ -639,11 +652,9 @@ fn invocation(files: &Files, skill: &str, head: &Head<'_>) -> Vec<Finding> {
     }
     found.extend(codex_metadata(files, skill, manual_only));
     if let Some(manual_only) = manual_only {
-        let (line, description) = head
-            .entry("description")
-            .map_or((1, ""), |entry| (entry.line, entry.value));
+        let line = head.entry("description").map_or(1, |entry| entry.line);
         found.extend(
-            description_problems(skill, description, manual_only)
+            description_problems(skill, &head.description(), manual_only)
                 .into_iter()
                 .map(|(problem, fix)| invocation_finding(&path, line, problem, fix)),
         );
@@ -1147,6 +1158,27 @@ mod tests {
             let found = problems(skill, MODEL, Some(&codex(true)));
             assert_eq!(!found.is_empty(), is_taken, "{skill}: {found:?}");
         }
+    }
+
+    #[test]
+    fn a_description_is_checked_without_its_quotes_and_escapes() {
+        let sizes = |description: &str| {
+            let front = format!("---\ndescription: {description}\n---\n");
+            audit(&plugin(&[("skills/a/SKILL.md", &front)]), true).description_chars
+        };
+        for (description, chars) in [
+            ("a \"b\" 'c'", 9),
+            (r#""a \"b\"""#, 5),
+            (r#""\u00e9\\""#, 2),
+            ("'it''s'", 4),
+            ("it''s", 5),
+            (r#""a \q""#, 4),
+        ] {
+            assert_eq!(sizes(description), chars, "{description}");
+        }
+        let front = MODEL.replace("Sort files. Use when", r#""Sort files. Use\twhen"#);
+        let front = front.replace("to sort.", "to sort.\"");
+        assert_eq!(problems("alpha", &front, Some(&codex(true))), [""; 0]);
     }
 
     #[test]
