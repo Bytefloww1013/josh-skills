@@ -1,8 +1,10 @@
 //! Program calls that end, and that never run a program from the current folder.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use byte_stack_core::proc::{
@@ -103,6 +105,78 @@ fn a_guard_gives_programs_a_folder_and_removes_it() {
     assert!(folder.join("locked/file").exists());
     drop(guard);
     assert!(!folder.exists());
+}
+
+/// The programs of a guard share one group, which exists until the guard ends it. So no signal can go to a group that
+/// ended, whose number the system can give to another program.
+#[test]
+fn a_guard_ends_what_many_short_programs_leave_in_one_group() {
+    let guard = Guard::start(&env()).unwrap();
+    // Each program is done at once, and leaves a process that holds none of its output.
+    let script = "sleep 60 >/dev/null 2>&1 & echo $! $(ps -o pgid= -p $$)";
+    let printed: Vec<String> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..12)
+            .map(|_| {
+                scope.spawn(|| {
+                    let run = || Runner::native().run_guarded(&sh(script, SECOND * 60), &guard);
+                    (0..5).map(|_| run().unwrap().stdout_text()).collect()
+                })
+            })
+            .collect();
+        let done = runs.into_iter();
+        done.flat_map(|run| -> Vec<String> { run.join().unwrap() })
+            .collect()
+    });
+    let (left, groups): (Vec<&str>, BTreeSet<&str>) = printed
+        .iter()
+        .map(|line| line.trim().split_once(' ').unwrap())
+        .unzip();
+    drop(guard);
+    assert_eq!((left.len(), groups.len()), (60, 1), "{groups:?}");
+    let alive = |ids: &str| {
+        // A process that was killed stays in the list until its parent has waited for it.
+        let script = format!("ps -o stat= -p {ids} | grep -v Z");
+        let output = Runner::native().run(&sh(&script, SECOND * 20)).unwrap();
+        output.stdout_text()
+    };
+    let (ids, end) = (left.join(","), Instant::now() + SECOND * 20);
+    while !alive(&ids).is_empty() {
+        assert!(Instant::now() < end, "still running: {}", alive(&ids));
+        thread::sleep(SECOND / 100);
+    }
+}
+
+#[test]
+fn a_guard_that_a_program_killed_starts_no_other_program() {
+    let guard = Guard::start(&env()).unwrap();
+    let run = |script| Runner::native().run_guarded(&sh(script, SECOND * 20), &guard);
+    assert_eq!(run("kill -s KILL 0").unwrap().code, -9);
+    // The leader got the same signal. The system can need a moment to end it.
+    let end = Instant::now() + SECOND * 20;
+    let error = loop {
+        match run("true") {
+            Ok(_) => assert!(Instant::now() < end, "programs still start"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error.fixed().to_string(), "the program did not start");
+}
+
+#[test]
+fn the_folder_of_a_guard_has_an_absolute_path() {
+    let temp = Temp::new();
+    let here = std::env::current_dir().unwrap();
+    let up = here.components().skip(1).map(|_| "../").collect::<String>();
+    let relative = up + temp.path().strip_prefix("/").unwrap().to_str().unwrap();
+    let mut env = env();
+    env.insert("TMPDIR".into(), relative.into());
+    let guard = Guard::start(&env).unwrap();
+    assert_eq!(
+        guard.folder().parent(),
+        Some(&*temp.path().canonicalize().unwrap())
+    );
+    drop(guard);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
 
 #[test]
