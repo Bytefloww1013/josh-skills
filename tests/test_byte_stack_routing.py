@@ -196,7 +196,7 @@ GOLDEN_POSITIVE_FIXTURES = (
         max_rank=3,
     ),
     PositiveFixture(
-        query="write a handoff now because a notice fired and context is nearly full",
+        query="pause this coding session cleanly when a handoff notice fires",
         expected_owner="skill:byte-handoff",
         max_rank=1,
     ),
@@ -843,6 +843,7 @@ class Tier1StructuralTests(unittest.TestCase):
             "skill:how": ("investigation",),
             "playbook:investigation.md": ("how",),
             "playbook:session-pickup.md": ("byte-handoff",),
+            "skill:byte-handoff": ("session-pickup",),
             "playbook:authoring-a-skill.md": ("eval", "sharpen"),
             "playbook:eval.md": ("authoring-a-skill", "sharpen"),
             "skill:sharpen": ("authoring-a-skill", "eval"),

@@ -1,7 +1,7 @@
 ---
 skills: in-your-own-words
 principles: principle-foundational-thinking, principle-boundary-discipline
-optional-companions: architect, unslop
+optional-companions: architect
 ---
 
 # Feature

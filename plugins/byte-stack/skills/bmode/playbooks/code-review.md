@@ -1,7 +1,6 @@
 ---
-skills: leaving-pr-comments
 principles: principle-fix-root-causes, principle-test-behavior-not-implementation
-optional-companions: blast-radius, arch-skills:pr-erosion-check
+optional-companions: leaving-pr-comments, blast-radius, arch-skills:pr-erosion-check
 ---
 
 # Code review

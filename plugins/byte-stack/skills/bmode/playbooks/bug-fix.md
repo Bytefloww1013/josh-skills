@@ -1,7 +1,7 @@
 ---
 skills: how, blast-radius
 principles: principle-fix-root-causes, principle-attack-the-premise, principle-test-behavior-not-implementation
-optional-companions: unslop, arch-skills:state-machine-audit
+optional-companions: arch-skills:state-machine-audit
 ---
 
 # Bug fix
