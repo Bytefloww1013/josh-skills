@@ -63,6 +63,7 @@ class GateTest(unittest.TestCase):
             "BYTE_STACK_DRIFT_TIMEOUT")}
         self.env |= {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp),
                      "CLAUDE_CONFIG_DIR": str(self.tmp / "claude"), "CODEX_HOME": str(self.tmp / "codex"),
+                     "GEMINI_HOME": str(self.tmp / "gemini"),
                      "FAKE_PR": str(self.tmp / "pr.json"), "FAKE_PR_2": str(self.tmp / "pr2.json"),
                      "FAKE_CALLS": str(self.calls)}
         self.answer(pull_request())

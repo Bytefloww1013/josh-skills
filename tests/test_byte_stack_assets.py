@@ -604,6 +604,7 @@ class DriftAndPinTests(unittest.TestCase):
             "HOME": str(self.temp / "home"),
             "CLAUDE_CONFIG_DIR": str(self.claude_dir),
             "CODEX_HOME": str(self.codex_dir),
+            "GEMINI_HOME": str(self.temp / "gemini"),
         }
         (self.temp / "home").mkdir()
 
@@ -1478,6 +1479,7 @@ class ExpandPlaybookTests(unittest.TestCase):
             "HOME": str(self.temp / "home"),
             "CLAUDE_CONFIG_DIR": str(claude_dir),
             "CODEX_HOME": str(codex_dir),
+            "GEMINI_HOME": str(self.temp / "gemini"),
         }
         (self.temp / "home").mkdir()
 
@@ -1540,6 +1542,7 @@ class ExpandPlaybookTests(unittest.TestCase):
             "HOME": str(home_dir),
             "CLAUDE_CONFIG_DIR": str(self.temp / "claude-ver"),
             "CODEX_HOME": str(codex_dir),
+            "GEMINI_HOME": str(self.temp / "gemini-ver"),
         }
         bmode_plugin = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
         shutil.copytree(SKILLS / "bmode", bmode_plugin / "skills/bmode")
@@ -1588,6 +1591,7 @@ class ExpandPlaybookTests(unittest.TestCase):
             "HOME": str(home_dir),
             "CLAUDE_CONFIG_DIR": str(claude_dir),
             "CODEX_HOME": str(self.temp / "codex-bad"),
+            "GEMINI_HOME": str(self.temp / "gemini-bad"),
             "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
         }
         c_bmode_plugin = claude_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
@@ -1631,6 +1635,7 @@ class ExpandPlaybookTests(unittest.TestCase):
             "HOME": str(home_dir),
             "CLAUDE_CONFIG_DIR": str(self.temp / "claude-unreadable"),
             "CODEX_HOME": str(codex_dir),
+            "GEMINI_HOME": str(self.temp / "gemini-unreadable"),
         }
         bmode_plugin = codex_dir / "plugins/cache/josh-skills/byte-stack/1.0.0"
         shutil.copytree(SKILLS / "bmode", bmode_plugin / "skills/bmode")
@@ -1663,7 +1668,7 @@ class ExpandPlaybookTests(unittest.TestCase):
         (v2 / "skills").symlink_to(real_skills, target_is_directory=True)
 
         env = {**os.environ, "HOME": str(self.temp), "CLAUDE_CONFIG_DIR": str(self.temp / "claude"),
-               "CODEX_HOME": str(codex_dir)}
+               "CODEX_HOME": str(codex_dir), "GEMINI_HOME": str(self.temp / "gemini-symlink-skills")}
         manifest = self.temp / "manifest.json"
         self.run_assets(v1 / "skills/bmode/bin/launch.sh", "record", "--out", str(manifest), env=env)
         self.assertEqual(self.run_assets(v1 / "skills/bmode/bin/launch.sh", "check", "--manifest", str(manifest), env=env)[1], "")

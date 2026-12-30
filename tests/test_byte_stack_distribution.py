@@ -84,7 +84,7 @@ class DistributionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
         self.env = dict(os.environ)
-        for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        for name in ("HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             path = self.temp / name.lower()
             path.mkdir()
             self.env[name] = str(path)
