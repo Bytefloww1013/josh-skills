@@ -104,6 +104,8 @@ pub(super) struct Scope<'s> {
 struct Entry<'t> {
     line: usize,
     key: &'t str,
+    /// The value as written, with its quotes. YAML reads `"false"` as text, not as a boolean.
+    raw: &'t str,
     value: &'t str,
 }
 
@@ -136,10 +138,12 @@ impl<'t> Head<'t> {
             .filter(|(row, _)| !row.starts_with([' ', '\t', '#']))
             .filter_map(|(row, line)| {
                 let (key, value) = row.split_once(':')?;
+                let raw = strip(value);
                 Some(Entry {
                     line,
                     key: strip(key),
-                    value: unquoted(strip(value)),
+                    raw,
+                    value: unquoted(raw),
                 })
             })
             .collect();
@@ -162,7 +166,7 @@ impl<'t> Head<'t> {
 
     /// Reports whether only the user can start the skill. `None` means that the file does not say so.
     fn is_manual_only(&self) -> Option<bool> {
-        flag(self.entry("disable-model-invocation")?.value)
+        flag(self.entry("disable-model-invocation")?.raw)
     }
 
     /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
@@ -181,48 +185,100 @@ impl<'t> Head<'t> {
     }
 }
 
-/// Reads a YAML boolean, with or without a comment after it.
+/// Reads a YAML boolean, with or without a comment after it. A quoted value is text, not a boolean.
 fn flag(value: &str) -> Option<bool> {
-    let value = value.split_once(" #").map_or(value, |(value, _)| value);
-    strip(value).parse().ok()
+    strip(uncommented(value)).parse().ok()
 }
+
+/// Reports whether a YAML value on one line holds text. Quotes around nothing, a comment and a null do not.
+fn has_text(value: &str) -> bool {
+    let value = strip(uncommented(value));
+    !matches!(value, "~" | "null" | "[]") && !strip(unquoted(value)).is_empty()
+}
+
+/// Cuts a YAML comment, which starts at a `#` that is first or follows whitespace.
+///
+/// It also cuts at such a `#` inside quotes. The rest still shows whether the value is a boolean or holds text.
+fn uncommented(value: &str) -> &str {
+    value
+        .match_indices('#')
+        .map(|(at, _)| &value[..at])
+        .find(|before| before.chars().next_back().is_none_or(char::is_whitespace))
+        .unwrap_or(value)
+}
+
+/// The keys that `interface` must fill in for Codex. Any one name of a group is enough.
+const INTERFACE_KEYS: [&[&str]; 3] = [
+    &["display_name"],
+    &["short_description"],
+    &["default_prompt", "default_prompts"],
+];
 
 /// What a skill's `agents/openai.yaml` tells Codex.
 #[derive(Default)]
-struct CodexMetadata {
+struct CodexMetadata<'t> {
     has_interface: bool,
+    /// The keys of `interface` that hold text.
+    filled: BTreeSet<&'t str>,
     allows_implicit: Option<bool>,
 }
 
-impl CodexMetadata {
+impl<'t> CodexMetadata<'t> {
     /// Reads the direct children of the top-level `interface` and `policy` blocks.
-    fn parse(text: &str) -> Self {
+    fn parse(text: &'t str) -> Self {
         let mut found = Self::default();
         let mut block = "";
         let mut child_indent = None;
+        // The key that a list item on the next row belongs to.
+        let mut list_key = "";
         for row in lines(text) {
             let content = strip(row);
             if content.is_empty() || content.starts_with('#') {
                 continue;
             }
+            let indent = row.len() - row.trim_start().len();
+            if indent > 0
+                && let Some(item) = content.strip_prefix("- ")
+            {
+                if (block, list_key) == ("interface", "default_prompts") && has_text(item) {
+                    found.filled.insert(list_key);
+                }
+                continue;
+            }
             let Some((key, value)) = content.split_once(':') else {
                 continue;
             };
-            let indent = row.len() - row.trim_start().len();
+            let key = strip(key);
+            list_key = "";
             if indent == 0 {
-                (block, child_indent) = (strip(key), None);
+                (block, child_indent) = (key, None);
                 continue;
             }
             if *child_indent.get_or_insert(indent) != indent {
                 continue;
             }
-            match (block, strip(key)) {
-                ("interface", _) => found.has_interface = true,
+            list_key = key;
+            match (block, key) {
+                ("interface", _) => {
+                    found.has_interface = true;
+                    if has_text(value) {
+                        found.filled.insert(key);
+                    }
+                }
                 ("policy", "allow_implicit_invocation") => found.allows_implicit = flag(value),
                 _ => {}
             }
         }
         found
+    }
+
+    /// Returns the first name of each group in [`INTERFACE_KEYS`] that has no text.
+    fn missing_interface_keys(&self) -> Vec<String> {
+        INTERFACE_KEYS
+            .iter()
+            .filter(|names| !names.iter().any(|name| self.filled.contains(name)))
+            .map(|names| format!("`{}`", names[0]))
+            .collect()
     }
 }
 
@@ -608,15 +664,26 @@ fn codex_metadata(files: &Files, skill: &str, manual_only: Option<bool>) -> Vec<
     };
     let metadata = CodexMetadata::parse(text);
     let mut found = Vec::new();
-    if !metadata.has_interface {
-        found.push(invocation_finding(
+    let missing = metadata.missing_interface_keys();
+    let interface_problem = if !metadata.has_interface {
+        Some("The file has no `interface` block.".to_owned())
+    } else if !missing.is_empty() {
+        Some(format!(
+            "The `interface` block has no text for {}.",
+            missing.join(", ")
+        ))
+    } else {
+        None
+    };
+    found.extend(interface_problem.map(|problem| {
+        invocation_finding(
             &path,
             1,
-            "The file has no `interface` block.".to_owned(),
-            "Add `interface` with a display name, a short description and a default prompt."
+            problem,
+            "Fill in `display_name`, `short_description` and `default_prompt` under `interface`."
                 .to_owned(),
-        ));
-    }
+        )
+    }));
     if let Some(manual_only) = manual_only
         && metadata.allows_implicit != Some(!manual_only)
     {
@@ -778,7 +845,7 @@ mod tests {
 
     fn codex(allows: bool) -> String {
         format!(
-            "interface:\n  display_name: \"Alpha\"\n\npolicy:\n  allow_implicit_invocation: {allows}\n"
+            "interface:\n  display_name: \"Alpha\"\n  short_description: \"Sort files\"\n  default_prompt: \"Use $alpha to sort files.\"\n\npolicy:\n  allow_implicit_invocation: {allows}\n"
         )
     }
 
@@ -845,12 +912,25 @@ mod tests {
             format!("{without}\n# disable-model-invocation: false"),
             format!("{without}\nmetadata:\n  disable-model-invocation: false"),
             format!("{without}\ndisable-model-invocation: maybe"),
+            format!("{without}\ndisable-model-invocation: \"false\""),
+            format!("{without}\ndisable-model-invocation: \"true\""),
+            format!("{without}\ndisable-model-invocation: 'false'"),
+            format!("{without}\ndisable-model-invocation: 'true'"),
+            format!("{without}\ndisable-model-invocation: \"false\" # the model may start it"),
+            format!("{without}\ndisable-model-invocation: 'false' # the model may start it"),
+            format!("{without}\ndisable-model-invocation:"),
+            format!("{without}\ndisable-model-invocation: \"\""),
+            format!("{without}\ndisable-model-invocation: # false"),
         ] {
             let found = problems("alpha", &front, Some(&codex(true)));
             assert_only(&found, "does not set `disable-model-invocation`");
         }
-        let commented = format!("{MODEL} # the model may start it");
-        assert_eq!(problems("alpha", &commented, Some(&codex(true))), [""; 0]);
+        for comment in [" # the model may start it", "\t# the model may start it"] {
+            let front = format!("{MODEL}{comment}");
+            assert_eq!(problems("alpha", &front, Some(&codex(true))), [""; 0]);
+        }
+        let front = format!("{MANUAL} # only a user may start it");
+        assert_eq!(problems("alpha", &front, Some(&codex(false))), [""; 0]);
     }
 
     #[test]
@@ -868,10 +948,10 @@ mod tests {
             let found = problems("alpha", MODEL, Some(&no_interface));
             assert_only(&found, "openai.yaml: The file has no `interface` block");
         }
-        let interface = "interface:\n  display_name: \"Alpha\"\n";
+        let interface = codex(true).replace(&format!("\n{policy}"), "");
         for mismatch in [
             codex(false),
-            interface.to_owned(),
+            interface.clone(),
             format!("{interface}policy:\n  # allow_implicit_invocation: true\n"),
             format!("{interface}allow_implicit_invocation: true\n"),
             format!("{interface}dependencies:\n  allow_implicit_invocation: true\n"),
@@ -882,6 +962,102 @@ mod tests {
         }
         let found = problems("alpha", MANUAL, Some(&codex(true)));
         assert_only(&found, "`policy.allow_implicit_invocation` is not `false`");
+    }
+
+    /// Returns `agents/openai.yaml` with these rows under `interface`.
+    fn with_interface(rows: &[&str]) -> String {
+        let rows = rows.join("\n  ");
+        format!("interface:\n  {rows}\npolicy:\n  allow_implicit_invocation: true\n")
+    }
+
+    const NAME: &str = "display_name: \"Alpha\"";
+    const SHORT: &str = "short_description: \"Sort files\"";
+    const PROMPT: &str = "default_prompt: \"Use $alpha to sort files.\"";
+
+    #[test]
+    fn each_required_interface_key_must_hold_text() {
+        for (key, others) in [
+            ("display_name", [SHORT, PROMPT]),
+            ("short_description", [NAME, PROMPT]),
+            ("default_prompt", [NAME, SHORT]),
+        ] {
+            let assert_missing = |rows: &[&str]| {
+                let text = with_interface(&[rows, &others].concat());
+                let found = problems("alpha", MODEL, Some(&text));
+                assert_only(
+                    &found,
+                    &format!("openai.yaml: The `interface` block has no text for `{key}`."),
+                );
+            };
+            assert_missing(&[]);
+            assert_missing(&[&format!("# {key}: Alpha")]);
+            assert_missing(&[&format!("{key}_: Alpha")]);
+            assert_missing(&["nested:", &format!("  {key}: Alpha")]);
+            assert_missing(&[&format!("{key}:"), "  nested: Alpha"]);
+            for empty in [
+                "",
+                " \"\"",
+                " ''",
+                " \" \"",
+                " # Alpha",
+                " \"\" # Alpha",
+                " ''\t# Alpha",
+                " ~",
+                " null",
+            ] {
+                assert_missing(&[&format!("{key}:{empty}")]);
+            }
+            for text in [
+                "Alpha",
+                "'Alpha'",
+                "\"Alpha\" # shown in the picker",
+                "Alpha # shown in the picker",
+                "\"#1 sorter\"",
+                "\"Sort: the files\"",
+                "\"null\"",
+            ] {
+                let row = format!("{key}: {text}");
+                let text = with_interface(&[&[row.as_str()], &others[..]].concat());
+                assert_eq!(problems("alpha", MODEL, Some(&text)), [""; 0], "{text}");
+            }
+        }
+        let found = problems("alpha", MODEL, Some(&with_interface(&["brand: \"Alpha\""])));
+        assert_only(
+            &found,
+            "no text for `display_name`, `short_description`, `default_prompt`.",
+        );
+    }
+
+    #[test]
+    fn default_prompts_needs_an_item_with_text() {
+        for rows in [
+            &["default_prompts:", "  - \"$alpha sort\""][..],
+            &["default_prompts:", "- \"$alpha sort\""],
+            &["default_prompts: # examples", "  - $alpha sort # by name"],
+            &["default_prompts:", "  - \"\"", "  - \"Sort: by name\""],
+            &["default_prompts: [\"$alpha sort\"]"],
+        ] {
+            let text = with_interface(&[&[NAME, SHORT], rows].concat());
+            assert_eq!(problems("alpha", MODEL, Some(&text)), [""; 0], "{text}");
+        }
+        for rows in [
+            &["default_prompts:"][..],
+            &["default_prompts: []"],
+            &["default_prompts:", "  -", "  - \"\"", "  - # $alpha sort"],
+            &["default_prompts:", "examples:", "  - \"$alpha sort\""],
+            &["default_prompts:", "  nested:", "    - \"$alpha sort\""],
+            &["examples:", "  - default_prompts: \"$alpha sort\""],
+        ] {
+            let text = with_interface(&[&[NAME, SHORT], rows].concat());
+            let found = problems("alpha", MODEL, Some(&text));
+            assert_only(&found, "has no text for `default_prompt`.");
+        }
+        let outside = format!(
+            "{}prompts:\n  default_prompts:\n    - \"$alpha sort\"\n",
+            with_interface(&[NAME, SHORT])
+        );
+        let found = problems("alpha", MODEL, Some(&outside));
+        assert_only(&found, "has no text for `default_prompt`.");
     }
 
     #[test]

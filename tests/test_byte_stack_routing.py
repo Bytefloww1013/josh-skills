@@ -361,18 +361,39 @@ def run_assets(launch: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def uncommented(value: str) -> str:
+    """Cut a YAML comment, which starts at a `#` that is first or follows whitespace."""
+    return re.split(r"(?:^|(?<=\s))#", value, maxsplit=1)[0].strip()
+
+
+def has_text(value: str) -> bool:
+    """Report whether a YAML value on one line holds text. Quotes around nothing and a null do not."""
+    value = uncommented(value)
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        return bool(value[1:-1].strip())
+    return value not in ("", "~", "null", "[]")
+
+
 def parse_openai_yaml(text: str) -> tuple[set[str], bool | None]:
-    """Return the keys of the top-level `interface` block, and `policy.allow_implicit_invocation`."""
+    """Return the keys with text in the top-level `interface` block, and `policy.allow_implicit_invocation`."""
     interface: set[str] = set()
+    list_key = ""
     allows_implicit: bool | None = None
     block = ""
     child_indent: int | None = None
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#") or ":" not in stripped:
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip())
+        if indent and stripped.startswith("- "):
+            if (block, list_key) == ("interface", "default_prompts") and has_text(stripped[2:]):
+                interface.add(list_key)
+            continue
+        if ":" not in stripped:
             continue
         key, value = (part.strip() for part in stripped.split(":", 1))
-        indent = len(raw_line) - len(raw_line.lstrip())
+        list_key = ""
         if indent == 0:
             block, child_indent = key, None
             continue
@@ -380,10 +401,11 @@ def parse_openai_yaml(text: str) -> tuple[set[str], bool | None]:
             child_indent = indent
         if indent != child_indent:
             continue
-        if block == "interface":
+        list_key = key
+        if block == "interface" and has_text(value):
             interface.add(key)
         elif block == "policy" and key == "allow_implicit_invocation":
-            allows_implicit = {"true": True, "false": False}.get(value.split(" #", 1)[0].strip())
+            allows_implicit = {"true": True, "false": False}.get(uncommented(value))
     return interface, allows_implicit
 
 
@@ -931,6 +953,16 @@ class Tier1StructuralTests(unittest.TestCase):
             ("demo", use, model, allow.replace("policy:\n", "policy:\n  a:\n  "), "allow_implicit_invocation is None"),
             ("demo", use, model, allow.replace("  default_prompt", "  # default_prompt"), "has no default_prompt"),
             ("demo", use, model, allow.replace("default_prompt", "default_prompts"), None),
+            ("demo", use, model, allow.replace('default_prompt: "P"', 'default_prompts:\n    - "P"'), None),
+            ("demo", use, model, allow.replace('default_prompt: "P"', 'default_prompts:\n    - ""'), "no default_p"),
+            ("demo", use, model, allow.replace('default_prompt: "P"', "default_prompts:"), "has no default_prompt"),
+            ("demo", use, model, allow.replace('"D"', "'D' # shown in the picker"), None),
+            ("demo", use, model, allow.replace('"D"', '"#1: D"'), None),
+            ("demo", use, model, allow.replace(' "D"', ""), "has no display_name"),
+            ("demo", use, model, allow.replace('"D"', '""'), "has no display_name"),
+            ("demo", use, model, allow.replace('"D"', "'' # D"), "has no display_name"),
+            ("demo", use, model, allow.replace('"S"', "# S"), "has no short_description"),
+            ("demo", use, model, allow.replace(' "S"', "\n    a: S"), "has no short_description"),
             ("demo", "Sort files.", model, allow, "has no trigger phrase"),
             ("demo", "Sort. Not for docs (use docs-review).", model, allow, "has no trigger phrase"),
             ("demo", "Sort. Use for /demo.", model, allow, "names a slash command"),
