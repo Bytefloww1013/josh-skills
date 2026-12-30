@@ -13,7 +13,8 @@ pub struct GhPost {
     pub body: Option<Arg>,
     /// The `--body-file` value.
     pub body_file: Option<Arg>,
-    /// Whether `gh pr create --dry-run` only prints the post.
+    /// Whether `gh pr create --dry-run` only prints the post. An unknown flag clears it, because the flag can take
+    /// `--dry-run` as its value.
     pub dry_run: bool,
     /// The issue or pull request, when only the shell knows it and it is one quoted word, such as `"$PR"`.
     pub computed_target: Option<Arg>,
@@ -129,6 +130,7 @@ pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
     };
     let creates = command == "pr create";
     let mut targets: Vec<&Arg> = Vec::new();
+    let mut has_unknown = false;
     let mut words = rest.iter().copied();
     while let Some(word) = words.next() {
         let text = word.text.as_str();
@@ -166,9 +168,10 @@ pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
                 post.skip(words.next());
             }
         } else {
-            post.short_flags(word, creates, &mut words);
+            has_unknown |= !post.short_flags(word, creates, &mut words);
         }
     }
+    post.dry_run &= !has_unknown;
     if let Some(target) = targets.iter().find(|word| word.kind != ArgKind::Literal) {
         // One quoted word names what the call is about. A new post has no such word, and a second one can be a flag.
         if targets.len() == 1 && !command.ends_with("create") {
@@ -197,12 +200,13 @@ impl GhPost {
     }
 
     /// Reads one word of short flags, such as `-dt`. The first flag with a value takes the rest or the next word.
+    /// Returns false for an unknown flag of `gh pr create`.
     fn short_flags<'a>(
         &mut self,
         word: &Arg,
         creates: bool,
         words: &mut impl Iterator<Item = &'a Arg>,
-    ) {
+    ) -> bool {
         for (at, letter) in word.text.char_indices().skip(1) {
             let field = short_field(letter);
             if field.is_some() || takes_value(self.command, &format!("-{letter}")) {
@@ -218,13 +222,13 @@ impl GhPost {
                     Some(field) => self.set(field, value),
                     None => self.skip(value.as_ref()),
                 }
-                return;
+                return true;
             }
             if creates && !SWITCHES.contains(letter) {
-                self.unsure = true;
-                return;
+                return false;
             }
         }
+        true
     }
 }
 
