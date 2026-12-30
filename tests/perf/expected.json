@@ -7,7 +7,7 @@
       "stdout_sha256": "0df7532e09df09399b16b52a35060f2690b377ac766dc75423bb3d9274a4f35b"
     },
     "assets_record": {
-      "stdout_sha256": "76164de019b242a4131918c408457615307e3b61092f5e8ac54d260485da8726"
+      "stdout_sha256": "f1f3b9652e026f3e76b89da1187d2316b70a9b5376f34c831149ba298b691668"
     },
     "assets_resolve_investigation": {
       "stdout_sha256": "6615dd9264fc0fef18aa0f8b4037e1d165a8c08d9949186ca67c18b3962fc5ed"
@@ -43,7 +43,7 @@
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "extract_inventory_300": {
-      "stdout_sha256": "61a3e4306480e0b64d3a5db2c68497559853d5569cd2691e630609f23ea81452"
+      "stdout_sha256": "dc3901f81c1ae72a6876b8137dd8c4116dac8f39ce0d381857525d52a67b5027"
     },
     "extract_schema": {
       "stdout_sha256": "58341775ae0c299c5181f50349b30482b02257c603742a404d46229e1d3b8e9d"
