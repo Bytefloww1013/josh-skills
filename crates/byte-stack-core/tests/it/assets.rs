@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use byte_stack_core::assets::{
     CheckRequest, DriftReport, Hosts, InstallHost, Kind, Manifest, Owner, RecordRequest, Recorded,
     Source, WriteStatus, byte_stack_pins, cache_path_components, catalog, check_drift,
-    collect_skill_hashes, diff_hashes, expand_playbook, find_pinned_cache_matches,
+    collect_skill_hashes, diff_hashes, expand_playbook, find_pinned_cache_matches, is_capture_key,
     parse_frontmatter, parse_markdown, parse_skill_list, plan_write, plugin_source_dir,
     record_manifest, render_playbook, resolve, scan_paths, unified_diff, validate_payload,
     validate_playbook_text, version_sort_key,
@@ -787,5 +787,18 @@ fn a_frontmatter_key_is_never_repeated() {
         assert_eq!(error.message(), "duplicate frontmatter key");
         let problems = validate_playbook_text(&twice, None, None);
         assert!(!format!("{problems:?}").contains(&marker), "{problems:?}");
+    }
+}
+
+#[test]
+fn a_captured_key_is_a_kebab_case_markdown_path() {
+    for key in ["a.md", "deploy/release-notes.md"] {
+        assert!(is_capture_key(key), "{key}");
+    }
+    let long = format!("{}.md", "a".repeat(118));
+    for key in [
+        "", ".md", "A.md", "a.txt", "../a.md", "/a.md", "a b.md", "a.md\n", &long,
+    ] {
+        assert!(!is_capture_key(key), "{key}");
     }
 }

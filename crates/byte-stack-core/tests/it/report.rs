@@ -239,3 +239,17 @@ fn long_text_takes_linear_time() {
         is_fast(piece, || check("scout", &text));
     }
 }
+
+#[test]
+fn a_reviewer_names_a_place_also_when_nothing_was_found() {
+    let template = TEMPLATE.replace("DONE | BLOCKED", "PASS | FAIL");
+    let spec = ReportSpec::parse(&template).expect("a template");
+    let installed = BTreeSet::from(["principle-laziness-protocol".to_owned()]);
+    let report = REPORT.replace("DONE", "PASS");
+    let empty = report.replace("src/db.rs:4", "the pool") + "\nNo findings.\n";
+    assert_eq!(
+        check_report("reviewer", &report, &spec, &installed),
+        Vec::<String>::new()
+    );
+    assert_eq!(check_report("reviewer", &empty, &spec, &installed).len(), 1);
+}

@@ -1,0 +1,16 @@
+usage: byte-stack run-dir-usage <runs root> [--max-gb N] [--top N] [--json]
+
+Measures the run folders below a runs root and names each one that holds more than --max-gb, most often build output.
+
+The runs root holds one folder for each task. For each of them the tool adds up the sizes of the regular files, and lists
+the heaviest build folders inside (target, node_modules, package caches and the like), largest first.
+
+  --max-gb N   the limit for each run folder in GiB, for example 0.5 (default 1)
+  --top N      how many build folders to list (default 10)
+  --json       print the report as JSON
+
+A size is the size of the file, not the space on the disk. Symlinks are not followed. A file with several hard links counts
+once in each run folder and build folder that holds it.
+
+Exit codes: 0 when each run folder is within the limit, 1 when one is over it, 2 when the tool could not measure. Treat 2
+as a failed check, the same as 1. The tool only reads. Remove build output only with the user's authorization.

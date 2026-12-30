@@ -1,0 +1,23 @@
+usage: byte-stack-changelog PR VERSION [--changelog FILE] [--repo OWNER/NAME] [--title TEXT --files [PATH ...]]
+       byte-stack-changelog parse < FILE
+
+Puts one sentence from a merged pull request at the top of VERSION in the byte-stack changelog.
+
+PR                 number of the merged pull request
+VERSION            version of the entry, as MAJOR.MINOR.PATCH
+--changelog FILE   changelog to change (default: plugins/byte-stack/CHANGELOG.md in the current checkout)
+--repo OWNER/NAME  repository that gh reads the pull request from
+--title TEXT       title of the pull request. With --files, the program does not call gh.
+--files PATH ...   files that the pull request changes
+-h, --help         print this text
+
+Each bullet ends with a comment that records its pull requests, such as <!-- #110 -->, or <!-- #98 #99 --> for a
+combined bullet. A recorded pull request is not added again, so keep every number when you combine bullets.
+
+parse checks a changelog on standard input. It prints a JSON object with the sections. Each section has its
+version and bullets, and each bullet its line, its sentence and prs, the numbers of its pull requests as strings.
+
+Exit codes:
+  0  changelog changed, pull request already recorded, or pull request skipped (not merged, or no plugin file)
+  1  VERSION has 10 bullets already
+  2  wrong argument, unusable title or changelog, or failed gh call

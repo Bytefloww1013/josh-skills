@@ -1,0 +1,27 @@
+usage: byte-stack assets [--cwd DIR] [--owner DIR] <command> [arguments]
+
+Finds the assets of a repository (.byte-stack/) and the defaults of an installed skill, and checks a run for drift.
+
+  list-playbooks                        list the playbooks
+  list <kind>                           list one kind: playbooks, workflows, references or scripts
+  resolve <kind> <key>                  print where an asset is, as <source><tab><path>
+  expand playbooks <key> [--strict] [--inline]
+                                        print a playbook's place and the skills, principles and companions that it names
+  record --out FILE [--watch FILE ...] [--project DIR]
+                                        write the hashes of the loaded skill, its installs and the watched files
+  check [--manifest FILE] [--scan PATH ...] [--verbose] [--json] [--project DIR]
+                                        report a changed install, a changed watched file and a pinned plugin cache path
+  root [--project DIR]                  print the folder of the loaded skill
+
+  --cwd DIR       where relative paths and the repository start (default: the working folder)
+  --owner DIR     the installed folder of the skill that asks (default: bmode)
+  --strict        exit with 1 when a declared skill is missing
+  --inline        print the playbook's text too, with the text of each installed principle
+  --scan PATH     files and folders to search for pinned plugin cache paths (default: the manifest's folder)
+  --verbose       show the differences that the manifest recorded, also without drift
+  --json          print the findings as JSON
+  --project DIR   the Claude Code project that selects the install (default: $CLAUDE_PROJECT_DIR, else --cwd). Pass the
+                  session's project when you run from another worktree
+
+Exit codes: 0 for success, 1 for an unknown key, a missing skill with --strict, a replaced install in `record` or drift in
+`check`, 2 for a wrong argument or a file that can't be used.

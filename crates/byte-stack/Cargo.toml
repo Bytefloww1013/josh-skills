@@ -12,11 +12,16 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
+name = "byte-stack"
+path = "src/bin/byte-stack.rs"
+
+[[bin]]
 name = "byte-stack-hook"
 path = "src/bin/byte-stack-hook.rs"
 
 [dependencies]
-byte-stack-hook = { path = "../byte-stack-hook" }
+byte-stack-cli = { path = "../byte-stack-cli", version = "0.1.0" }
+byte-stack-hook = { path = "../byte-stack-hook", version = "0.1.0" }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -45,7 +45,16 @@ dependencies = [
 name = "byte-stack"
 version = "0.1.0"
 dependencies = [
+ "byte-stack-cli",
  "byte-stack-hook",
+ "serde_json",
+]
+
+[[package]]
+name = "byte-stack-cli"
+version = "0.1.0"
+dependencies = [
+ "byte-stack-core",
  "serde_json",
 ]
 
@@ -63,6 +72,14 @@ dependencies = [
 
 [[package]]
 name = "byte-stack-hook"
+version = "0.1.0"
+dependencies = [
+ "byte-stack-core",
+ "serde_json",
+]
+
+[[package]]
+name = "byte-stack-release"
 version = "0.1.0"
 dependencies = [
  "byte-stack-core",

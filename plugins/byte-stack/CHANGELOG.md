@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.1
+
+- Build Rust workspace, core library, and tooling policy. <!-- #249 -->
+
 ## 1.10.0
 
 - Add a claude-mem search step to the delegate briefs. <!-- #233 -->

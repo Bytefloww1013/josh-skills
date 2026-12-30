@@ -9,6 +9,6 @@ pub mod json;
 pub mod launcher;
 pub mod proc;
 pub mod report;
-mod rx;
+pub mod rx;
 pub mod safety;
 pub mod shell;

@@ -1,0 +1,20 @@
+usage: byte-stack pr-review-status <PR number or URL> [--repo OWNER/NAME] [--json]
+
+Reports what stands between a pull request's current head commit and a merge:
+
+- checks that still run or that failed
+- a reviewer who requested changes
+- a merge conflict, or a merge state that GitHub has not worked out yet
+- a branch rule that needs the newest base in the branch
+- each unresolved review thread with its id, place, author and first line
+
+It also prints the body of each review on the head commit and the comments since that commit. Read them in full.
+
+Without --repo, a number belongs to the repository of the current checkout.
+
+Exit codes: 0 when nothing blocks a merge, 1 when something does, 2 for a wrong argument, a failed gh call or more threads,
+reviews, checks or comments than one query returns. Each gh call stops after 60 seconds, or after the seconds in
+BYTE_STACK_GH_TIMEOUT.
+
+Resolve a thread when its finding is fixed or answered:
+  gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -F id=<thread id>

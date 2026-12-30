@@ -6,7 +6,7 @@ use fancy_regex::{Regex, RegexBuilder};
 
 /// A compiled pattern. A pattern is source text, so one that does not compile is a bug and panics.
 #[derive(Debug)]
-pub(crate) struct Rx(Regex);
+pub struct Rx(Regex);
 
 /// Writes Python's character classes out.
 ///
@@ -21,12 +21,23 @@ fn python_classes(pattern: &str) -> String {
 }
 
 impl Rx {
-    pub(crate) fn new(pattern: &str) -> Self {
+    /// Compiles a pattern with Python's character classes.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the pattern is not valid, because a pattern is a part of the source.
+    #[must_use]
+    pub fn new(pattern: &str) -> Self {
         Self::build(&python_classes(pattern))
     }
 
     /// Compiles a pattern with a literal text, such as a path, between its two parts.
-    pub(crate) fn around(before: &str, literal: &str, after: &str) -> Self {
+    ///
+    /// # Panics
+    ///
+    /// Panics when a part is not valid, because a pattern is a part of the source.
+    #[must_use]
+    pub fn around(before: &str, literal: &str, after: &str) -> Self {
         // The escaped text can hold `\b` or `\s`, so the classes are changed only in the two parts.
         Self::build(&format!(
             "{}{}{}",
@@ -45,12 +56,14 @@ impl Rx {
     }
 
     /// Reports a match. `on_fault` is the answer when the engine gives up, so each guard picks its safe side.
-    pub(crate) fn is_match(&self, text: &str, on_fault: bool) -> bool {
+    #[must_use]
+    pub fn is_match(&self, text: &str, on_fault: bool) -> bool {
         self.0.is_match(text).unwrap_or(on_fault)
     }
 
     /// Returns every match in order, or `None` when the engine gives up.
-    pub(crate) fn spans(&self, text: &str) -> Option<Vec<Range<usize>>> {
+    #[must_use]
+    pub fn spans(&self, text: &str) -> Option<Vec<Range<usize>>> {
         self.0
             .find_iter(text)
             .map(|found| found.map(|m| m.range()).ok())
@@ -58,7 +71,8 @@ impl Rx {
     }
 
     /// Returns the place of each group in every match, or `None` when the engine gives up. Group 0 is the whole match.
-    pub(crate) fn all_groups(&self, text: &str) -> Option<Vec<Vec<Option<Range<usize>>>>> {
+    #[must_use]
+    pub fn all_groups(&self, text: &str) -> Option<Vec<Vec<Option<Range<usize>>>>> {
         self.0
             .captures_iter(text)
             .map(|found| {
@@ -69,7 +83,8 @@ impl Rx {
     }
 
     /// Returns the first match and its groups. The whole match is group 0. An engine fault counts as no match.
-    pub(crate) fn groups<'t>(&self, text: &'t str) -> Option<Vec<Option<&'t str>>> {
+    #[must_use]
+    pub fn groups<'t>(&self, text: &'t str) -> Option<Vec<Option<&'t str>>> {
         let found = self.0.captures(text).ok().flatten()?;
         Some(
             found
@@ -80,7 +95,8 @@ impl Rx {
     }
 
     /// Replaces every match that `pick` gives a text for. Returns `None` when the engine gives up.
-    pub(crate) fn replace(
+    #[must_use]
+    pub fn replace(
         &self,
         text: &str,
         pick: impl Fn(&str) -> Option<&'static str>,
@@ -99,6 +115,7 @@ impl Rx {
 }
 
 /// Declares a lazily compiled pattern.
+#[macro_export]
 macro_rules! rx {
     ($(#[$meta:meta])* $vis:vis $name:ident = $pattern:expr) => {
         $(#[$meta])*
@@ -106,10 +123,11 @@ macro_rules! rx {
             std::sync::LazyLock::new(|| $crate::rx::Rx::new($pattern));
     };
 }
-pub(crate) use rx;
+pub use rx;
 
 /// Turns every line end into `\n`, as Python does when it reads a text file.
-pub(crate) fn unix_line_ends(text: String) -> String {
+#[must_use]
+pub fn unix_line_ends(text: String) -> String {
     if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
@@ -118,7 +136,8 @@ pub(crate) fn unix_line_ends(text: String) -> String {
 }
 
 /// Splits like Python's `str.splitlines(keepends=True)`.
-pub(crate) fn lines_keep_ends(text: &str) -> Vec<&str> {
+#[must_use]
+pub fn lines_keep_ends(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();
@@ -140,14 +159,17 @@ pub(crate) fn lines_keep_ends(text: &str) -> Vec<&str> {
 }
 
 /// Splits like Python's `str.splitlines()`.
-pub(crate) fn lines(text: &str) -> Vec<&str> {
+#[must_use]
+pub fn lines(text: &str) -> Vec<&str> {
     lines_keep_ends(text)
         .into_iter()
         .map(|line| line.trim_end_matches(is_line_break))
         .collect()
 }
 
-pub(crate) const fn is_line_break(ch: char) -> bool {
+/// Reports a character that ends a line for Python's `str.splitlines()`.
+#[must_use]
+pub const fn is_line_break(ch: char) -> bool {
     matches!(
         ch,
         '\n' | '\r' | '\x0b' | '\x0c' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
@@ -155,17 +177,20 @@ pub(crate) const fn is_line_break(ch: char) -> bool {
 }
 
 /// Trims like Python's `str.strip()`, which also takes the four ASCII separators.
-pub(crate) fn strip(text: &str) -> &str {
+#[must_use]
+pub fn strip(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
 /// Matches Python's `str.isspace()` for one character.
-pub(crate) fn is_space(ch: char) -> bool {
+#[must_use]
+pub fn is_space(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '\x1c'..='\x1f')
 }
 
 /// Matches Python's `str.isprintable()` closely enough for output: no control, format or line characters.
-pub(crate) fn is_printable(text: &str) -> bool {
+#[must_use]
+pub fn is_printable(text: &str) -> bool {
     text.chars().all(|ch| {
         ch == ' '
             || !(ch.is_control()

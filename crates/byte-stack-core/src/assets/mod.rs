@@ -8,8 +8,8 @@ mod markdown;
 mod pins;
 
 pub use capture::{
-    ListSpec, PayloadRules, SCHEMA_VERSION, WritePlan, WriteStatus, plan_write, render_playbook,
-    unified_diff, validate_payload, validate_playbook_text,
+    ListSpec, PayloadRules, SCHEMA_VERSION, WritePlan, WriteStatus, is_capture_key, plan_write,
+    render_playbook, unified_diff, validate_payload, validate_playbook_text,
 };
 pub use catalog::{
     Broken, Catalog, EXPAND_SECTIONS, Entry, Expanded, Expansion, Loaded, Owner, RepoFiles, Source,
