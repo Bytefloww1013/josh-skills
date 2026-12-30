@@ -6,8 +6,10 @@ Implements:
   with frozen calibration anchors g = 0.5 * p50 and k = 4 * p95.
 - 8 groups x 4 metrics = 32 categories; category score is worst benchmark in group.
 - Error gate: wrong exit code or changed normalized stdout digest sets category to 0.
-- Within-run distribution-free 95% CI using exact binomial order statistics
-  (l=184, u=197 at n=200; l=90, u=100 at n=100 for p=0.95).
+- Within-run scoring uses the median of per-round metric quantiles (p95 for L/U/M,
+  p50 for IO) with exact binomial order-statistic bounds across rounds when round
+  boundaries are recorded (`(1, 4)` at 4 rounds), and falls back to flat-sample
+  order-statistic bounds (`l=184, u=197` at n=200; `l=90, u=100` at n=100 for p=0.95).
 - Between-run noise floor: eps_c = max(2.0, 6.0 * IQR) across 8 A/A calibration scans,
   plus a pairwise A/A fence check.
 - Regression rule: C^opt < H_c - eps_c or error gate trips -> exit 1.
@@ -160,6 +162,60 @@ def summarize_metric(values: Sequence[float], metric: str, alpha: float = 0.05) 
     }
 
 
+def summarize_round_metric(
+    round_values: Sequence[Sequence[float]],
+    metric: str,
+    alpha: float = 0.05,
+) -> dict[str, object]:
+    """Summarize per-round samples by taking the median of per-round quantiles.
+
+    Computes the metric's target quantile (p95 for L/U/M, p50 for IO) inside each
+    round, then estimates the median across rounds with exact binomial
+    order-statistic bounds (`order_stat_bounds(n_rounds, 0.50, alpha=alpha)`).
+    A short host burst confined to one round shifts one round quantile, not the
+    cross-round median.
+    """
+    if not round_values:
+        raise ValueError(f"no rounds for metric {metric}")
+    if metric not in METRIC_QUANTILES:
+        raise ValueError(f"unknown metric: {metric}")
+    cleaned_rounds: list[list[float]] = []
+    for idx, rnd in enumerate(round_values):
+        vals = sorted(float(v) for v in rnd)
+        if not vals:
+            raise ValueError(f"no samples in round {idx} for metric {metric}")
+        cleaned_rounds.append(vals)
+    if len(cleaned_rounds) == 1:
+        return summarize_metric(cleaned_rounds[0], metric, alpha=alpha)
+
+    p = METRIC_QUANTILES[metric]
+    round_quantiles = sorted(quantile_value(vals, p) for vals in cleaned_rounds)
+    n_rounds = len(round_quantiles)
+    l_idx, u_idx = order_stat_bounds(n_rounds, 0.50, alpha=alpha)
+    point = quantile_value(round_quantiles, 0.50)
+    low = min(round_quantiles[l_idx - 1], point)
+    high = max(round_quantiles[u_idx - 1], point)
+
+    ordered_all = sorted(v for vals in cleaned_rounds for v in vals)
+    round_p95s = (
+        round_quantiles
+        if p == 0.95
+        else sorted(quantile_value(vals, 0.95) for vals in cleaned_rounds)
+    )
+    return {
+        "n": len(ordered_all),
+        "rounds": n_rounds,
+        "l": l_idx,
+        "u": u_idx,
+        "point": point,
+        "low": low,
+        "high": high,
+        "p50": quantile_value(ordered_all, 0.50),
+        "p95": quantile_value(round_p95s, 0.50),
+        "round_quantiles": round_quantiles,
+    }
+
+
 def anchors_from_samples(values: Sequence[float], metric: str) -> dict[str, float]:
     """Compute frozen anchors g = 0.5 * p50 and k = 4.0 * p95 from calibration samples."""
     if not values:
@@ -167,6 +223,26 @@ def anchors_from_samples(values: Sequence[float], metric: str) -> dict[str, floa
     ordered = sorted(float(v) for v in values)
     p50 = quantile_value(ordered, 0.50)
     p95 = quantile_value(ordered, 0.95)
+    floor = METRIC_MIN_FLOOR.get(metric, 1e-6)
+    g = max(0.5 * p50, floor)
+    k = max(4.0 * p95, 8.0 * g)
+    return {"g": g, "k": k, "p50": p50, "p95": p95}
+
+
+def anchors_from_rounds(round_values: Sequence[Sequence[float]], metric: str) -> dict[str, float]:
+    """Compute frozen anchors g = 0.5 * p50 and k = 4.0 * median(round p95) from calibration rounds."""
+    if not round_values:
+        raise ValueError(f"no calibration rounds for metric {metric}")
+    cleaned_rounds: list[list[float]] = []
+    for idx, rnd in enumerate(round_values):
+        vals = sorted(float(v) for v in rnd)
+        if not vals:
+            raise ValueError(f"no calibration samples in round {idx} for metric {metric}")
+        cleaned_rounds.append(vals)
+    ordered_all = sorted(v for vals in cleaned_rounds for v in vals)
+    p50 = quantile_value(ordered_all, 0.50)
+    round_p95s = sorted(quantile_value(vals, 0.95) for vals in cleaned_rounds)
+    p95 = quantile_value(round_p95s, 0.50)
     floor = METRIC_MIN_FLOOR.get(metric, 1e-6)
     g = max(0.5 * p50, floor)
     k = max(4.0 * p95, 8.0 * g)
@@ -199,18 +275,26 @@ def score_benchmark(
     {
       "exit_ok": bool,
       "digest_ok": bool,
-      "samples": {"L": [...], "U": [...], "M": [...], "IO": [...]}
+      "samples": {"L": [...], "U": [...], "M": [...], "IO": [...]},
+      "round_samples": {"L": [[...], ...], ...}  # optional; used when present
     }
     """
     exit_ok = bool(sample_record.get("exit_ok", False))
     digest_ok = bool(sample_record.get("digest_ok", False))
     error_gate = (not exit_ok) or (not digest_ok)
     raw_samples = sample_record.get("samples", {})
+    round_samples = sample_record.get("round_samples", {})
 
     scored_metrics: dict[str, dict[str, object]] = {}
     for metric in metrics:
+        round_vals = round_samples.get(metric, []) if isinstance(round_samples, Mapping) else []
         vals = raw_samples.get(metric, []) if isinstance(raw_samples, Mapping) else []
-        summary = summarize_metric(vals, metric) if vals else None
+        if round_vals:
+            summary = summarize_round_metric(round_vals, metric)
+        elif vals:
+            summary = summarize_metric(vals, metric)
+        else:
+            summary = None
         if error_gate:
             scored_metrics[metric] = {
                 "point": 0.0,

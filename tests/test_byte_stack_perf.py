@@ -581,6 +581,128 @@ class ScoringAndPolicyTests(unittest.TestCase):
             f"legacy 1.5x IQR passed {legacy_passes}/{seeds} seeds",
         )
 
+    def test_short_benchmark_disturbed_round_passes_calibration_and_catches_uniform_slowdown(self) -> None:
+        """Issue #255: a burst in one round of a short benchmark must not fail calibration,
+        must not widen eps artificially, and a uniform slowdown across rounds must still regress.
+        """
+        by_group = {"ASSETS": ["assets_record"]}
+        selected = {("ASSETS", "L")}
+        n_runs = 8
+        rounds = 4
+        per_round = 50
+
+        def clean_round(seed: int, scale: float = 1.0) -> list[float]:
+            rng = random.Random(seed)
+            # Short Rust benchmark (~9.0 ms median, ~9.4 ms p95).
+            return [scale * (0.0089 + rng.uniform(0.0, 0.0005)) for _ in range(per_round)]
+
+        def burst_round(seed: int) -> list[float]:
+            # 30 of 50 samples hit by a short clustered host burst (~15-21 ms).
+            base = clean_round(seed)
+            for idx in range(10, 40):
+                base[idx] = 0.015 + 0.0002 * (idx - 10)
+            return base
+
+        run_records_round: list[dict[str, dict[str, object]]] = []
+        run_records_flat: list[dict[str, dict[str, object]]] = []
+        for run_idx in range(n_runs):
+            r_lists = [clean_round(100 * run_idx + r) for r in range(rounds)]
+            if run_idx == 6:
+                r_lists[1] = burst_round(999)
+            flat = [v for r in r_lists for v in r]
+            run_records_round.append(
+                {
+                    "assets_record": {
+                        "exit_ok": True,
+                        "digest_ok": True,
+                        "samples": {"L": flat},
+                        "round_samples": {"L": r_lists},
+                    }
+                }
+            )
+            run_records_flat.append(
+                {
+                    "assets_record": {
+                        "exit_ok": True,
+                        "digest_ok": True,
+                        "samples": {"L": flat},
+                    }
+                }
+            )
+
+        # Flat/pooled scoring reproduces the #255 failure on the single disturbed run.
+        pooled_all = [v for rec in run_records_flat for v in rec["assets_record"]["samples"]["L"]]
+        flat_anchors = {"assets_record": {"L": score_mod.anchors_from_samples(pooled_all, "L")}}
+        flat_cats = [
+            score_mod.score_categories(by_group, rec, flat_anchors, selected)[0]
+            for rec in run_records_flat
+        ]
+        flat_eps = {"ASSETS": {"L": score_mod.compute_epsilon([c["ASSETS"]["L"]["point"] for c in flat_cats])}}
+        flat_failures = score_mod.calibration_pair_check(flat_cats, flat_eps, groups=("ASSETS",), metrics=("L",))
+        self.assertTrue(
+            any(f["kind"] == "false_regression" for f in flat_failures),
+            "expected pooled p95 to fail on the single disturbed round",
+        )
+
+        # Round-aware scoring passes calibration cleanly with eps kept at the 2.0 floor.
+        pooled_rounds = [
+            r
+            for rec in run_records_round
+            for r in rec["assets_record"]["round_samples"]["L"]
+        ]
+        round_anchors = {"assets_record": {"L": score_mod.anchors_from_rounds(pooled_rounds, "L")}}
+        round_cats = [
+            score_mod.score_categories(by_group, rec, round_anchors, selected)[0]
+            for rec in run_records_round
+        ]
+        round_eps_val = score_mod.compute_epsilon([c["ASSETS"]["L"]["point"] for c in round_cats])
+        self.assertAlmostEqual(round_eps_val, 2.0, places=9)
+        round_eps = {"ASSETS": {"L": round_eps_val}}
+        round_failures = score_mod.calibration_pair_check(round_cats, round_eps, groups=("ASSETS",), metrics=("L",))
+        self.assertEqual(round_failures, [])
+
+        # Build baseline from a clean run and test regression vs single-round burst.
+        baseline_scores = {g: {m: 70.0 for m in score_mod.METRICS} for g in score_mod.GROUPS}
+        epsilons = {g: {m: 2.0 for m in score_mod.METRICS} for g in score_mod.GROUPS}
+        baseline_scores["ASSETS"]["L"] = float(round_cats[0]["ASSETS"]["L"]["point"])
+        epsilons["ASSETS"]["L"] = round_eps_val
+
+        # A scan with a burst confined to 1 of 4 rounds must not falsely regress or raise.
+        burst_scan = {
+            "assets_record": {
+                "exit_ok": True,
+                "digest_ok": True,
+                "samples": {"L": run_records_round[6]["assets_record"]["samples"]["L"]},
+                "round_samples": {"L": run_records_round[6]["assets_record"]["round_samples"]["L"]},
+            }
+        }
+        burst_cats, _ = score_mod.score_categories(by_group, burst_scan, round_anchors, selected)
+        burst_verdict = score_mod.evaluate_policy(burst_cats, baseline_scores, epsilons, selected)
+        self.assertEqual(burst_verdict["exit_code"], 0)
+        self.assertEqual(burst_verdict["regressed"], [])
+        self.assertEqual(burst_verdict["raised"], [])
+
+        # A genuine uniform slowdown (+25% across all 4 rounds) must still fail the gate.
+        slow_rounds = [clean_round(500 + r, scale=1.25) for r in range(rounds)]
+        slow_scan = {
+            "assets_record": {
+                "exit_ok": True,
+                "digest_ok": True,
+                "samples": {"L": [v for r in slow_rounds for v in r]},
+                "round_samples": {"L": slow_rounds},
+            }
+        }
+        slow_cats, _ = score_mod.score_categories(by_group, slow_scan, round_anchors, selected)
+        slow_verdict = score_mod.evaluate_policy(slow_cats, baseline_scores, epsilons, selected)
+        self.assertEqual(slow_verdict["exit_code"], 1)
+        self.assertEqual(slow_verdict["regressed"], ["ASSETS.L"])
+        self.assertEqual(slow_verdict["updated_scores"], baseline_scores)
+
+        # Single-round input falls back to within-round order-stat bounds.
+        one_round = score_mod.summarize_round_metric([clean_round(77) * 4], "L")
+        flat_equiv = score_mod.summarize_metric(clean_round(77) * 4, "L")
+        self.assertEqual(one_round, flat_equiv)
+
     def test_policy_regression_blocks_raises_even_if_composite_rises(self) -> None:
         baseline_scores = {g: {m: 70.0 for m in score_mod.METRICS} for g in score_mod.GROUPS}
         epsilons = {g: {m: 2.0 for m in score_mod.METRICS} for g in score_mod.GROUPS}
@@ -922,6 +1044,9 @@ class SamplerHelpersTests(unittest.TestCase):
             self.assertEqual(rec["exits"], [0, 0, 0, 0])
             for m in score_mod.METRICS:
                 self.assertEqual(len(rec["samples"][m]), 4)
+                self.assertEqual(len(rec["round_samples"][m]), 2)
+                self.assertEqual([len(r) for r in rec["round_samples"][m]], [2, 2])
+                self.assertEqual([v for r in rec["round_samples"][m] for v in r], rec["samples"][m])
             self.assertTrue(all(v > 0 for v in rec["samples"]["M"]))
             self.assertTrue(all(v > 0 for v in rec["samples"]["IO"]))
             # Verify raw ru log contains warmup + runs_per_round = 3 lines per round (sliced to 2).
@@ -1040,23 +1165,31 @@ class ScanCliSyntheticTests(unittest.TestCase):
         overrides = overrides or {}
 
         def fake_sample(benchmarks, **kwargs):
+            rounds = int(kwargs.get("rounds", 4))
             out = {}
             for b in benchmarks:
                 bid = b["id"]
                 n = b["runs"]
+                per_round = max(1, n // max(1, rounds))
                 ov = overrides.get(bid, {})
+                samples_map = {
+                    "L": _uniform_samples(ov.get("L", 0.030), n),
+                    "U": _uniform_samples(ov.get("U", 10000.0), n),
+                    "M": _uniform_samples(ov.get("M", 10000.0), n),
+                    "IO": _uniform_samples(ov.get("IO", 4000.0), n),
+                }
+                round_map = {
+                    m: [vals[i * per_round : (i + 1) * per_round] for i in range(rounds)]
+                    for m, vals in samples_map.items()
+                }
                 out[bid] = {
                     "id": bid,
                     "group": b["group"],
                     "expected_exit": 0,
                     "exit_ok": ov.get("exit_ok", True),
                     "digest_ok": ov.get("digest_ok", True),
-                    "samples": {
-                        "L": _uniform_samples(ov.get("L", 0.030), n),
-                        "U": _uniform_samples(ov.get("U", 10000.0), n),
-                        "M": _uniform_samples(ov.get("M", 10000.0), n),
-                        "IO": _uniform_samples(ov.get("IO", 4000.0), n),
-                    },
+                    "samples": samples_map,
+                    "round_samples": round_map,
                 }
             return out
 

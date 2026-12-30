@@ -511,8 +511,8 @@
     {
       "id": "suite_claims_post",
       "group": "SUITE",
-      "runs": 16,
-      "warmup": 1,
+      "runs": 100,
+      "warmup": 2,
       "script": "skills/bmode/bin/launch.sh",
       "args": [
         "byte-stack-hook"

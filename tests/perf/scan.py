@@ -276,10 +276,17 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         bid = str(bench["id"])
         anchors[bid] = {}
         for metric in score_mod.METRICS:
-            pooled: list[float] = []
-            for samples in run_samples:
-                pooled.extend(float(v) for v in samples[bid]["samples"][metric])
-            anchors[bid][metric] = score_mod.anchors_from_samples(pooled, metric)
+            per_run_rounds = [
+                rs.get(metric, ()) if isinstance(rs, Mapping) else ()
+                for samples in run_samples
+                for rs in (samples[bid].get("round_samples"),)
+            ]
+            if per_run_rounds and all(per_run_rounds):
+                pooled_rounds = [list(rv) for run_r in per_run_rounds for rv in run_r]
+                anchors[bid][metric] = score_mod.anchors_from_rounds(pooled_rounds, metric)
+            else:
+                pooled = [float(v) for samples in run_samples for v in samples[bid]["samples"][metric]]
+                anchors[bid][metric] = score_mod.anchors_from_samples(pooled, metric)
 
     # Score every calibration A/A run against frozen anchors.
     run_categories: list[dict[str, dict[str, dict[str, Any]]]] = []

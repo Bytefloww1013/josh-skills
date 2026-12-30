@@ -34,7 +34,9 @@ Local state lives under `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/`
 python3 tests/perf/scan.py calibrate --runs 8
 ```
 
-Calibration computes frozen anchors with per-metric floors (`g = max(0.5 * p50, floor)` where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`; `k = max(4 * p95, 8 * g)`), per-category noise fences (`eps_c = max(2.0, 6.0 * IQR)`), a canary median, and the host fingerprint, then runs a pairwise A/A check. Because the pairwise check compares every two runs, the fence must span the full range of eight runs, about 2.5 IQRs at the median and up to 4 or more, not Tukey's 1.5 outlier distance from a quartile. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
+On a hybrid CPU with separate performance and efficiency cores under the `powersave` governor, Linux can move the short canary between core classes and trip the 10% canary-drift check. On those hosts, prefix `calibrate`, `init`, `run`, and `verify_scan.sh` with `taskset -c 0` so every scan shares one core class.
+
+Calibration computes frozen anchors with per-metric floors, per-category noise fences (`eps_c = max(2.0, 6.0 * IQR)`), a canary median, and the host fingerprint. The anchor floors use `g = max(0.5 * p50, floor)` (where `floor` is `1e-6` s for `L`, `1.0` us for `U`, `1.0` KiB for `M`, and `1.0` byte for `IO`) and `k = max(4 * p95, 8 * g)`, with `p50` taken from all calibration samples and `p95` taken as the median of per-round `p95` values across all calibration rounds. Calibration then runs a pairwise A/A check. Because the pairwise check compares every two runs, the fence must span the full range of eight runs, about 2.5 IQRs at the median and up to 4 or more, not Tukey's 1.5 outlier distance from a quartile. Calibration never drops outlier runs. If any pair triggers a false regression or a false raise, calibration fails with exit code 2 and writes no file.
 
 2. Initialize the local baseline (`init` refuses to overwrite an existing `baseline.json` unless `--force` is passed):
 
@@ -79,7 +81,28 @@ Metric weights are `L` 0.50, `U` 0.20, `M` 0.15, and `IO` 0.15. The weighted com
 
 Each benchmark sub-score uses `s(v) = 100 * clamp(ln(k / v) / ln(k / g), 0, 1)`. A category score is the worst benchmark score in its group. A wrong exit code or a changed normalized stdout digest compared against `tests/perf/expected.json` sets the category score to 0 and fails the scan.
 
-Each timed benchmark runs across 4 rounds in rotating order. Within a run, `scoring.py` computes a distribution-free 95% confidence interval from exact binomial order statistics (`l=184, u=197` at `n=200`; `l=90, u=100` at `n=100`). Raw samples stay in `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/runs/` (newest 3 folders kept), never in `baseline.json`.
+Each timed benchmark runs across 4 rounds in rotating order (`200` runs at `50` per round for most targets, `100` runs at `25` per round for `EXTRACT` and `SUITE`). `sampler.py` records both flat `samples` arrays and per-round `round_samples` arrays in `samples.json`. Within a run, `scoring.py` computes the target quantile inside each round (`p95` for `L`, `U`, and `M`; `p50` for `IO`), takes the median of the four round quantiles as the point estimate, and uses exact binomial order-statistic bounds across the rounds (`order_stat_bounds(4, 0.50, alpha=0.05) = (1, 4)`, the minimum and maximum round quantile) for `opt` and `pes`. A short host burst confined to one round shifts one round quantile, not the cross-round median. When a sample record has no `round_samples` or only one round, `scoring.py` falls back to flat-sample order-statistic bounds (`l=184, u=197` at `n=200`; `l=90, u=100` at `n=100` for `p=0.95`). Raw samples stay in `${XDG_STATE_HOME:-$HOME/.local/state}/byte-stack-perf/runs/` (newest 3 folders kept), never in `baseline.json`.
+
+## Detectable slowdown and measured pass rate
+
+A uniform slowdown factor `r` lowers every benchmark score by `100 * ln(r) / ln(k / g)`. The gate fails a category when its optimistic score `opt` falls below `H_c - eps_c`, so the slowdown must drop the score by `eps_c + (opt - point)` to trigger a regression.
+
+Measured on a quiet Linux 7 laptop (Intel Core Ultra 7 255U, `powersave` governor, Python 3.14.4, `hyperfine` 1.19.0), 4 of 4 consecutive fresh 8-run calibrations passed (3 unpinned in 1237 s, 1313 s, and 1348 s, plus 1 pinned with `taskset -c 0` in 1190 s). On those same four sample sets, the previous pooled-p95 rule failed 4 of 4 times (19, 40, 55, and 6 pair violations).
+
+Across the 3 unpinned calibrations, the median detectable uniform slowdown across all 32 categories is 6.8% (4.2% minimum to 38.0% maximum). Across the 8 `L` categories, the median is 20.1%.
+
+| Group | `L` (`eps`, detect) | `U` (`eps`, detect) | `M` (`eps`, detect) | `IO` (`eps`, detect) |
+| --- | --- | --- | --- | --- |
+| `HOOK_HOT` | `6.12`, 19.8% | `3.75`, 17.5% | `2.00`, 4.6% | `2.00`, 4.3% |
+| `HOOK_LIFECYCLE` | `6.05`, 20.5% | `7.63`, 25.4% | `2.00`, 4.5% | `2.00`, 4.2% |
+| `ASSETS` | `8.23`, 27.4% | `10.02`, 32.6% | `2.00`, 4.6% | `2.00`, 4.3% |
+| `BRIEFS` | `3.27`, 9.0% | `4.07`, 11.0% | `2.00`, 4.6% | `2.00`, 4.3% |
+| `CAPTURE` | `8.71`, 27.9% | `9.52`, 30.0% | `2.00`, 4.6% | `2.00`, 4.3% |
+| `EXTRACT` | `6.74`, 19.0% | `5.92`, 16.9% | `2.00`, 4.7% | `2.00`, 4.2% |
+| `INIT` | `10.65`, 36.1% | `11.21`, 38.0% | `2.00`, 4.6% | `2.00`, 4.3% |
+| `SUITE` | `6.80`, 18.1% | `7.03`, 18.3% | `2.00`, 4.7% | `2.00`, 4.3% |
+
+On the same hybrid CPU pinned with `taskset -c 0`, canary spread across 6 consecutive checks dropped from 24.8% to 3.0%, so live `verify_scan.sh` V1 through V6 passed. Turbo frequency swing on core 0 widened the single-core `L` and `U` fences (15.0% median across all 32 categories, 43.2% median across `L`). On a host with a fixed clock or uniform cores, `eps` stays smaller.
 
 ## Regression and baseline rules
 
