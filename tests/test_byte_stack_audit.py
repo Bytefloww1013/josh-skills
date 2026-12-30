@@ -36,7 +36,7 @@ def docs_review_line(quote: str) -> int:
 
 REFUTER_LINE = docs_review_line("Give an independent refuter the quotes and locations")
 POST_LINE = docs_review_line("Honor `--no-post` and omit empty reports from the tracker.")
-BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n"
+BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n=== end of the log ===\n"
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -1327,7 +1327,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         """Each module passed in its first run. A module that ran without the other one fails, and then runs again."""
         self.assertEqual({mark.name: mark.read_text(encoding="utf-8") for mark in marks.iterdir()},
                          {"left": "run\n", "right": "run\n"})
-        self.assertEqual(re.findall(r"(?m)^=== .* ===$", log.read_text(encoding="utf-8")),
+        self.assertEqual(re.findall(r"(?m)^=== test_.* ===$", log.read_text(encoding="utf-8")),
                          ["=== test_left (exit 0) ===", "=== test_right (exit 0) ==="])
 
     @unittest.skipIf(CORES < 2, "one core runs one module at a time")
@@ -1450,6 +1450,46 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
         self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "settled")
         self.assertEqual(list(repo.rglob("__pycache__")), [])
+
+    def test_a_relative_temporary_folder_leaves_nothing_in_the_checkout(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "rel", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        caller = self.tmp / "caller"
+        (caller / "reltmp").mkdir(parents=True)
+        run_dir = self.tmp / "rel-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        env = {**os.environ, "BYTE_STACK_BIN": str(host_program()), "TMPDIR": "reltmp"}
+        # With this variable Python writes no compiled file at all.
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        proc = subprocess.run(["/bin/sh", str(script), "byte-stack", "audit", "tests", str(run_dir)], cwd=caller, env=env,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(git_cmd(repo, "status", "--porcelain", "--ignored").stdout, "")
+        self.assertEqual(list((caller / "reltmp").iterdir()), [])
+
+    def test_a_log_that_was_cut_off_counts_as_not_run(self):
+        _, plugin = build_synthetic_plugin(self.tmp / "cut", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "cut-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "tests", str(run_dir)).returncode, 0)
+        log = run_dir / "tests-before.log"
+        whole = log.read_text(encoding="utf-8")
+        cut = whole.replace("=== end of the log ===\n", "=== test_b (ex")
+        log.write_text(cut, encoding="utf-8")
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        self.assertIn("before could not run", (run_dir / "report.md").read_text(encoding="utf-8"))
+        proc = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("tests could not run", proc.stderr)
+        # After a complete log, `settle` can still meet one that was cut off. It then takes the change back.
+        log.write_text(whole, encoding="utf-8")
+        for step in ("report", "apply"):
+            self.assertEqual(run_audit(script, step, str(run_dir)).returncode, 0)
+        log.write_text(cut, encoding="utf-8")
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        state = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["tests_could_not_run"], state["reverted"]), (True, True))
 
     def test_this_module_loads_where_python_cannot_read_the_cpu_affinity(self):
         code = "import os; vars(os).pop('sched_getaffinity', None); import test_byte_stack_audit"
@@ -2002,7 +2042,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(sf, "plan", "alpha", "--approve", "--out", str(rf)).returncode, 0)
         self.assertEqual(run_audit(sf, "report", str(rf)).returncode, 0)
         (rf / "tests-before.log").write_text(
-            "FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
+            "FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n=== end of the log ===\n",
             encoding="utf-8",
         )
         self.assertEqual(run_audit(sf, "apply", str(rf)).returncode, 0)
@@ -2265,7 +2305,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(
-            "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
+            "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n=== end of the log ===\n",
             encoding="utf-8",
         )
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)

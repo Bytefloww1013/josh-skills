@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use byte_stack_core::fs_safe::write_json_atomic;
+use byte_stack_core::fs_safe::{write_json_atomic, write_text_atomic};
 use byte_stack_core::git::git_blob_sha1;
 use byte_stack_core::json::{Layout, Style, dumps};
 use byte_stack_core::rx::{rx, strip, unix_line_ends};
@@ -80,13 +80,21 @@ impl Ended {
 pub(super) struct TestLog {
     /// The modules that failed, in name order.
     pub(super) failed: Vec<String>,
-    /// Whether any test ran at all.
+    /// Whether any test ran, and the log is complete.
     pub(super) ran: bool,
     /// The lines that warn about skill descriptions that are too close to each other.
     pub(super) collisions: Vec<String>,
 }
 
 impl TestLog {
+    /// The last line of a complete log. A log without it was cut off, and a failure can be in the part that is gone.
+    const END: &'static str = "=== end of the log ===";
+
+    /// Writes a log in one step.
+    pub(super) fn write(path: &Path, text: &str) -> Done {
+        Ok(write_text_atomic(path, &format!("{text}{}\n", Self::END))?)
+    }
+
     /// Reads a log, or returns `None` when the audit's folder has no such file.
     pub(super) fn read(path: &Path) -> Done<Option<Self>> {
         if !is_plain_file(path) {
@@ -123,7 +131,7 @@ impl TestLog {
             .collect();
         Self {
             failed,
-            ran: ran_tests(text),
+            ran: text.lines().next_back() == Some(Self::END) && ran_tests(text),
             collisions,
         }
     }
@@ -348,6 +356,8 @@ fn delete_patch(snapshot: &Path, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::{Ended, TestLog};
 
     #[test]
@@ -370,15 +380,32 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_was_cut_off_counts_as_not_run() {
+        let folder = std::env::temp_dir().join(format!("byte-stack-log-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("tests-before.log");
+        let passed = Ended::Passed.heading("test_a");
+        let text = format!("{passed}\nRan 1 test in 0.1s\n");
+        TestLog::write(&path, &format!("{text}=== test_b (exit 1) ===\n")).unwrap();
+        let log = TestLog::read(&path).unwrap().unwrap();
+        assert_eq!((log.failed, log.ran), (vec!["test_b".to_owned()], true));
+        let whole = fs::read_to_string(&path).unwrap();
+        for end in 0..whole.len() - 1 {
+            assert!(!TestLog::parse(&whole[..end]).ran, "{:?}", &whole[..end]);
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_log_names_failed_modules_and_collision_warnings() {
         let log = TestLog::parse(concat!(
             "=== test_a (exit 1) ===\nFAIL: test_x (test_b.Case.test_x)\n",
             "ERROR: test_c (unittest.loader._FailedTest.test_c)\n",
-            "=== test_d (exit 0) ===\n  Warning: collision of x and y\nRan 2 tests in 0.1s\n",
+            "=== test_d (exit 0) ===\n  Warning: collision of x and y\nRan 2 tests in 0.1s\n=== end of the log ===\n",
         ));
         assert_eq!(log.failed, ["test_a", "test_b", "test_c"]);
         assert_eq!(log.collisions, ["Warning: collision of x and y"]);
         assert!(log.ran);
-        assert!(!TestLog::parse("Ran 0 tests in 0.0s").ran);
+        assert!(!TestLog::parse("Ran 0 tests in 0.0s\n=== end of the log ===\n").ran);
     }
 }

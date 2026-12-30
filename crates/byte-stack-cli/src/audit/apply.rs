@@ -19,7 +19,7 @@ use super::markdown::REMOVED;
 use super::plan::{NO_TESTS, test_modules};
 use super::report::{self, Ended, TestLog, ran_tests};
 use super::state::{Applied, Finding, Phase, Plan, Verdict, report_findings, require};
-use super::{Done, PLUGIN_DIR, Plugin, plain_parts, run_dir, write_text};
+use super::{Done, PLUGIN_DIR, Plugin, plain_parts, run_dir};
 use crate::context::Context;
 
 /// The time limit of one test module. The slowest one takes about a minute, and a module that hangs has to end.
@@ -362,7 +362,7 @@ fn compare(audit: &Audit<'_>, before: &TestLog, log: &Path) -> Done<Compared> {
         Some(_) => None,
     };
     if let Some(why) = blocked {
-        write_text(log, &format!("tests could not run: {why}\n"))?;
+        TestLog::write(log, &format!("tests could not run: {why}\n"))?;
         return Ok(Compared::CouldNotRun(why));
     }
     let modules = modules.unwrap_or_default();
@@ -416,7 +416,7 @@ impl ModuleRun {
 
 fn write_log(path: &Path, results: &[ModuleRun]) -> Done {
     let text: String = results.iter().map(ModuleRun::log).collect();
-    write_text(path, &text)
+    TestLog::write(path, &text)
 }
 
 /// Runs the modules at the same time, and returns their results in the order of `modules`.

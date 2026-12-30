@@ -55,9 +55,10 @@ impl Audit {
         let audit = Self { repo, context, run };
         let out = audit.folder();
         audit.tool(0, &["plan", "alpha", "--approve", "--out", &out]);
-        audit
-            .run
-            .write("out/tests-before.log", "Ran 1 test in 0.001s\n\nOK\n");
+        audit.run.write(
+            "out/tests-before.log",
+            "Ran 1 test in 0.001s\n\nOK\n=== end of the log ===\n",
+        );
         audit
     }
 
