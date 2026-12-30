@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.3
+
+- Rewrite hooks in Rust as a unified hook dispatcher. <!-- #252 -->
+
 ## 1.10.2
 
 - Rewrite skill CLIs and release updater in Rust. <!-- #251 -->
