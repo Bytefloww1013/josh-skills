@@ -40,7 +40,7 @@ STUBS = {
 XARGS = shutil.which("xargs")
 CI_LEAVES_OUT = ("byte_stack_perf", "byte_stack_perf_ru", "antigravity_plugin_install", "evals")
 # Writes down its arguments, and fails for the call that FAIL_CARGO names.
-CARGO = '#!/bin/sh\necho "$*" >>"$(dirname "$0")/calls"\necho "cargo ran"\n[ "$*" != "$FAIL_CARGO" ]\n'
+CARGO = '#!/bin/sh\necho "$*" >>"$(dirname "$0")/calls"\necho "$CARGO_TARGET_DIR" >>"$(dirname "$0")/targets"\necho "cargo ran"\n[ "$*" != "$FAIL_CARGO" ]\n'
 CARGO_CALLS = [
     "fmt --all --check",
     "clippy --locked -- -D warnings",
@@ -171,6 +171,15 @@ class RunTests(RepoCase):
                 self.assertEqual(code, 1, output)
                 self.assert_result(output, "FAIL", "Cargo.toml")
                 self.assertIn("cargo ran", output)
+
+    def test_the_rust_check_builds_apart_from_the_programs_that_other_checks_run(self):
+        targets = self.cargo.with_name("targets")
+        for given, expected in ((None, "target/check-rust"), ("elsewhere", "elsewhere/check-rust")):
+            with self.subTest(given=given):
+                targets.unlink(missing_ok=True)
+                env = {name: value for name, value in os.environ.items() if name != "CARGO_TARGET_DIR"}
+                self.verify("--ci", env=env | ({"CARGO_TARGET_DIR": given} if given else {}))
+                self.assertEqual(set(targets.read_text(encoding="utf-8").splitlines()), {expected})
 
     def test_a_missing_check_fails(self):
         (self.repo / "plugins/arch-skills/hooks/test_pre_pr_reminder.py").unlink()
