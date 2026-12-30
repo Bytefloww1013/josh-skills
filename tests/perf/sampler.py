@@ -363,6 +363,7 @@ def sample_benchmarks(
             "digest_ok": probe_digest_ok,
             "exit_ok": probe_exit_ok,
             "samples": {"L": [], "U": [], "M": [], "IO": []},
+            "round_samples": {"L": [], "U": [], "M": [], "IO": []},
             "syscr": [],
             "exits": [],
         }
@@ -415,13 +416,20 @@ def sample_benchmarks(
                     f"ru recorded {len(ru_rows)} lines for {bid} in round {round_idx}, expected {expected_ru_lines}"
                 )
             timed_rows = ru_rows[warmup:]
+            u_round = [row["utime_us"] + row["stime_us"] for row in timed_rows]
+            m_round = [row["maxrss_kb"] for row in timed_rows]
+            io_round = [row["rchar"] + row["wchar"] for row in timed_rows]
 
             rec = accum[bid]
             rec["samples"]["L"].extend(times)
+            rec["samples"]["U"].extend(u_round)
+            rec["samples"]["M"].extend(m_round)
+            rec["samples"]["IO"].extend(io_round)
+            rec["round_samples"]["L"].append(times)
+            rec["round_samples"]["U"].append(u_round)
+            rec["round_samples"]["M"].append(m_round)
+            rec["round_samples"]["IO"].append(io_round)
             for row in timed_rows:
-                rec["samples"]["U"].append(row["utime_us"] + row["stime_us"])
-                rec["samples"]["M"].append(row["maxrss_kb"])
-                rec["samples"]["IO"].append(row["rchar"] + row["wchar"])
                 rec["syscr"].append(row["syscr"])
                 rec["exits"].append(row["exit"])
                 if row["exit"] != exp["expected_exit"]:

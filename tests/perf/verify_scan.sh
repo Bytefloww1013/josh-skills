@@ -223,7 +223,7 @@ shebang, rest = p.read_text(encoding="utf-8").split("\n", 1)
 p.write_text(f'{shebang}\n[ "${{2-}}" != init ] || sleep 0.05\n{rest}', encoding="utf-8")
 PY
 
-echo "==> V2: fault injection (exact exit 1, INIT.L regressed and nothing outside INIT.L/INIT.U, baseline unchanged)"
+echo "==> V2: fault injection (exact exit 1, INIT.L regressed and nothing outside INIT.{L,U,IO}, baseline unchanged)"
 V2_OUT="${WORK}/v2.json"
 set +e
 python3 "${SCAN_PY}" run --state-dir "${LIVE_STATE}" --ru "${RU_BIN}" --src "${DELAYED_SRC}" --json >"${V2_OUT}"
@@ -237,10 +237,12 @@ fi
 python3 - "${V2_OUT}" <<'PY'
 import json, sys
 d = json.loads(open(sys.argv[1]).read())
-# INIT.L must regress. INIT.U may regress with it: on some hosts the work after the 50 ms sleep
-# uses more CPU time (a copy of the tree without the sleep does not regress). Nothing else may.
-assert sorted(d["regressed"]) in (["INIT.L"], ["INIT.L", "INIT.U"]), (
-    f"expected ['INIT.L'] or ['INIT.L', 'INIT.U'], got {d['regressed']}"
+# INIT.L must regress. INIT.U and INIT.IO may regress with it: spawning external `sleep 0.05`
+# adds ~18 KiB of process-load I/O (~31% of Rust `byte-stack init`) and can add CPU time after
+# the sleep. Nothing outside INIT.{L,U,IO} may regress.
+reg = set(d["regressed"])
+assert "INIT.L" in reg and reg <= {"INIT.L", "INIT.U", "INIT.IO"}, (
+    f"expected INIT.L (with optional INIT.U/INIT.IO), got {d['regressed']}"
 )
 PY
 echo "  PASS V2 fault injection"
@@ -277,11 +279,12 @@ import json, sys
 before = json.loads(open(sys.argv[1]).read())["scores"]
 after = json.loads(open(sys.argv[2]).read())["scores"]
 assert after["INIT"]["L"] > before["INIT"]["L"], "expected INIT.L to be raised"
-# INIT.U may be raised too, the mirror of V2 letting it regress. It must never go down.
+# INIT.U and INIT.IO may be raised too, the mirror of V2 letting them regress. Neither may go down.
 assert after["INIT"]["U"] >= before["INIT"]["U"], "INIT.U went down"
+assert after["INIT"]["IO"] >= before["INIT"]["IO"], "INIT.IO went down"
 for g, metrics in before.items():
     for m, val in metrics.items():
-        if g == "INIT" and m in ("L", "U"):
+        if g == "INIT" and m in ("L", "U", "IO"):
             continue
         assert json.dumps(after[g][m]) == json.dumps(val), f"mark {g}.{m} changed: {val} -> {after[g][m]}"
 PY
