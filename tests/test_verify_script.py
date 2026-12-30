@@ -1,7 +1,7 @@
 """Run from any directory with python3 tests/test_verify_script.py.
 
 Runs copies of scripts/verify.sh and scripts/check_arch_skills_version.py in temporary Git repositories whose checks
-are stubs. The script therefore never runs this module from inside this module.
+are stubs, and with a stub `cargo` on PATH. The script therefore never runs this module from inside this module.
 """
 import json
 import os
@@ -30,7 +30,16 @@ STUBS = {
     "plugins/arch-skills/check-copies.sh": "",
     SKILL: "demo\n",
     "evals/run.py": "",
+    "Cargo.toml": "",
 }
+# Writes down its arguments, and fails for the call that FAIL_CARGO names.
+CARGO = '#!/bin/sh\necho "$*" >>"$(dirname "$0")/calls"\necho "cargo ran"\n[ "$*" != "$FAIL_CARGO" ]\n'
+CARGO_CALLS = [
+    "fmt --all --check",
+    "clippy --locked -- -D warnings",
+    "clippy --locked --all-targets --all-features -- -D warnings",
+    "test --locked",
+]
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -51,6 +60,11 @@ class RepoCase(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="verify script ")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name) / "repo"
+        self.cargo = Path(temp.name) / "cargo bin/cargo"
+        self.cargo.parent.mkdir()
+        self.cargo.write_text(CARGO, encoding="utf-8")
+        self.cargo.chmod(0o755)
+        os.environ["PATH"] = f"{self.cargo.parent}{os.pathsep}{os.environ['PATH']}"  # the env patch restores it
         for path in SCRIPTS:
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         for path, text in STUBS.items():
@@ -138,7 +152,18 @@ class RunTests(RepoCase):
         self.assert_result(output, "FAIL", "tests/test_broken name.py")
         self.assert_result(output, "ok", "tests/test_one.py")
         self.assertIn("the reason", output)
-        self.assertIn("1 of 7 checks failed", output)
+        self.assertIn("1 of 8 checks failed", output)
+
+    def test_each_rust_command_can_fail_the_check(self):
+        self.assert_result(self.verify("--ci")[1], "ok", "Cargo.toml")
+        calls = self.cargo.with_name("calls")
+        self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), CARGO_CALLS)
+        for call in CARGO_CALLS:
+            with self.subTest(call=call):
+                code, output = self.verify("--ci", env={**os.environ, "FAIL_CARGO": call})
+                self.assertEqual(code, 1, output)
+                self.assert_result(output, "FAIL", "Cargo.toml")
+                self.assertIn("cargo ran", output)
 
     def test_a_missing_check_fails(self):
         (self.repo / "plugins/byte-stack/hooks/check-demo-guard.py").unlink()
@@ -264,7 +289,7 @@ class ListTests(unittest.TestCase):
             for pattern in ("test_*.py", "check-*-guard.py", "check-*.sh")
             for path in (ROOT / folder).rglob(pattern)
         }
-        self.assertEqual(sorted(listed), sorted(found | {VERSION_CHECK}))
+        self.assertEqual(sorted(listed), sorted(found | {VERSION_CHECK, "Cargo.toml"}))
 
 
 if __name__ == "__main__":

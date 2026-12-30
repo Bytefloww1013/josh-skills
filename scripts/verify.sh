@@ -10,7 +10,7 @@
 # Prints one line per check when it ends: ok, FAIL or skip, the check, and the seconds or the reason. The output of
 # each failed check follows the list.
 # Exit: 0 when no check fails, 1 when one fails, 2 for a bad option or a base that can't be resolved.
-# Needs: bash, git, python3 and rg. Some tests skip themselves when claude, codex or node is not on PATH.
+# Needs: bash, git, python3, rg and cargo 1.89 or later with rustfmt and clippy. Some tests skip themselves when claude, codex or node is not on PATH.
 # Left out: tests/check_byte_stack_claude_live.py. It spends model turns, so run it by hand.
 set -euo pipefail
 
@@ -24,9 +24,10 @@ VERSION_CHECK=scripts/check_arch_skills_version.py
 PERF=tests/test_byte_stack_perf.py
 ANTIGRAVITY=tests/test_antigravity_plugin_install.py
 EVALS=tests/test_evals.py
+RUST=Cargo.toml
 
 # The checks that take longest start first, so that none of them runs on alone at the end.
-SLOW_FIRST=("$EVALS" tests/test_byte_stack_extract.py plugins/byte-stack/hooks/check-handoff-guard.py)
+SLOW_FIRST=("$RUST" "$EVALS" tests/test_byte_stack_extract.py plugins/byte-stack/hooks/check-handoff-guard.py)
 # A pattern that matches nothing stays in the list as written, and that check then fails.
 CHECKS=(
   tests/test_*.py
@@ -35,6 +36,7 @@ CHECKS=(
   plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py
   plugins/arch-skills/check-copies.sh
   "$VERSION_CHECK"
+  "$RUST"
 )
 
 die() {
@@ -59,8 +61,17 @@ check_arch_skills_version() {
   python3 -B "$VERIFY_VERSION_CHECK" "$VERIFY_BASE_SHA"
 }
 
+# Checks the Rust workspace. The second clippy run also reads the tests and the code behind the test-util feature.
+check_rust() {
+  cargo fmt --all --check &&
+    cargo clippy --locked -- -D warnings &&
+    cargo clippy --locked --all-targets --all-features -- -D warnings &&
+    cargo test --locked
+}
+
 run_check() {
   case "$1" in
+    "$VERIFY_RUST") check_rust ;;
     "$VERIFY_VERSION_CHECK") check_arch_skills_version ;;
     "$VERIFY_ANTIGRAVITY") python3 -B "$1" ;; # a script, not a unittest module
     tests/*.py) PYTHONPATH=tests python3 -B -m unittest "$(basename "$1" .py)" ;;
@@ -124,8 +135,9 @@ VERIFY_TMP=$(mktemp -d)
 trap 'rm -rf -- "$VERIFY_TMP"' EXIT
 VERIFY_VERSION_CHECK=$VERSION_CHECK
 VERIFY_ANTIGRAVITY=$ANTIGRAVITY
-export VERIFY_BASE_SHA VERIFY_MERGE_BASE VERIFY_TMP VERIFY_VERSION_CHECK VERIFY_ANTIGRAVITY
-export -f changed check_arch_skills_version run_check report_check
+VERIFY_RUST=$RUST
+export VERIFY_BASE_SHA VERIFY_MERGE_BASE VERIFY_TMP VERIFY_VERSION_CHECK VERIFY_ANTIGRAVITY VERIFY_RUST
+export -f changed check_arch_skills_version check_rust run_check report_check
 
 # Prints why a check is left out of this run, or nothing when it runs.
 skip_reason() {

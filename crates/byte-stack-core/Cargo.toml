@@ -1,0 +1,30 @@
+[package]
+name = "byte-stack-core"
+version = "0.1.0"
+description = "Shared logic of the byte-stack hooks and command-line tools."
+readme = "README.md"
+keywords = ["byte-stack", "hooks", "cli", "safety"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Mocks and fault injection. Only a [dev-dependencies] entry may turn this on.
+test-util = []
+
+[dependencies]
+fancy-regex.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+byte-stack-core = { path = ".", features = ["test-util"] }
+
+[lints]
+workspace = true

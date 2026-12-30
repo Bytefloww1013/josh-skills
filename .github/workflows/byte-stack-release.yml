@@ -79,6 +79,13 @@ jobs:
         if: steps.prepare.outputs.release == 'true'
         run: command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
 
+      # The oldest Rust that Cargo.toml allows, as in verify.yml.
+      - name: Install Rust
+        if: steps.prepare.outputs.release == 'true'
+        run: |
+          rustup toolchain install 1.89 --profile minimal --component rustfmt,clippy
+          rustup default 1.89
+
       # The base is origin/main, which the fetch step set to RELEASE_SHA.
       - name: Run the checks on the bump branch
         if: steps.prepare.outputs.release == 'true'
