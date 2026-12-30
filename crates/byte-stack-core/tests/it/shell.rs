@@ -510,6 +510,72 @@ fn gh_posts_are_found_with_their_text() {
 }
 
 #[test]
+fn a_gh_call_for_help_posts_nothing() {
+    let posts = |cmd: &str| {
+        let analysis = read(cmd);
+        let args = analysis.commands[0].args();
+        parse_gh_post(args).map_or_else(
+            || parse_gh_api(args).is_some_and(|call| call.creates_pull_request()),
+            |post| post.posts(),
+        )
+    };
+    for cmd in [
+        "gh pr create --help",
+        "gh pr create -h",
+        "gh pr new --help",
+        "gh pr new -dh",
+        "gh pr create --dry-run -h",
+        "gh pr create --title t --help=true",
+        "gh issue comment 1 -h",
+        "gh api repos/o/r/pulls -f title=t --help",
+        "gh api -X POST repos/o/r/pulls -h",
+    ] {
+        assert!(!posts(cmd), "{cmd}");
+    }
+    for cmd in [
+        "gh pr create --title --help",
+        "gh pr create --body -h",
+        "gh pr create -th",
+        "gh pr create --head --help",
+        "gh pr create -z --help",
+        "gh pr create -- --help",
+        "gh pr create $FLAGS --help",
+        "gh pr create --help=false",
+        "gh pr create --help --help=false",
+        "gh pr create -h=false",
+        "gh pr comment 1 -h=false -b B",
+        "gh api repos/o/r/pulls -f --help",
+        "gh api repos/o/r/pulls -f title=t -- --help",
+        "gh api repos/o/r/pulls -f title=t --help=false",
+        "gh api repos/o/r/pulls -f title=t -h=false",
+        "gh api repos/o/r/pulls -f title=t $FLAGS -h",
+    ] {
+        assert!(posts(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn a_gh_post_names_its_repository_and_branch() {
+    for cmd in [
+        "pr create --repo o/r --head b",
+        "pr create -R=o/r -Hb",
+        "pr create --repo=o/r -dH b",
+        "pr -R o/r create --head=b",
+        "pr -Ro/r new -H b",
+        "pr --repo=o/r create -H=b",
+    ] {
+        let post = parse_gh_post(&args(cmd.split(' '))).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(
+            post.repo.as_ref().and_then(Arg::known),
+            Some("o/r"),
+            "{cmd}"
+        );
+        assert_eq!(post.head.as_ref().and_then(Arg::known), Some("b"), "{cmd}");
+        assert!(post.posts() && !post.unsure, "{cmd}");
+    }
+}
+
+#[test]
 fn gh_api_writes_are_found() {
     for (cmd, write) in [
         ("api user", false),

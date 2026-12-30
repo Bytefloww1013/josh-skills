@@ -12,8 +12,8 @@ When `.codegraph/` exists at the repo root, use the `codegraph_explore` MCP tool
 - Look in `crates/byte-stack-core` before you write a helper. It holds the shared Git, path, secret, shell, report, claims, hook and subprocess code. Add shared logic there, not in a second place.
 - When you route a file, pass both manifests: `msrust route --file <src> --file <crate>/Cargo.toml --file Cargo.toml`.
 - Before you commit, run `cargo fmt --all --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked`. `bash scripts/verify.sh` runs them with every other check.
-- When you change a byte-stack program, run `bash scripts/stage-plugin-bins.sh` and commit the result in the same PR. It builds `linux-x86_64`, the only platform that a PR has to commit.
-- `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` are a separate legacy scope. Keep their Python and Bash, unless an issue moves them. Issues #236, #237 and #238 replaced the Python under `plugins/byte-stack/` with the Rust programs in `crates/`.
+- When you change a byte-stack or arch-skills program, run `bash scripts/stage-plugin-bins.sh` and commit the result in the same PR. It stages the programs of both plugins for `linux-x86_64`, the only platform that a PR has to commit.
+- `plugins/arch-skills/skills/`, `skills/`, `evals/` and `tests/perf/` are a separate legacy scope. Keep their Python and Bash, unless an issue moves them. Issues #236, #237 and #238 replaced the Python under `plugins/byte-stack/` with the Rust programs in `crates/`. Issue #246 did the same for the hook of arch-skills.
 - A new dependency, or a change to how the programs reach a host, needs a change to [the Rust decision](docs/adr/byte-stack-rust-rewrite.md).
 
 <!-- msrust:start -->

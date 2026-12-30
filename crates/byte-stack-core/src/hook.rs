@@ -210,7 +210,9 @@ impl HookInput {
         named.or_else(|| self.cwd.clone())
     }
 
-    /// Returns the arguments of an MCP tool, when this event calls it directly or through a tool that calls others.
+    /// Returns the arguments of an MCP tool, or `None` when this event does not call it.
+    ///
+    /// The event can call the tool directly or through a tool that calls others.
     ///
     /// Hosts put the server before the name, as in `mcp__t3-code__pull_request_create`. A name inside any other text is
     /// no call.
@@ -218,18 +220,18 @@ impl HookInput {
     /// # Examples
     ///
     /// ```
-    /// use byte_stack_core::hook::HookInput;
+    /// use byte_stack_core::hook::{HookInput, McpArgs};
     ///
     /// let event = br#"{"hook_event_name": "PreToolUse", "tool_name": "mcp__t3-code__tool_call",
     ///     "tool_input": {"name": "pull_request_create", "arguments": {"base": "main"}}}"#;
     /// let input = HookInput::parse(event, &Default::default()).expect("an object");
     /// let args = input.mcp_tool_args("pull_request_create").expect("the call");
-    /// assert_eq!(args["base"], "main");
+    /// assert!(matches!(args, McpArgs::Known(args) if args["base"] == "main"));
     /// ```
     #[must_use]
-    pub fn mcp_tool_args(&self, tool: &str) -> Option<JsonObject> {
+    pub fn mcp_tool_args(&self, tool: &str) -> Option<McpArgs> {
         let mut name = self.tool_name.clone()?;
-        let mut args = self.tool_input.clone();
+        let mut args = McpArgs::Known(self.tool_input.clone());
         for _ in 0..=MAX_DISPATCHERS {
             if is_mcp_tool(&name, tool) {
                 return Some(args);
@@ -240,16 +242,12 @@ impl HookInput {
             {
                 return None;
             }
-            name = TOOL_KEYS.iter().find_map(|key| text_at(&args, key))?;
-            args = ARGUMENT_KEYS
-                .iter()
-                .find_map(|key| match args.get(*key)? {
-                    Value::Object(inner) => Some(inner.clone()),
-                    // Some hosts send the inner arguments as JSON text.
-                    Value::String(text) => serde_json::from_str(text).ok(),
-                    _ => None,
-                })
-                .unwrap_or_default();
+            // Without readable arguments, the dispatcher names no tool.
+            let McpArgs::Known(outer) = args else {
+                return None;
+            };
+            name = TOOL_KEYS.iter().find_map(|key| text_at(&outer, key))?;
+            args = McpArgs::inside(&outer);
         }
         None
     }
@@ -265,6 +263,34 @@ impl HookInput {
             .iter()
             .filter_map(|name| self.tool_input.get(*name)?.as_str())
             .find(|text| !text.is_empty())
+    }
+}
+
+/// The arguments of an MCP tool.
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpArgs {
+    /// The arguments. The object is empty when the call has none.
+    Known(JsonObject),
+    /// The call has arguments, but they are no JSON object and no text of one.
+    Unreadable,
+}
+
+impl McpArgs {
+    /// Reads the arguments that a dispatcher passes on. The first key that holds a value decides.
+    fn inside(outer: &JsonObject) -> Self {
+        let inner = ARGUMENT_KEYS
+            .iter()
+            .filter_map(|key| outer.get(*key))
+            .find(|value| !value.is_null());
+        match inner {
+            None => Self::Known(JsonObject::new()),
+            Some(Value::Object(inner)) => Self::Known(inner.clone()),
+            // Some hosts send the inner arguments as JSON text.
+            Some(Value::String(text)) => {
+                serde_json::from_str(text).map_or(Self::Unreadable, Self::Known)
+            }
+            Some(_) => Self::Unreadable,
+        }
     }
 }
 

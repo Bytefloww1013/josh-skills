@@ -3,7 +3,7 @@
 use std::io::{Error, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 
-use byte_stack_core::hook::{Event, HookInput, HookOutput, Host, render};
+use byte_stack_core::hook::{Event, HookInput, HookOutput, Host, McpArgs, render};
 use byte_stack_core::proc::{EnvMap, finish};
 use serde_json::{Value, json};
 
@@ -230,7 +230,9 @@ fn the_plugin_folder_comes_from_the_host_or_the_launcher() {
 fn an_mcp_tool_is_found_behind_the_tools_that_call_it() {
     let base = |name: &str, args: Value| {
         let event = json!({"toolCall": {"name": name, "args": args}});
-        let args = read(&event).mcp_tool_args("pull_request_create")?;
+        let McpArgs::Known(args) = read(&event).mcp_tool_args("pull_request_create")? else {
+            return Some("unreadable".to_owned());
+        };
         Some(
             args.get("base")
                 .and_then(Value::as_str)
@@ -257,6 +259,23 @@ fn an_mcp_tool_is_found_behind_the_tools_that_call_it() {
             base(name, args.clone()).as_deref(),
             Some("dev"),
             "{name} {args}"
+        );
+    }
+    for (args, expected) in [
+        (json!({}), ""),
+        (json!({"arguments": null}), ""),
+        (json!({"arguments": null, "args": args}), "dev"),
+        (json!({"arguments": "not-json"}), "unreadable"),
+        (json!({"arguments": "[]"}), "unreadable"),
+        (json!({"arguments": ["base"]}), "unreadable"),
+        (json!({"arguments": "not-json", "args": args}), "unreadable"),
+    ] {
+        let mut call = args;
+        call["name"] = "pull_request_create".into();
+        assert_eq!(
+            base("tool_call", call.clone()).as_deref(),
+            Some(expected),
+            "{call}"
         );
     }
     let mut endless = json!({});

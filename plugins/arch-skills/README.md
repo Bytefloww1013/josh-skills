@@ -47,29 +47,35 @@ Codex installs the six skills from `.codex-plugin/plugin.json` and does not load
 
 The program `arch-skills-hook` reminds the agent to run `pr-erosion-check` when it is about to open a PR. It covers four forms:
 
-- `gh pr create`.
-- `gh api` with a write to `repos/<owner>/<repo>/pulls`.
+- `gh pr create` and its alias `gh pr new`.
+- `gh api` with a `POST` to `repos/<owner>/<repo>/pulls`.
 - A script whose file name ends in `pr-create.sh`, for example `bash scripts/pr-create.sh --title t`. A command that only names the file, such as `cat scripts/pr-create.sh`, gets no reminder.
 - T3 Code's MCP tool `pull_request_create`, called directly, through T3 Code's `tool_call`, or through Antigravity's `call_mcp_tool`.
 
-The hook reads the command line with the shell reader that the byte-stack guards use. It follows `cd`, `env`, `timeout` and similar launchers, substitutions, and strings that `bash -c` or `eval` runs. A `gh pr create --dry-run` gets no reminder.
+The hook reads the command line with the shell reader that the byte-stack guards use. It follows `cd`, `env`, `timeout` and similar launchers, substitutions, and strings that `bash -c` or `eval` runs. A `gh pr create --dry-run` gets no reminder. Neither does a `gh` call with `--help` or `-h`.
 
 Each harness runs it its own way:
 
 - Claude Code: `hooks/hooks.json` runs it before each `Bash` call and before the T3 Code tools. It adds the reminder to the agent's context and never blocks the call. It prints nothing when no reminder applies.
-- Antigravity: the root `hooks.json` runs it before commands and MCP calls. Antigravity shows the hook's text to the model only when the call is denied. The hook therefore denies the first call that opens a PR, with the reminder as the reason, and allows the same call after that. It counts by conversation and commit, so a new commit gets one more denial. When it can't remember the denial, because the call has no `conversationId` or no private folder can be written, it allows the call.
+- Antigravity: the root `hooks.json` runs it before commands and MCP calls. Antigravity shows the hook's text to the model only when the call is denied. The hook therefore denies the first call that opens a PR, with the reminder as the reason, and allows the same call after that. It counts by conversation and commit, so a new commit gets one more denial. When it can't remember the denial, because the call has no `conversationId` or no private folder can be written, it allows the call. A folder that other users can write to is not private.
 - Codex: the hook does not run in Codex. `.codex-plugin/plugin.json` sets `"hooks": {"hooks": {}}` so that Codex does not load Claude Code's hooks. Run `pr-erosion-check` directly before you open a PR.
 
 ### When a PR gets no reminder
 
 A PR gets no reminder when every file that its branch changes is a doc file (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst` or `.adoc`). A rename from a code file to a doc file counts as code. When one call opens several PRs, all of them have to be docs-only.
 
-The hook compares the branch with the PR's own `--base`, or with the default branch of `origin`. It runs Git in the folder that the command runs in, and ignores Git variables such as `GIT_DIR` that it inherits. When it can't tell the folder, the base or the changes, it reminds. That includes a base that holds `$`, a T3 Code call with `head`, and a `gh api` call that spells out the repository instead of `{owner}/{repo}`.
+The hook compares the branch with the PR's own `--base`, or with the default branch of `origin`. It runs Git in the folder that the command runs in, and ignores Git variables such as `GIT_DIR` that it inherits. When it can't tell the folder, the base or the changes, it reminds. It also reminds when the PR can be about something other than the branch in that folder:
+
+- A base or a flag that holds `$`.
+- `gh pr create` with `--repo` or `--head`, or with `GH_REPO` or `GH_HOST` set in front of the command.
+- `gh api` with a `head` field, `--input` or `--hostname`, or with the repository spelled out instead of `{owner}/{repo}`.
+- A T3 Code call with `head` or `environmentId`, or with arguments that the hook can't read.
 
 ### Known gaps
 
 - A script with another name (`create-pr.sh`), a shell alias or a function gets no reminder. Name the script `*pr-create.sh`, or have its docs ask for `pr-erosion-check`.
 - A PR opened with `gh api graphql` gets no reminder.
+- The hook does not see a `GH_REPO` or `GH_HOST` that an earlier `export` set. It then judges the branch in the folder.
 - A command line that the shell reader can't read, such as one with `env --ch DIR` for `env --chdir DIR`, gets no reminder. Neither does a command that is computed when it runs.
 - The names that Antigravity gives to MCP calls come from its bundled docs. No live MCP call has been checked.
 

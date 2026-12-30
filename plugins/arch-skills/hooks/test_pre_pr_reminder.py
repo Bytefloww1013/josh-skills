@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -288,6 +289,71 @@ class PrePrReminderTest(unittest.TestCase):
         payload = {"tool_input": {"command": "gh pr create"}, "cwd": "\u0000"}
         self.assert_reminded("claude", invoke(json.dumps(payload)))
 
+    def test_a_call_for_help_gets_no_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["src/app.py"])
+        api = "gh api -X POST repos/o/r/pulls -f title=t"
+        for command in ("gh pr create --help", "gh pr create -h", "gh pr new --help", "gh pr new -h",
+                        "gh pr create --dry-run -h", f"{api} --help", f"{api} -h"):
+            for harness, raw in self.run_for_both(command, repo):
+                with self.subTest(command=command, harness=harness):
+                    self.assert_skipped(harness, raw)
+        for command in ("gh pr create --title --help", "gh pr create --body -h", "gh pr create -- --help",
+                        "gh pr create $FLAGS --help", "gh pr create --help=false", f"{api} -f --help",
+                        f"{api} -- --help", f"{api} $FLAGS --help"):
+            for harness, raw in self.run_for_both(command, repo):
+                with self.subTest(command=command, harness=harness):
+                    self.assert_reminded(harness, raw)
+
+    def test_a_pr_about_another_repo_branch_or_host_gets_reminder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["docs/a.md"])
+        create = "gh pr create --base main --title t"
+        api = "gh api 'repos/{owner}/{repo}/pulls' -f title=t -f base=main"
+        for harness, raw in self.run_for_both(create, repo):
+            with self.subTest(case="own branch", harness=harness):
+                self.assert_skipped(harness, raw)
+        for command in (f"{create} --repo o/r", f"{create} -R o/r", f"{create} --repo=o/r", f"{create} -Ro/r",
+                        "gh pr -R o/r create --base main --title t", f"GH_REPO=o/r {create}",
+                        f"env GH_HOST=ghe.example.com {create}",
+                        f"{create} --head code", f"{create} -H code", f"{create} --head=code",
+                        "bash scripts/pr-create.sh --base main --head code",
+                        f"{api} -f head=code", f"{api} --input body.json", f"{api} --hostname ghe.example.com"):
+            for harness, raw in self.run_for_both(command, repo):
+                with self.subTest(command=command, harness=harness):
+                    self.assert_reminded(harness, raw)
+
+    def test_a_t3_call_is_docs_only_when_it_is_about_the_folder(self):
+        repo = self.root / "repo"
+        make_branch(repo, ["docs/a.md"])
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        tool = "mcp__t3-code__tool_call"
+        for reminded, args in (
+            (False, {"title": "t"}),
+            (False, {"title": "t", "base": "main"}),
+            (False, json.dumps({"title": "t", "base": "main"})),
+            (True, {"title": "t", "head": "code"}),
+            (True, {"title": "t", "environmentId": "vps"}),
+            (True, "not-json"),
+        ):
+            with self.subTest(args=args):
+                call = {"name": "pull_request_create", "arguments": args}
+                raw = invoke(json.dumps({"tool_name": tool, "tool_input": call, "cwd": str(repo)}))
+                (self.assert_reminded if reminded else self.assert_skipped)("claude", raw)
+
+    def test_a_closed_output_still_ends_with_exit_code_0(self):
+        # Claude Code takes exit code 2 for a refusal of the call.
+        payload = {"tool_input": {"command": "gh pr create"}, "cwd": str(self.root)}
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            out = subprocess.run(["/bin/sh", str(LAUNCH)], input=json.dumps(payload), stdout=write_end,
+                                 stderr=subprocess.PIPE, text=True)
+        finally:
+            os.close(write_end)
+        self.assertEqual((out.returncode, out.stderr), (0, ""))
+
     def test_malformed_or_non_object_json_outputs_nothing(self):
         self.assertEqual(invoke("not json"), "")
         self.assertEqual(invoke("[]"), "")
@@ -388,7 +454,7 @@ class AntigravityDenyOnceTest(unittest.TestCase):
         make_branch(docs_repo, ["docs/a.md"])
         self.assertEqual(self.pre_tool(self.CREATE, docs_repo), self.ALLOW)
         self.assertEqual(self.call("pull_request_create", {"title": "t", "base": "main"}, docs_repo), self.ALLOW)
-        own = "gh api 'repos/{owner}/{repo}/pulls' -f title=t -f head=x -f base=main"
+        own = "gh api 'repos/{owner}/{repo}/pulls' -f title=t -f base=main"
         self.assertEqual(self.pre_tool(own, docs_repo), self.ALLOW)
         for command in ("git status", "echo 'gh pr create'", "cat <<'EOF'\ngh pr create\nEOF"):
             self.assertEqual(self.pre_tool(command), self.ALLOW)
@@ -401,6 +467,19 @@ class AntigravityDenyOnceTest(unittest.TestCase):
         both = f"{self.CREATE}; cd {other} && {self.CREATE}"
         self.assert_denied(self.pre_tool(both))
         self.assertEqual(self.pre_tool(both), self.ALLOW)
+
+    def test_a_docs_only_repo_beside_a_known_one_is_not_counted(self):
+        docs_repo = self.root / "docs"
+        make_branch(docs_repo, ["docs/a.md"])
+        self.assert_denied(self.pre_tool(self.CREATE))
+        both = f"{self.CREATE}; cd {shlex.quote(str(docs_repo))} && {self.CREATE}"
+        self.assertEqual(self.pre_tool(both), self.ALLOW)
+        # The documents repo has no record, so code on the same commit range is still denied.
+        self.assert_denied(self.pre_tool("gh pr create --head code", docs_repo))
+
+    def test_a_call_for_help_leaves_the_denial_for_the_real_call(self):
+        self.assertEqual(self.pre_tool("gh pr create --help"), self.ALLOW)
+        self.assert_denied(self.pre_tool(self.CREATE))
 
     def test_without_a_commit_the_call_is_still_denied_only_once(self):
         folder = self.root / "no-repo"
@@ -442,6 +521,31 @@ class AntigravityDenyOnceTest(unittest.TestCase):
                 out = self.pre_tool(self.CREATE, **options)
                 self.assertEqual(out.get("decision"), "allow")
                 self.assertIn("pr-erosion-check", out.get("reason", ""))
+
+    def test_a_record_folder_that_others_can_write_to_is_not_used(self):
+        tmpdir = self.root / "tmp"
+        fallback = tmpdir / f"arch-skills-{os.getuid()}"
+        temp_env = {k: v for k, v in self.env.items() if k != "PLUGIN_DATA"} | {"TMPDIR": str(tmpdir)}
+        for folder, mode, env, kept in (
+            (self.data, 0o755, self.env, True),
+            (self.data, 0o775, self.env, True),
+            (self.data / "pr-reminders", 0o755, self.env, True),
+            (self.data / "pr-reminders", 0o775, self.env, False),
+            (self.data / "pr-reminders", 0o777, self.env, False),
+            (fallback, 0o755, temp_env, True),
+            (fallback, 0o770, temp_env, False),
+            (fallback, 0o777, temp_env, False),
+        ):
+            with self.subTest(folder=folder.name, mode=oct(mode)):
+                self.commit(self.code_repo)
+                folder.mkdir(parents=True, exist_ok=True)
+                folder.chmod(mode)
+                out = self.pre_tool(self.CREATE, env=env)
+                if kept:
+                    self.assert_denied(out)
+                else:
+                    self.assertEqual(out["decision"], "allow")
+                    self.assertIn("pr-erosion-check", out["reason"])
 
     def test_no_model_call_gets_a_late_reminder(self):
         self.assert_denied(self.pre_tool(self.CREATE))

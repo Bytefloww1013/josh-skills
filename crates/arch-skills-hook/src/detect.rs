@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use byte_stack_core::git::Git;
-use byte_stack_core::hook::HookInput;
+use byte_stack_core::hook::{HookInput, JsonObject, McpArgs};
 use byte_stack_core::proc::EnvMap;
 use byte_stack_core::shell::{
     Arg, GhApiCommand, GhPost, ShellContext, SimpleCommand, parse_gh_api, parse_gh_post,
@@ -74,12 +74,9 @@ pub(crate) fn new_prs(input: &HookInput, env: &EnvMap) -> Vec<NewPr> {
     // A relative folder would be looked up from the hook's own folder.
     let cwd = input.tool_cwd().filter(|cwd| cwd.is_absolute());
     if let Some(args) = input.mcp_tool_args(T3_TOOL) {
-        let base = match args.get("base") {
-            // With `head`, the pull request is about another branch than the one of the folder.
-            _ if args.contains_key("head") => Base::Unknown,
-            None => Base::Default,
-            Some(Value::String(name)) => Base::Named(name.clone()),
-            Some(_) => Base::Unknown,
+        let base = match args {
+            McpArgs::Known(args) => t3_base(&args),
+            McpArgs::Unreadable => Base::Unknown,
         };
         return vec![NewPr { repo: cwd, base }];
     }
@@ -105,8 +102,32 @@ pub(crate) fn new_prs(input: &HookInput, env: &EnvMap) -> Vec<NewPr> {
     prs
 }
 
+fn t3_base(args: &JsonObject) -> Base {
+    // With these, the pull request is about another branch than the one of the folder, or about another machine.
+    if ["head", "environmentId"]
+        .iter()
+        .any(|key| args.contains_key(*key))
+    {
+        return Base::Unknown;
+    }
+    match args.get("base") {
+        None => Base::Default,
+        Some(Value::String(name)) => Base::Named(name.clone()),
+        Some(_) => Base::Unknown,
+    }
+}
+
 /// Returns the base of the pull request that a command opens, or `None` when it opens none.
 fn opened_by(command: &SimpleCommand) -> Option<Base> {
+    let base = named_base(command)?;
+    // `gh` reads its repository and its host from these too.
+    let is_elsewhere = ["GH_REPO", "GH_HOST"]
+        .iter()
+        .any(|name| command.env.contains_key(*name));
+    Some(if is_elsewhere { Base::Unknown } else { base })
+}
+
+fn named_base(command: &SimpleCommand) -> Option<Base> {
     let (program, args) = command.script().or_else(|| command.argv.split_first())?;
     if program.text.ends_with(WRAPPER_SUFFIX) {
         // A wrapper hands its arguments to `gh pr create`.
@@ -129,16 +150,21 @@ fn opened_by(command: &SimpleCommand) -> Option<Base> {
         .as_ref()
         .and_then(Arg::known)
         .is_some_and(|endpoint| OWN_PULLS.contains(&endpoint.trim_matches('/')));
-    // The call names its repository and base itself. A base in a file, or none, is unknown.
+    // The changes are those of the folder only when nothing names another repository, host, branch or body.
+    let is_here = is_own
+        && !call.unsure
+        && call.input.is_none()
+        && call.hostname.is_none()
+        && call.field("head").is_none();
     Some(match call.field("base") {
-        Some(base) if is_own && !call.unsure => Base::of(Some(&base)),
+        Some(base) if is_here => Base::of(Some(&base)),
         _ => Base::Unknown,
     })
 }
 
 fn base_of(post: &GhPost) -> Base {
-    if post.unsure {
-        // `$FLAGS` can hold another `--base`.
+    // `$FLAGS` can hold another `--base`. With `--repo` or `--head`, the changes are not those of the folder.
+    if post.unsure || post.repo.is_some() || post.head.is_some() {
         return Base::Unknown;
     }
     Base::of(post.base.as_ref())

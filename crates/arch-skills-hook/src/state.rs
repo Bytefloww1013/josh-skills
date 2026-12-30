@@ -1,6 +1,6 @@
 //! Remembers which commits a conversation was reminded about.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,9 @@ use rustix::process::getuid;
 
 /// How long a reminder counts. A conversation that goes on for longer gets it again.
 const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The permission bits that let the group or everyone write.
+const WRITABLE_BY_OTHERS: u32 = 0o022;
 
 /// What is known about one commit in one conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,13 +36,19 @@ pub(crate) struct State {
 impl State {
     /// Opens the folder below `$PLUGIN_DATA`, or a private one in the temporary folder, and drops old records.
     pub(crate) fn open(env: &EnvMap) -> Self {
-        let data = crate::folder(env, "PLUGIN_DATA").unwrap_or_else(|| {
-            crate::folder(env, "TMPDIR")
+        let (data, is_data_ready) = if let Some(data) = crate::folder(env, "PLUGIN_DATA") {
+            // The host makes this one, with the permissions of its own umask.
+            let is_ready = own_folder(&data).is_ok();
+            (data, is_ready)
+        } else {
+            let data = crate::folder(env, "TMPDIR")
                 .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(format!("arch-skills-{}", getuid().as_raw()))
-        });
+                .join(format!("arch-skills-{}", getuid().as_raw()));
+            let is_ready = private_folder(&data).is_ok();
+            (data, is_ready)
+        };
         let folder = data.join("pr-reminders");
-        let is_ready = private_folder(&data).is_ok() && private_folder(&folder).is_ok();
+        let is_ready = is_data_ready && private_folder(&folder).is_ok();
         if is_ready {
             drop_old(&folder);
         }
@@ -69,10 +78,19 @@ impl State {
 }
 
 /// Makes a folder, or checks that the one there is no symlink and belongs to this user. Others can write to `/tmp`.
-fn private_folder(path: &Path) -> io::Result<()> {
+fn own_folder(path: &Path) -> io::Result<Metadata> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let found = fs::symlink_metadata(path)?;
     if found.is_dir() && found.uid() == getuid().as_raw() {
+        Ok(found)
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+/// Does the same as [`own_folder`], and refuses a folder in which another user can add or delete records.
+fn private_folder(path: &Path) -> io::Result<()> {
+    if own_folder(path)?.mode() & WRITABLE_BY_OTHERS == 0 {
         Ok(())
     } else {
         Err(io::ErrorKind::PermissionDenied.into())

@@ -4,14 +4,14 @@ mod detect;
 mod state;
 
 use std::fmt;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use byte_stack_core::git::Git;
 use byte_stack_core::hook::{Event, HookInput, HookOutput, Host, render};
-use byte_stack_core::proc::{EnvMap, Runner, current_env, finish};
+use byte_stack_core::proc::{EnvMap, Runner, current_env};
 
 use crate::detect::NewPr;
 use crate::state::{Mark, State};
@@ -74,9 +74,10 @@ impl Hook {
 
     fn answer(&self, input: &HookInput) -> HookOutput {
         let git = Git::new(self.runner.clone(), &self.env).with_timeout(GIT_TIMEOUT);
-        let prs = detect::new_prs(input, &self.env);
-        // One pull request with code is enough for the reminder.
-        if prs.iter().all(|pr| pr.is_docs_only(&git)) {
+        let mut prs = detect::new_prs(input, &self.env);
+        // One pull request with code is enough for the reminder. The others must not count as new commits.
+        prs.retain(|pr| !pr.is_docs_only(&git));
+        if prs.is_empty() {
             return HookOutput::default();
         }
         match input.host {
@@ -109,7 +110,7 @@ impl Hook {
 
 /// Runs the program: reads the event from standard input and writes the answer.
 ///
-/// It always ends with exit code 0 for a fault of its own, so that the host goes on.
+/// It always ends with exit code 0, also when the host no longer reads the answer. Claude Code takes 2 for a refusal.
 #[must_use = "return the process exit code from main"]
 pub fn main() -> ExitCode {
     let mut stdin = Vec::new();
@@ -122,13 +123,12 @@ pub fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let reply = Hook::new(Runner::native(), current_env()).run(&stdin);
-    let code = finish(
-        &mut io::stdout().lock(),
-        &mut io::sink(),
-        reply.as_bytes(),
-        0,
-    );
-    ExitCode::from(u8::try_from(code).unwrap_or(0))
+    let mut stdout = io::stdout().lock();
+    // There is nobody left to tell about a failed write.
+    let _ = stdout
+        .write_all(reply.as_bytes())
+        .and_then(|()| stdout.flush());
+    ExitCode::SUCCESS
 }
 
 /// Returns a variable that holds an absolute path.

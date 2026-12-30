@@ -29,9 +29,9 @@ A diff that adds a script or a command-line tool adds it as Rust under `crates/`
 - The author ran `msrust route` for the changed files, and the PR names the `M-*` guidelines that shaped the design. Cite the ID in a review comment too, such as `M-APP-ERROR`.
 - Logic that a second program needs is in `crates/byte-stack-core`. A copy of something that the crate already holds is a finding.
 - `cargo fmt --all --check`, `cargo clippy --locked -- -D warnings` and `cargo test --locked` pass. A lint is turned off with `#[expect]` and a reason.
-- A PR that changes a byte-stack program also commits the new `linux-x86_64` build from `scripts/stage-plugin-bins.sh`.
+- A PR that changes a byte-stack or arch-skills program also commits the new `linux-x86_64` build from `scripts/stage-plugin-bins.sh`.
 
-`plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` are legacy scope. A fix to a script there stays in its language. So does a small shell file that starts a Rust program or runs in CI.
+`plugins/arch-skills/skills/`, `skills/`, `evals/` and `tests/perf/` are legacy scope. A fix to a script there stays in its language. So does a small shell file that starts a Rust program or runs in CI.
 
 Why: in #235 the byte-stack scripts held several copies of the same Git, shell and report code, and three Python processes started for each Bash call. [The Rust decision](docs/adr/byte-stack-rust-rewrite.md) has the details.
 
