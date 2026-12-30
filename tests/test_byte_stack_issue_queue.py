@@ -58,6 +58,45 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertIn("gh pr checkout <URL> --detach", brief)
         self.assertIn("references/briefs/reviewer.md", brief)
 
+    def test_child_brief_names_byte_stack_commands_that_run(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        self.assertIn("| bmode directory |", brief)
+        self.assertNotRegex(brief, r"(fill-brief|check-report|check-claims)\.py")
+        commands = re.findall(r'`sh "<bmode directory>/bin/launch\.sh" byte-stack ([^`]+)`', brief)
+        self.assertEqual({c.split()[0] for c in commands}, {"fill-brief", "check-report", "check-claims"})
+        self.assertIn("fill-brief --keys reviewer", commands)
+        for command in commands:
+            args = command.split() if "<" not in command else [command.split()[0], "--help"]
+            proc = subprocess.run(
+                ["/bin/sh", str(PLUGIN / "skills/bmode/bin/launch.sh"), "byte-stack", *args],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"{command}: {proc.stderr}")
+            if args[-1] == "--help":
+                for flag in re.findall(r"--[a-z]+", command):
+                    self.assertIn(flag, proc.stdout, command)
+
+    def test_child_brief_pushes_a_committed_fix_before_it_reads_checks(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        fix = brief.split("## Do a fix attempt", 1)[1].split("\n## ", 1)[0]
+        steps = re.findall(r"^\d+\. (.+)$", fix, re.M)
+
+        def step(phrase):
+            found = [i for i, text in enumerate(steps) if phrase in text]
+            self.assertEqual(len(found), 1, f"{phrase!r} in {steps}")
+            return found[0]
+
+        order = [step(p) for p in ("commit the fix", "review the new head", "gh pr edit", "Push the commits", "do step 9")]
+        self.assertEqual(order, sorted(order))
+
+    def test_child_brief_guards_every_home_repo_path(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        for line in brief.splitlines():
+            if "<Home repo>/" in line:
+                self.assertIn("When `<Home repo>` is provided", line)
+
     def test_skill_bodies_have_no_em_dashes(self):
         for path in (SKILL / "SKILL.md", SKILL / "references/child-brief.md"):
             self.assertNotIn("—", path.read_text(encoding="utf-8"), path)

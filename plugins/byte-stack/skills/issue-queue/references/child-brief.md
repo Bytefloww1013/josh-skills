@@ -8,7 +8,8 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | --- | --- |
 | Repo | `<owner/name>` |
 | Clone | `<absolute path of the local clone>` |
-| Home repo | `<absolute path of the home repo>` |
+| Home repo | `<absolute path of the home repo>`, or `none` |
+| bmode directory | `<absolute path of the installed bmode skill>` |
 | Issue | `#<N>` |
 | Base SHA | `<SHA the branch starts from>` |
 | Worktree | `<absolute path to create or reuse>`, or the worktree `delegate_task` made under T3 |
@@ -16,27 +17,48 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | Attempt | `<1 or 2>`, on a fix attempt only |
 | Blockers | `<path of the blockers file>`, on a fix attempt only |
 
-You may start one reviewer subagent for this issue. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
+You may start one reviewer subagent for each review in step 6, and a claims refuter when `references/claims.md` in the bmode directory asks for one. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
 
 ## Follow the repo's rules
 
-Read the target repo's `AGENTS.md` or `CLAUDE.md` first. Its rules add to the steps here. The branch, commit, and PR rules come from `<Home repo>/docs/standards.md`. Search with `rg`.
+Read the target repo's `AGENTS.md` or `CLAUDE.md` first. Its rules add to the steps here. When `<Home repo>` is provided, the branch, commit, and PR rules come from `<Home repo>/docs/standards.md`. Otherwise, use the target repo's rules, then the defaults in this brief. Search with `rg`.
 
 ## Do the issue
 
 1. Read the issue with `gh issue view <N> --repo <owner/name>`. If it has no acceptance criteria, or a blocker you can't resolve, end with the `BLOCKED` line.
-2. Name the branch `<descriptor>/<action>-issue<N>-<two or three words>`, as `<Home repo>/docs/standards.md` says. If `<Home repo>/scripts/names-check.ts` exists, check the branch name and the PR title with it.
-3. Under T3 with `isolation: "worktree"` on the target project, run `git switch -c <branch> <base SHA>` in the worktree `delegate_task` made. If the coordinator gave you an existing worktree path, work there on `<branch>` from `<base SHA>`. Otherwise, create the worktree at the given path on `<branch>` from `<base SHA>`.
+2. Name the branch `<descriptor>/<action>-issue<N>-<two or three words>`, unless the rules above give another form. Always keep `-issue<N>-` in the name, because the coordinator finds the PR by it. When `<Home repo>` is provided and `<Home repo>/scripts/names-check.ts` exists, check the branch name and the PR title with it.
+3. Under T3 with `isolation: "worktree"` on the target project, run `git switch -c <branch> <base SHA>` in the worktree `delegate_task` made. If the coordinator gave you an existing worktree path, work there on `<branch>` from `<base SHA>`. If that worktree is detached, run `git switch -c <branch> <base SHA>` in it first. Otherwise, create the worktree at the given path on `<branch>` from `<base SHA>`.
 4. Implement the issue with tests. Give each acceptance criterion a test or a check that you ran.
-5. Run the repo's CI command until it passes. The repo's `AGENTS.md` or CI workflow names the command.
-6. Review the diff with one reviewer subagent. Pick its model from `<Home repo>/docs/agents/sub-agent-choice.md`. Follow its critical rule: a review is critical when the job is important or the issue is labelled `one-way-door`, and non-critical otherwise. When `bmode` is installed, fill its `references/briefs/reviewer.md` with `byte-stack fill-brief` and verify the report with `byte-stack check-report`. Fix or answer each finding. Record each outcome as `fixed`, `answered`, or `open`.
-7. Write the PR body with technical-writing, then run unslop on it. Start the body with `Closes #<N>`. Add a `Review findings` list with one line per finding and its outcome. Before you post, follow `bmode`'s `references/claims.md`. Before you push to a public repo, run `<Home repo>/scripts/public_scan.py` on the diff and the body.
-8. Commit with Conventional Commits and push the branch. Under T3, open the PR with `pull_request_create` when the branch is the thread's own. Otherwise, run `gh pr create --repo <owner/name> --head <branch>`, then pass the URL to `link_pull_request`.
+5. Run the repo's CI command until it passes. The repo's `AGENTS.md` or CI workflow names the command. Then commit with Conventional Commits, because the reviewer and the public scan read commits.
+6. Review `<base SHA>...HEAD` with one fresh reviewer subagent.
+   - **Model.** When `<Home repo>` is provided, pick the model from `<Home repo>/docs/agents/sub-agent-choice.md`. Otherwise, use the target repo's model policy, then the host's default. A review is critical when the job is important or the issue is labelled `one-way-door`, and non-critical otherwise.
+   - **Brief.** From the worktree, fill bmode's `references/briefs/reviewer.md` with `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief reviewer --values <values.json> --out <reviewer brief>`. `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief --keys reviewer` lists the values. Use a new folder outside the worktree for `RUN_DIR`.
+   - **Report.** Verify it with `sh "<bmode directory>/bin/launch.sh" byte-stack check-report reviewer <report.md>`.
+   - **Findings.** Fix or answer each finding. Record each outcome as `fixed`, `answered`, or `open`. After a fix, do step 5 again, then follow [Check for a stop](#check-for-a-stop).
+7. Write the PR body with technical-writing, then run unslop on it. Start the body with `Closes #<N>`. Add a `Review findings` list with one line per finding and its outcome. Before you post, write `<body file>.claims` as `<bmode directory>/references/claims.md` says and run `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <body file>` until it passes. Before you push to a public repo, scan the commits and the body. When `<Home repo>` is provided and `<Home repo>/scripts/public_scan.py` exists, run `python3 <Home repo>/scripts/public_scan.py --repo <worktree> --base <base SHA> --file <body file>`. Otherwise, run the check that the target repo's rules name, if any.
+8. Push the branch. Under T3, open the PR with `pull_request_create` when the branch is the thread's own. Otherwise, run `gh pr create --repo <owner/name> --head <branch>`. When you use `gh` under T3, also pass the URL to the T3 tool `link_pull_request`.
 9. Outside T3, wait for the checks with `gh pr checks <URL> --required --watch`. Under T3, return the check state as it is now. Don't fix red checks yourself. The coordinator starts a fix child.
 
 ## Do a fix attempt
 
-On a fix attempt, skip steps 1 to 3. Under T3 in a fresh worktree, check out the PR detached with `gh pr checkout <URL> --detach` so Git doesn't reject an already-checked-out branch, then push updates with `git push origin HEAD:<head branch>`. Otherwise, work in the given worktree and push to the PR branch. Read the blockers file and fix or answer each blocker. Then do steps 5, 6, and 9 again. Update the PR body's `Review findings` list and push.
+On a fix attempt, skip steps 1 to 3 and do these steps in order:
+
+1. Under T3 in a fresh worktree, check out the PR detached with `gh pr checkout <URL> --detach`, so Git doesn't reject a branch that another worktree has checked out. Otherwise, work on the PR branch in the given worktree.
+2. Read the blockers file. Fix or answer each blocker.
+3. Do step 5 to pass CI and commit the fix.
+4. Do step 6 to review the new head.
+5. Update the `Review findings` list in the PR body. Do the claims check and the public scan in step 7 again, then post the body with `gh pr edit <URL> --body-file <body file>`.
+6. Push the commits to the PR branch. From a detached checkout, use `git push origin HEAD:<head branch>`.
+7. Run `gh pr view <URL> --json headRefOid` until it shows the SHA you pushed. Only then do step 9, so that it reads the checks of the new head.
+
+## Check for a stop
+
+Do this check after each fix pass and before you return, per steps 6 through 8 of `<bmode directory>/playbooks/autopilot-full.md`.
+
+- **Escalation stop.** Stop if you abandoned a fix, left a finding `open`, deferred a finding without the user's approval, accepted a behavioral regression, turned a finding into a documented limit or test expectation, or narrowed a contract.
+- **Fresh review.** If a fix pass changed runtime behavior or changed test expectations to accept a limit, the new head needs a review from a new reviewer subagent. On a fix attempt, the review in step 6 is that review. Go on when its verdict is `PASS`, or `PASS_WITH_CHANGES` and you can clear every finding without changing behavior or test expectations again. Stop on any other result.
+
+On a stop, don't fix further. Push the commits and open or update the PR so that the user can decide, then return the `BLOCKED` line with the PR URL and the decision needed in its reason.
 
 ## Return one line
 
@@ -47,4 +69,6 @@ PR <full URL>, head <SHA>, checks and reviews <passed|failed|pending>, findings 
 BLOCKED #<N>: <one-line reason>
 ```
 
-`<SHA>` is the full head commit SHA of the PR. `<outcomes>` counts each outcome, such as `2 fixed, 1 answered, 0 open`. Write `none` when the review found nothing.
+Return the `PR` line only when every finding is `fixed` or `answered`, no escalation stop applies, and each fresh review that was needed has passed. Otherwise, return the `BLOCKED` line.
+
+`<SHA>` is the full head commit SHA of the PR, as pushed. `<outcomes>` counts each outcome, such as `2 fixed, 1 answered, 0 open`. Write `none` when the review found nothing.

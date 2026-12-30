@@ -69,15 +69,16 @@ When both plans return:
 Read [references/review-and-pick.md](references/review-and-pick.md) and follow its Review steps. In short:
 
 1. Run `arch-skills:architecture-review-report` on each plan separately, blind to the other plan: `review-a.md` and `review-b.md`.
-2. Run `arch-skills:architecture-decision-review` with both plans as the options, plus the current way or "do nothing". Give it both review reports as evidence. Save its caller summary and ADR to `decision.md`.
+2. Apply the Critical gate. A plan with a Critical finding can't win. If both plans have one, each goes back to its planner once and gets a new review.
+3. Run `arch-skills:architecture-decision-review` with both plans as the options, plus the current way or "do nothing". Give it both review reports as evidence. Save its caller summary and ADR to `decision.md`.
 
 If the arch-skills plugin is unavailable, follow the fallback in [references/review-and-pick.md](references/review-and-pick.md), and say in the reply that the pick was not reviewed by arch-skills.
 
 ## Phase 5: Pick and revise
 
-Follow the Pick and Revise steps in [references/review-and-pick.md](references/review-and-pick.md). They decide the winner from the review results, fix the winner's Critical and High findings, take over the loser's strong elements where the reports show them, and write `final-plan.md`.
+Follow the Pick and Revise steps in [references/review-and-pick.md](references/review-and-pick.md). They decide the winner from the review results, fix the winner's High findings, take over the loser's strong elements where the reports show them, and write `final-plan.md`.
 
-The pick follows the review's evidence. When your own judgment disagrees with it, put that disagreement under **Open questions** in `final-plan.md`. Never override the pick silently.
+The pick follows the review's evidence. When your own judgment disagrees with it, put that disagreement under **Open questions and risks** in `final-plan.md`. Never override the pick silently.
 
 ## Phase 6: Hand off
 
@@ -87,11 +88,19 @@ Stop and present the result, unless the invoker asked you to build it (then go o
 - A table of both plans' review counts: Critical, High, Medium, Low, Positive, Gaps.
 - What was revised in the winner and what it took over from the loser.
 - The fitness functions the decision review proposed.
-- The open questions and the decision's ADR, with status Proposed. A Type 1 decision needs a named person to accept it.
+- The open questions and the decision's ADR, with status Proposed. A Type 1 (one-way door, hard to reverse) decision needs a named person to accept it.
 - The paths to `final-plan.md`, `decision.md`, both plans and both reviews.
 - The first implementation step.
 
-The ADR stays inline in `decision.md`. Write it into the repo's ADR folder only when the invoker says to, or when a calling skill's rules say where it goes.
+When you compared the plans yourself (Fallback 2 in [references/review-and-pick.md](references/review-and-pick.md)), the run has no review reports, `decision.md`, fitness functions or ADR. Report these items instead:
+
+- The chosen plan and the one reason that decided it, from **Selection** in `final-plan.md`.
+- A table of both plans' red-flag and boundary-crossing counts.
+- The open questions and risks.
+- The paths to `final-plan.md` and both plans.
+- The first implementation step.
+
+When there is an ADR, it stays inline in `decision.md`. Write it into the repo's ADR folder only when the invoker says to, or when a calling skill's rules say where it goes.
 
 When someone pushes back on the shape, treat it as new Phase 1 evidence. Update `brief.md`, then return to Phase 2.
 
