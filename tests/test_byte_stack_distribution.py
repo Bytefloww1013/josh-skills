@@ -279,6 +279,8 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual([line.split("  ")[1] for line in out.splitlines()],
                                  ["Zeta/byte-stack", "alpha/byte-stack", "linux-x86_64/byte-stack"])
 
+    @unittest.skipUnless((platform.system(), platform.machine()) == ("Linux", "x86_64"),
+                         "needs the staged Linux x86_64 program")
     def test_the_launcher_runs_the_plugin_program_without_system_folders_on_path(self):
         plugin = self.temp / "byte-stack"
         shutil.copytree(PLUGIN, plugin)
