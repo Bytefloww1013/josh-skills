@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.7
+
+- Resolve 12 audit findings in sharpen, technical-writing, how, and TypeScript skills (#242). <!-- #263 -->
+
 ## 1.10.6
 
 - Resolve 13 audit findings in handoff, review, PR, and issue skills (#241). <!-- #262 -->
