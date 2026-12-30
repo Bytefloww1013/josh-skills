@@ -510,6 +510,91 @@ fn gh_posts_are_found_with_their_text() {
 }
 
 #[test]
+fn a_gh_call_for_help_posts_nothing() {
+    let posts = |cmd: &str| {
+        let analysis = read(cmd);
+        let args = analysis.commands[0].args();
+        parse_gh_post(args).map_or_else(
+            || parse_gh_api(args).is_some_and(|call| call.creates_pull_request()),
+            |post| post.posts(),
+        )
+    };
+    for cmd in [
+        "gh pr create --help",
+        "gh pr create -h",
+        "gh --help pr create",
+        "gh -h pr create",
+        "gh pr --help create",
+        "gh pr -h create",
+        "gh --help=true pr create",
+        "gh pr new --help",
+        "gh pr new -dh",
+        "gh pr create --dry-run -h",
+        "gh pr create --title t --help=true",
+        "gh issue comment 1 -h",
+        "gh api repos/o/r/pulls -f title=t --help",
+        "gh api -X POST repos/o/r/pulls -h",
+        "gh --help api repos/o/r/pulls -f title=t",
+        "gh -h api -X POST repos/o/r/pulls",
+    ] {
+        assert!(!posts(cmd), "{cmd}");
+    }
+    for cmd in [
+        "gh pr create --title --help",
+        "gh pr create --body -h",
+        "gh pr create -th",
+        "gh pr create --head --help",
+        "gh pr create -z --help",
+        "gh pr create -- --help",
+        "gh pr create $FLAGS --help",
+        "gh pr create --help=false",
+        "gh pr create --help --help=false",
+        "gh --help=false pr create",
+        "gh --help pr create --help=false",
+        "gh -z --help pr create",
+        "gh -h=false pr create",
+        "gh --help pr create $FLAGS",
+        "gh --$X --help pr create",
+        "gh --repo $R --help pr create",
+        "gh pr create -h=false",
+        "gh pr comment 1 -h=false -b B",
+        "gh api repos/o/r/pulls -f --help",
+        "gh api repos/o/r/pulls -f title=t -- --help",
+        "gh api repos/o/r/pulls -f title=t --help=false",
+        "gh api repos/o/r/pulls -f title=t -h=false",
+        "gh api repos/o/r/pulls -f title=t $FLAGS -h",
+        "gh --help=false api repos/o/r/pulls -f title=t",
+        "gh --help api repos/o/r/pulls -f title=t --help=false",
+        "gh -z --help api repos/o/r/pulls -f title=t",
+        "gh --$X --help api repos/o/r/pulls -f title=t",
+        "gh --help api repos/o/r/pulls -f title=t $FLAGS",
+    ] {
+        assert!(posts(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn a_gh_post_names_its_repository_and_branch() {
+    for cmd in [
+        "pr create --repo o/r --head b",
+        "pr create -R=o/r -Hb",
+        "pr create --repo=o/r -dH b",
+        "pr -R o/r create --head=b",
+        "pr -Ro/r new -H b",
+        "pr --repo=o/r create -H=b",
+    ] {
+        let post = parse_gh_post(&args(cmd.split(' '))).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(
+            post.repo.as_ref().and_then(Arg::known),
+            Some("o/r"),
+            "{cmd}"
+        );
+        assert_eq!(post.head.as_ref().and_then(Arg::known), Some("b"), "{cmd}");
+        assert!(post.posts() && !post.unsure, "{cmd}");
+    }
+}
+
+#[test]
 fn gh_api_writes_are_found() {
     for (cmd, write) in [
         ("api user", false),
@@ -534,6 +619,43 @@ fn gh_api_writes_are_found() {
     }
     let computed = read("gh api -X \"$METHOD\" user").commands[0].clone();
     assert!(parse_gh_api(computed.args()).is_some_and(|call| call.is_write()));
+    for cmd in ["gh -XGET api user", "gh -X GET api user"] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| !call.unsure && !call.is_write()),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "gh -XPOST api repos/o/r/issues/1/comments",
+        "gh -X POST api repos/o/r/issues/1/comments",
+        "gh -fbody=hi api repos/o/r/issues/1/comments",
+        "gh -f body=hi api repos/o/r/issues/1/comments",
+        "gh --field=body=hi api repos/o/r/issues/1/comments",
+        "gh -Fbody=@f api repos/o/r/issues/1/comments",
+        "gh --input=f api repos/o/r/issues/1/comments",
+        "gh --input f api repos/o/r/issues/1/comments",
+        "gh -z api user",
+        "gh --$X --help api user",
+    ] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| call.is_write()),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "gh -ftitle=t api repos/o/r/pulls",
+        "gh -f title=t api repos/o/r/pulls",
+        "gh -XPOST api repos/o/r/pulls",
+        "gh -X POST api repos/o/r/pulls",
+    ] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| call.creates_pull_request()),
+            "{cmd}"
+        );
+    }
     assert_eq!(parse_gh_api(&args(["pr", "view", "api"])), None);
 }
 
@@ -1097,4 +1219,81 @@ fn double_bracket_redirections_stay_in_their_stage() {
     let seq = read("a; [[ 1 == 1 ]] > x");
     assert_eq!(seq.commands.len(), 2);
     assert!(!seq.may_overlap(0, 1));
+}
+
+#[test]
+fn a_gh_post_tells_its_base() {
+    let base = |cmd: &str| {
+        let analysis = read(cmd);
+        let post = parse_gh_post(analysis.commands[0].args()).expect("a post");
+        post.base.map(|base| base.known().unwrap_or("?").to_owned())
+    };
+    for (cmd, expected) in [
+        ("gh pr create --base main", Some("main")),
+        ("gh pr new --base=main -t x", Some("main")),
+        ("gh pr create -dB main", Some("main")),
+        ("gh pr create -B=one -Btwo", Some("two")),
+        ("gh pr create --base \"$BASE\"", Some("?")),
+        ("gh pr create --title t", None),
+        ("gh pr create --body '--base=x' --title -B", None),
+    ] {
+        assert_eq!(base(cmd).as_deref(), expected, "{cmd}");
+    }
+}
+
+#[test]
+fn only_a_post_to_the_pulls_of_a_repository_opens_one() {
+    let creates = |cmd: &str| {
+        parse_gh_api(read(cmd).commands[0].args()).is_some_and(|call| call.creates_pull_request())
+    };
+    for cmd in [
+        "gh api repos/o/r/pulls -f title=x",
+        "gh api -X POST /repos/o/r/pulls --input body.json",
+        "gh api --method=post 'repos/{owner}/{repo}/pulls?x=1'",
+        "gh api https://api.github.com/repos/o/r/pulls -f title=x",
+        "gh api \"repos/$REPO/pulls\" -f title=x",
+        "gh api repos/$OWNER/$NAME/pulls -F draft=true",
+    ] {
+        assert!(creates(cmd), "{cmd}");
+    }
+    for cmd in [
+        "gh api repos/o/r/pulls",
+        "gh api -X GET repos/o/r/pulls -f state=open",
+        "gh api repos/o/r/pulls/7/comments -f body=x",
+        "gh api repos/o/pulls -f title=x",
+        "gh api repos/o/pulls/issues -f title=x",
+        "gh api repos/o/r/issues -f title=repos/o/r/pulls",
+        "gh api \"$ENDPOINT\" -f title=x",
+        "gh api -X \"$METHOD\" repos/o/r/pulls",
+        "gh api graphql -f query=pulls",
+    ] {
+        assert!(!creates(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn the_script_of_a_shell_comes_after_its_options() {
+    let script = |cmd: &str| {
+        let analysis = read(cmd);
+        let (script, args) = analysis.commands[0].script()?;
+        Some((script.text.clone(), args.len()))
+    };
+    for cmd in [
+        "bash x.sh a b",
+        "/bin/sh -e -- x.sh a b",
+        "timeout 5 bash -eo pipefail --norc x.sh a b",
+    ] {
+        assert_eq!(script(cmd), Some(("x.sh".to_owned(), 2)), "{cmd}");
+    }
+    for cmd in ["bash -c x.sh a", "bash -s x.sh", "bash", "python3 x.sh"] {
+        assert_eq!(script(cmd), None, "{cmd}");
+    }
+}
+
+#[test]
+fn env_takes_a_file() {
+    assert_eq!(
+        commands("env -f .env --file=x --unset A gh pr list"),
+        ["gh|pr|list"]
+    );
 }

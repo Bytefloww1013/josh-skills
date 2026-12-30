@@ -1,0 +1,20 @@
+[package]
+name = "arch-skills-hook"
+version = "0.1.0"
+description = "The arch-skills reminder that runs before a coding agent opens a pull request."
+readme = "README.md"
+keywords = ["arch-skills", "hooks", "pull-request", "claude-code"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+byte-stack-core = { path = "../byte-stack-core" }
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

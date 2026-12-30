@@ -2,18 +2,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__t3-code__pull_request_create|mcp__t3-code__tool_call",
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(gh pr create*)",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_pr_reminder.py\"",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "if": "Bash(*pr-create.sh*)",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_pr_reminder.py\" --wrapper",
+            "command": "[ ! -f \"${CLAUDE_PLUGIN_ROOT}/hooks/bin/launch.sh\" ] || sh \"${CLAUDE_PLUGIN_ROOT}/hooks/bin/launch.sh\"",
             "timeout": 10
           }
         ]

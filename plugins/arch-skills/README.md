@@ -45,25 +45,52 @@ Codex installs the six skills from `.codex-plugin/plugin.json` and does not load
 
 ## The hook
 
-`hooks/pre_pr_reminder.py` reminds the agent to run `pr-erosion-check` when it is about to open a PR. It never blocks the command. It covers two forms:
+The program `arch-skills-hook` reminds the agent to run `pr-erosion-check` when it is about to open a PR. It covers four forms:
 
-- `gh pr create` anywhere in the command line.
-- A wrapper script whose file name ends in `pr-create.sh`, run as the command word of a subcommand, directly or after `VAR=value`, `bash`/`sh` (also as `/bin/bash`) and their options (`-e`, `-o pipefail`) or `env` and its options (`-u NAME`, `-C DIR`) (for example `bash scripts/pr-create.sh --title t` or `./scripts/pr-create.sh`). A command that only names the file, such as `cat scripts/pr-create.sh`, `rg pr-create.sh`, `echo x > scripts/pr-create.sh` or `printf '%s\n' '|' scripts/pr-create.sh`, gets no reminder.
+- `gh pr create` and its alias `gh pr new`.
+- `gh api` with a `POST` to `repos/<owner>/<repo>/pulls`.
+- A script whose file name ends in `pr-create.sh`, for example `bash scripts/pr-create.sh --title t`. A command that only names the file, such as `cat scripts/pr-create.sh`, gets no reminder.
+- T3 Code's MCP tool `pull_request_create`, called directly, through T3 Code's `tool_call`, or through Antigravity's `call_mcp_tool`.
 
-The script splits the command line into subcommands at `;`, `&`, `|`, `&&`, `||`, `|&`, brackets and line breaks, outside quotes. It skips `#` comments and heredoc bodies.
+The hook reads the command line with the shell reader that the byte-stack guards use. It follows `cd`, `env`, `timeout` and similar launchers, substitutions, and strings that `bash -c` or `eval` runs. A `gh pr create --dry-run` gets no reminder. Neither does a `gh` call with `--help` or `-h`.
 
 Each harness runs it its own way:
 
-- Claude Code: `hooks/hooks.json` runs it as a `PreToolUse` hook through two handlers, because an `if` holds one permission rule. `if: "Bash(gh pr create*)"` runs the script as it is. `if: "Bash(*pr-create.sh*)"` runs it with `--wrapper`. It answers with `hookSpecificOutput.additionalContext`, and with empty stdout when no reminder applies. Claude Code runs both handlers when one command has both forms, or when a `gh pr create` mentions `pr-create.sh`. So the `--wrapper` run answers only when the command runs a wrapper and the first handler does not run. The script expects the first handler to run only for a subcommand at the start of the line, or after `;`, `&&`, `||`, `|` or a line break, whose text starts `gh pr create`, in a command line with no comment, heredoc, line continuation, substitution, brackets or compound command (`if`, `{ }`, loops). These are the shapes seen in real sessions. For any other shape it reminds from both handlers: two reminders, never none. One such shape is `GH_TOKEN=x gh pr create || bash scripts/pr-create.sh`, because Claude Code strips the `VAR=` before matching. The script keeps no state between the two runs.
-- Antigravity: the root `hooks.json` runs it as a `PreToolUse(run_command)` hook and as a `PreInvocation` hook. Antigravity does not pass `reason` to the model when the decision is `allow`, so the `PreToolUse` call answers a plain `{"decision": "allow"}` and keeps the reminder in a file named after the conversation, under `$PLUGIN_DATA/pending-pr-reminders/` (the temp folder when `PLUGIN_DATA` is unset). Before the model's next call, the `PreInvocation` call sends it once as a system message and deletes the file; it also deletes kept reminders older than a day. When the reminder can't be kept (no `conversationId`, or the folder can't be written), the `PreToolUse` call answers `{"decision": "allow", "reason": ...}` instead.
-- Codex: the hook does not run in Codex. `.codex-plugin/plugin.json` sets `"hooks": {"hooks": {}}` so Codex installs the six skills only and does not load Claude Code's `hooks/hooks.json`. Run `pr-erosion-check` directly before you open a PR.
+- Claude Code: `hooks/hooks.json` runs it before each `Bash` call and before the T3 Code tools. It adds the reminder to the agent's context and never blocks the call. It prints nothing when no reminder applies.
+- Antigravity: the root `hooks.json` runs it before commands and MCP calls. Antigravity shows the hook's text to the model only when the call is denied. The hook therefore denies the first call that opens a PR, with the reminder as the reason, and allows the same call after that. It counts by conversation and commit, so a new commit gets one more denial. When it can't remember the denial, because the call has no `conversationId` or no private folder can be written, it allows the call. A folder that other users can write to is not private.
+- Codex: the hook does not run in Codex. `.codex-plugin/plugin.json` sets `"hooks": {"hooks": {}}` so that Codex does not load Claude Code's hooks. Run `pr-erosion-check` directly before you open a PR.
 
-In Claude Code and Antigravity, each PR takes its base from its own `--base`, `--base=` or `-B`, else origin's default branch (`origin/HEAD`). The values of `gh pr create`'s other options are skipped, so `--body '--base=x'` sets no base. It takes its repo from the last `cd` before it in the same shell (a `cd` inside `( ... )` stays there). After `env -C DIR` or `--chdir` the repo is unknown, so the hook reminds. Text such as `gh pr create` in a found PR command's own arguments (`--title 'Document gh pr create'`) does not count as another PR. The reminder is left out only when every PR the command opens is docs-only: every file its branch changes against its base is a doc file (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`). It keeps the reminder on code-to-doc renames, and shows it whenever git can't tell (also for a base or `cd` that holds `$`). Any error ends the hook with exit 0, so it never fails the command.
+### When a PR gets no reminder
 
-Known gaps:
+A PR gets no reminder when every file that its branch changes is a doc file (`.md`, `.mdx`, `.markdown`, `.txt`, `.rst` or `.adoc`). A rename from a code file to a doc file counts as code. When one call opens several PRs, all of them have to be docs-only.
 
-- A wrapper with another name (`create-pr.sh`, `open-pr.sh`), a shell alias or a function gets no reminder. Name the wrapper `*pr-create.sh`, or have the wrapper's docs ask for `pr-erosion-check`.
-- A wrapper run inside a command string or a substitution (`bash -c 'scripts/pr-create.sh'`, `$(scripts/pr-create.sh)`, backquotes), or after other launchers (`timeout`, `nohup`, `exec`, `command`), gets no reminder. A `gh pr create` in those places still gets one, with an unknown base.
+The hook compares the branch with the PR's own `--base`, or with the default branch of `origin`. It runs Git in the folder that the command runs in, and ignores Git variables such as `GIT_DIR` that it inherits. When it can't tell the folder, the base or the changes, it reminds. It also reminds when the PR can be about something other than the branch in that folder:
+
+- A base or a flag that holds `$`.
+- `gh pr create` with `--repo` or `--head`, or with `GH_REPO` or `GH_HOST` set in front of the command.
+- `gh api` with a `head` field, `--input` or `--hostname`, or with the repository spelled out instead of `{owner}/{repo}`.
+- A T3 Code call with `head` or `environmentId`, or with arguments that the hook can't read.
+
+### Known gaps
+
+- A script with another name (`create-pr.sh`), a shell alias, or a call to a function defined earlier in the session gets no reminder. An inline function body in the same command is scanned even if it is not called. Name the script `*pr-create.sh`, or have its docs ask for `pr-erosion-check`.
+- A PR opened with `gh api graphql` gets no reminder.
+- The hook does not see a `GH_REPO` or `GH_HOST` that an earlier `export` set. It then judges the branch in the folder.
+- A command line that the shell reader can't read, such as one with `env --ch DIR` for `env --chdir DIR`, gets no reminder. Neither does a command that is computed when it runs.
+- The names that Antigravity gives to MCP calls come from its bundled docs. No live MCP call has been checked.
+
+### The program
+
+`hooks/bin/launch.sh` starts the first program that it finds:
+
+1. `ARCH_SKILLS_HOOK_BIN`, the absolute path of an executable file.
+2. `hooks/bin/<os>-<arch>/arch-skills-hook`. This repository commits the one for `linux-x86_64`.
+3. A build in `target/` of a josh-skills checkout.
+4. A program on `PATH`.
+
+Without a program, the hook does nothing and the call goes on. On another platform, run `cargo install --locked --git https://github.com/Bytefloww1013/josh-skills arch-skills-hook`.
+
+On Antigravity, the hook keeps its marks in `$PLUGIN_DATA/pr-reminders/`, or in a private folder below the temp folder. It deletes them after a day.
 
 To turn it off, delete `hooks/hooks.json` (Claude Code) or the root `hooks.json` (Antigravity), or disable the plugin's hooks in your settings.
 
@@ -71,11 +98,13 @@ To turn it off, delete `hooks/hooks.json` (Claude Code) or the root `hooks.json`
 
 Run `bash scripts/verify.sh` from the source checkout. It runs every arch-skills and byte-stack check. The distribution test installs the plugin in Codex when `codex` is on `PATH`, and runs `claude plugin validate` when `claude` is. The Antigravity install test needs `agy` on `PATH`. The install tests use an isolated `HOME`.
 
-One check stays manual: the PR reminder hook in a real Claude Code session. The tests match the `if` rules in `hooks/hooks.json` with `fnmatch`, not with Claude's matcher. In a throwaway repo on a code branch, with a stub `scripts/pr-create.sh` that only echoes, run `claude -p --plugin-dir <josh-skills>/plugins/arch-skills --debug hooks --debug-file hooks.log --allowedTools Bash "Run: bash scripts/pr-create.sh --title t"`. `hooks.log` should show one `pre_pr_reminder.py --wrapper` line ending `provided additionalContext`. With `bash scripts/pr-create.sh --title t || gh pr create --title t`, both handlers run and only the one without `--wrapper` provides it.
+One check stays manual: the hook in a real Claude Code session. In a throwaway repo on a code branch, with a stub `scripts/pr-create.sh` that only echoes, run `claude -p --plugin-dir <josh-skills>/plugins/arch-skills --debug hooks --debug-file hooks.log --allowedTools Bash "Run: bash scripts/pr-create.sh --title t"`. `hooks.log` should show one `launch.sh` line that ends with `provided additionalContext`.
 
 ## Editing
 
-Edit the skills here, in `skills/<name>/`. There is no build step.
+Edit the skills here, in `skills/<name>/`. They have no build step.
+
+The source of the hook is in `crates/arch-skills-hook/`, and it uses `crates/byte-stack-core/`. After a change to either, run `bash scripts/stage-plugin-bins.sh` and commit the new program and `SHA256SUMS`.
 
 When you change `hooks.json` or a file in `hooks/` or `skills/`, set a higher version in the three `plugin.json` files (`.claude-plugin`, `.codex-plugin` and `.antigravity-plugin`). `scripts/verify.sh` fails if the version is not higher than the one on `main`. GitHub does not rerun the checks of an open pull request when `main` moves, so run them again before you merge one. A change to test files (`test_*.py`) alone needs no new version.
 

@@ -2,13 +2,20 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+import test_byte_stack_distribution as byte_stack
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/arch-skills"
+HOOKS = PLUGIN / "hooks"
+PROGRAMS = "bin"  # below HOOKS. The older skill files keep their own names, so the scan starts at the hook
 MARKETPLACE = ROOT / ".agents/plugins/marketplace.json"
 EXPECTED_SKILLS = (
     "architecture-decision-review",
@@ -18,6 +25,36 @@ EXPECTED_SKILLS = (
     "state-machine-audit",
     "user-flow-mapper",
 )
+
+
+def elf_sections(data):
+    """Each section with content in a 64-bit little-endian ELF file, as (name, is code, start, end).
+
+    Any other file, and one whose section table does not fit, gives none.
+    """
+    if data[:6] != b"\x7fELF\x02\x01":
+        return []
+    try:
+        table, = struct.unpack_from("<Q", data, 0x28)
+        size, count, names = struct.unpack_from("<HHH", data, 0x3A)
+        # Name, type, flags, address, offset and size.
+        rows = [struct.unpack_from("<IIQQQQ", data, table + size * number) for number in range(count)]
+        names = rows[names][4]
+        return [(data[names + name:data.index(b"\0", names + name)].decode("ascii", "replace"), bool(flags & 4),
+                 start, start + length)
+                for name, kind, flags, _, start, length in rows if kind != 8]  # 8 is .bss, which has no bytes
+    except (struct.error, IndexError, ValueError):
+        return []
+
+
+def without_code(data):
+    """The file with its machine code blanked. Three letters turn up in instructions by chance."""
+    data = bytearray(data)
+    for _, is_code, start, end in elf_sections(bytes(data)):
+        if is_code:
+            end = min(end, len(data))
+            data[start:end] = bytes(max(end - start, 0))
+    return bytes(data)
 
 
 class ArchSkillsDistributionTests(unittest.TestCase):
@@ -118,6 +155,76 @@ class ArchSkillsDistributionTests(unittest.TestCase):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+    def binary_problems(self, folder):
+        terms = byte_stack.DistributionTests._forbidden_terms()
+
+        def is_real(problem):
+            name, _, kind = problem.rpartition(": ")
+            if kind != "forbidden term":
+                return True
+            runs = byte_stack.TEXT_RUN.findall(without_code((folder / name).read_bytes()))
+            return any(re.search(terms, run.decode("ascii"), re.IGNORECASE) for run in runs)
+
+        with mock.patch.object(byte_stack, "PROGRAMS", PROGRAMS):
+            return [problem for problem in byte_stack.binary_problems(folder, terms) if is_real(problem)]
+
+    def test_the_committed_hook_program_is_clean(self):
+        self.assertTrue((HOOKS / PROGRAMS / "linux-x86_64/arch-skills-hook").is_file())
+        self.assertEqual(self.binary_problems(HOOKS), [])
+
+    def test_the_binary_checks_cover_the_hook_folder(self):
+        program = f"{PROGRAMS}/linux-x86_64/arch-skills-hook"
+        for number, (problem, extra) in enumerate((
+            ("SHA256SUMS does not match the programs", b"\0"),
+            ("home path", b"\0/home/%s/x.rs\0" % b"someone"),
+            ("forbidden term", b"\0opus\0"),
+            ("forbidden term", b"\0sol\0"),
+            ("forbidden term", b"\0Sol\0"),
+            ("forbidden term", b"\0SOL\0"),
+            ("forbidden term", b"\0soL\0"),
+            ("forbidden term", b"\0gpt-soL\0"),
+        )):
+            with self.subTest(extra=extra):
+                copy = self.temp / f"copy-{number}"
+                shutil.copytree(HOOKS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+                with (copy / program).open("ab") as file:
+                    file.write(extra)
+                self.assertIn(problem, [p.rpartition(": ")[2] for p in self.binary_problems(copy)])
+
+    def test_only_machine_code_is_left_out_of_the_term_scan(self):
+        program = f"{PROGRAMS}/linux-x86_64/arch-skills-hook"
+        whole = (HOOKS / program).read_bytes()
+        starts = {name: start for name, _, start, _ in elf_sections(whole)}
+
+        def problems(number, data):
+            copy = self.temp / f"copy-{number}"
+            shutil.copytree(HOOKS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+            (copy / program).write_bytes(data)
+            return [p.rpartition(": ")[2] for p in self.binary_problems(copy)]
+
+        def with_text(section, text):
+            at = starts[section]
+            return whole[:at] + text + whole[at + len(text):]
+
+        cases = [(section, term, with_text(section, b"\0" + term + b"\0"), section != ".text")
+                 for section in (".text", ".rodata", ".data.rel.ro")
+                 for term in (b"sol", b"SOL", b"soL", b"gpt-soL")]
+        cases += [
+            ("no ELF file", b"soL", b"\0soL\0", True),
+            ("cut ELF file", b"soL", with_text(".text", b"\0soL\0")[:-64], True),
+        ]
+        for number, (place, term, data, found) in enumerate(cases):
+            with self.subTest(place=place, term=term):
+                self.assertEqual("forbidden term" in problems(number, data), found)
+        home = with_text(".text", b"\0/home/%s/x.rs\0" % b"someone")
+        self.assertIn("home path", problems("home", home))
+
+    @unittest.skipUnless(shutil.which("readelf"), "readelf unavailable")
+    def test_the_committed_hook_program_is_stripped(self):
+        sections = self.command("readelf", "--sections", "--wide", str(HOOKS / PROGRAMS / "linux-x86_64/arch-skills-hook"))
+        self.assertNotIn(".symtab", sections)
+        self.assertNotIn(".debug_", sections)
 
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI unavailable")
     def test_claude_validate(self):

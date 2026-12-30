@@ -32,6 +32,9 @@ const OPERATION_MARKERS: [&str; 6] = [
     "BISECT_LOG",
 ];
 
+/// The extensions of files that hold only documentation.
+const DOC_EXTENSIONS: [&str; 6] = ["md", "mdx", "markdown", "txt", "rst", "adoc"];
+
 /// The time limit of a call that has none of its own.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -283,6 +286,60 @@ impl Git {
         self.rev_parse(repo, &["--verify", "--quiet", "HEAD"])
     }
 
+    /// Returns the default branch of `origin`, as the last clone or `git remote set-head` saw it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GitError`] when the repository does not know it or Git fails.
+    pub fn default_branch(&self, repo: &Path) -> Result<String, GitError> {
+        let name = self.text(
+            repo,
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        )?;
+        name.strip_prefix("origin/")
+            .filter(|branch| !branch.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| GitError::new(Kind::BadOutput))
+    }
+
+    /// Lists the files that the commits of `HEAD` change since they left `base`. A renamed file is there twice.
+    ///
+    /// `base` is a branch name. The branch of `origin` comes before a local one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GitError`] when `base` is no branch name, when there is no such branch or when Git fails.
+    pub fn changed_files(&self, repo: &Path, base: &str) -> Result<Vec<PathBuf>, GitError> {
+        if base.is_empty() || base.starts_with('-') || base.contains('\0') {
+            return Err(GitError::new(Kind::BadArgument));
+        }
+        let commit = |name: &str| {
+            let name = format!("{name}^{{commit}}");
+            self.rev_parse(repo, &["--verify", "--quiet", &name])
+        };
+        let base = commit(&format!("refs/remotes/origin/{base}")).or_else(|_| commit(base))?;
+        let range = format!("{base}...HEAD");
+        let out = self.ok(
+            repo,
+            &["diff", "--no-renames", "--name-only", "-z", &range, "--"],
+        )?;
+        Ok(split_z(&out))
+    }
+
+    /// Reports whether the commits of `HEAD` change files, and only documentation. Without a `base`, it takes the
+    /// default branch of `origin`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`GitError`] when the base is not known or Git fails.
+    pub fn is_docs_only(&self, repo: &Path, base: Option<&str>) -> Result<bool, GitError> {
+        let files = match base {
+            Some(base) => self.changed_files(repo, base),
+            None => self.changed_files(repo, &self.default_branch(repo)?),
+        }?;
+        Ok(!files.is_empty() && files.iter().all(|file| is_doc(file)))
+    }
+
     /// Returns where Git keeps one of its own files, which differs in a linked worktree.
     ///
     /// # Errors
@@ -482,6 +539,14 @@ fn literal(path: &Path) -> OsString {
     let mut spec = OsString::from(":(top,literal)");
     spec.push(path);
     spec
+}
+
+fn is_doc(file: &Path) -> bool {
+    file.extension().is_some_and(|extension| {
+        DOC_EXTENSIONS
+            .iter()
+            .any(|doc| extension.eq_ignore_ascii_case(doc))
+    })
 }
 
 fn path_of(bytes: &[u8]) -> PathBuf {

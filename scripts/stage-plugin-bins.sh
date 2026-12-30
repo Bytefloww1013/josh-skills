@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Builds the byte-stack programs and puts them into the plugin, with a SHA-256 list.
+# Builds the programs of byte-stack and arch-skills and puts them into the plugins, each with a SHA-256 list.
 #
 # Usage: bash scripts/stage-plugin-bins.sh [--target <triple>]
 #
 # The default target is x86_64-unknown-linux-gnu. That is the only platform a pull request has to commit.
-# The programs go to plugins/byte-stack/skills/bmode/bin/<os>-<arch>/, and bin/SHA256SUMS lists all platforms.
+# The programs go to <os>-<arch>/ below plugins/byte-stack/skills/bmode/bin/ and plugins/arch-skills/hooks/bin/.
+# SHA256SUMS in each of the two folders lists all platforms.
 # The same commit and Rust version give the same bytes, and no path of this machine is in them.
-# Needs cargo, rustc and the target's linker. After it, run python3 tests/test_byte_stack_distribution.py.
+# Needs cargo, rustc and the target's linker. After it, run python3 tests/test_byte_stack_distribution.py
+# and python3 tests/test_arch_skills_distribution.py.
 set -euo pipefail
 
 ROOT=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-BIN="$ROOT/plugins/byte-stack/skills/bmode/bin"
-PROGRAMS=(byte-stack byte-stack-hook)
 target=x86_64-unknown-linux-gnu
 
 fail() {
@@ -63,24 +63,32 @@ export CARGO_ENCODED_RUSTFLAGS
 out="$ROOT/target/stage"
 cargo build --locked --release --workspace --target "$target" --target-dir "$out"
 
-built=()
-for program in "${PROGRAMS[@]}"; do
-	[[ -f $out/$target/release/$program ]] && built+=("$program")
-done
-((${#built[@]})) || fail "the workspace has no byte-stack program yet, so nothing changed"
-
-mkdir -p "$BIN/$platform"
-for program in "${built[@]}"; do
-	# A new file and a rename, so that a running copy keeps its bytes.
-	cp "$out/$target/release/$program" "$BIN/$platform/.$program.new"
-	chmod 755 "$BIN/$platform/.$program.new"
-	mv -f "$BIN/$platform/.$program.new" "$BIN/$platform/$program"
-done
-cd "$BIN"
-# The shell sorts the names before it starts the command, so the locale has to be set for the shell itself.
-(
-	export LC_ALL=C
-	"${sha256[@]}" */byte-stack* >SHA256SUMS.new
-)
-mv -f SHA256SUMS.new SHA256SUMS
-cat SHA256SUMS
+staged=0
+# Puts the programs that the workspace has into a plugin's folder: stage <folder> <program>...
+stage() {
+	local bin=$ROOT/$1 program built=()
+	shift
+	for program in "$@"; do
+		[[ -f $out/$target/release/$program ]] && built+=("$program")
+	done
+	((${#built[@]})) || return 0
+	mkdir -p "$bin/$platform"
+	for program in "${built[@]}"; do
+		# A new file and a rename, so that a running copy keeps its bytes.
+		cp "$out/$target/release/$program" "$bin/$platform/.$program.new"
+		chmod 755 "$bin/$platform/.$program.new"
+		mv -f "$bin/$platform/.$program.new" "$bin/$platform/$program"
+	done
+	# The shell sorts the names before it starts the command, so the locale has to be set for the shell itself.
+	(
+		export LC_ALL=C
+		cd "$bin"
+		"${sha256[@]}" */* >SHA256SUMS.new
+		mv -f SHA256SUMS.new SHA256SUMS
+		cat SHA256SUMS
+	)
+	staged=1
+}
+stage plugins/byte-stack/skills/bmode/bin byte-stack byte-stack-hook
+stage plugins/arch-skills/hooks/bin arch-skills-hook
+((staged)) || fail "the workspace has no program for a plugin, so nothing changed"

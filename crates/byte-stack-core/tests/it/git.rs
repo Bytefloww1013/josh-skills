@@ -232,3 +232,42 @@ fn an_error_repeats_nothing_that_git_printed() {
     assert!(!format!("{error} {}", error.fixed()).contains("SYNTHETICMARKERQX"));
     assert!(error.exit_code().is_some_and(|code| code != 0));
 }
+
+#[test]
+fn a_branch_is_docs_only_when_each_changed_file_is() {
+    let (repo, outer) = (repo(), repo());
+    let at = repo.path();
+    // An outer hook's variables point at another repository.
+    let mut polluted = env();
+    for name in GIT_ENV_DROP {
+        polluted.insert(name.into(), outer.path().join(".git").into());
+    }
+    let native = Git::new(Runner::native(), &polluted);
+    native.default_branch(at).unwrap_err();
+    native.is_docs_only(at, None).unwrap_err();
+
+    git(at, &["checkout", "-q", "-b", "topic"]);
+    assert!(!native.is_docs_only(at, Some("main")).unwrap());
+    repo.write("docs/new\nline.MD", "x\n");
+    git(at, &["add", "-A"]);
+    git(at, &["commit", "-q", "-m", "docs"]);
+    assert_eq!(
+        native.changed_files(at, "main").unwrap(),
+        [PathBuf::from("docs/new\nline.MD")]
+    );
+    assert!(native.is_docs_only(at, Some("main")).unwrap());
+
+    git(at, &["update-ref", "refs/remotes/origin/main", "main"]);
+    let head = "refs/remotes/origin/HEAD";
+    git(at, &["symbolic-ref", head, "refs/remotes/origin/main"]);
+    assert_eq!(native.default_branch(at).unwrap(), "main");
+    assert!(native.is_docs_only(at, None).unwrap());
+
+    // A rename from code to a document still removes code.
+    git(at, &["mv", "a file", "a.md"]);
+    git(at, &["commit", "-q", "-m", "rename"]);
+    assert!(!native.is_docs_only(at, Some("main")).unwrap());
+    for base in ["", "--output=x", "no-such-branch"] {
+        assert!(native.changed_files(at, base).is_err(), "{base}");
+    }
+}

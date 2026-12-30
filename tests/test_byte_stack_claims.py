@@ -516,6 +516,18 @@ class GhFormTests(Fixture):
             with self.subTest(command=command):
                 self.assertIn("1.2.3", self.hook(command) or "")
 
+    def test_help_is_no_post(self):
+        for command in ("gh pr create --help", "gh pr create -h", "gh pr create --title Example --body 'Uses 1.2.3' -h"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command))
+        for command in ("gh pr create --body 'Uses 1.2.3' --title --help",
+                        "gh pr create --title 'Uses 1.2.3' --body -h",
+                        "gh pr create --title Example --body 'Uses 1.2.3' -- --help",
+                        "gh pr create --title Example --body 'Uses 1.2.3' --help=false",
+                        "gh pr create --title Example --body 'Uses 1.2.3' $FLAGS --help"):
+            with self.subTest(command=command):
+                self.assertTrue(self.hook(command))
+
     def test_bundled_value_flag_before_dry_run_is_a_post(self):
         body = self.post("Uses 1.2.3.\n", name="bundle.md")
         for command, says in (("gh pr create -dl --dry-run --title Example --body 'Uses 1.2.3'", "1.2.3"),

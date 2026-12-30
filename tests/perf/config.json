@@ -207,7 +207,7 @@
       "group": "HOOK_LIFECYCLE",
       "runs": 200,
       "warmup": 2,
-      "script": "{repo}/plugins/arch-skills/hooks/pre_pr_reminder.py",
+      "script": "{repo}/plugins/arch-skills/hooks/bin/launch.sh",
       "args": [],
       "cwd": "{project}",
       "stdin": "{events_dir}/pre_pr_reminder.json",

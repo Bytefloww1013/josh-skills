@@ -3,7 +3,7 @@
 use std::io::{Error, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 
-use byte_stack_core::hook::{Event, HookInput, HookOutput, Host, render};
+use byte_stack_core::hook::{Event, HookInput, HookOutput, Host, McpArgs, render};
 use byte_stack_core::proc::{EnvMap, finish};
 use serde_json::{Value, json};
 
@@ -223,5 +223,78 @@ fn the_plugin_folder_comes_from_the_host_or_the_launcher() {
             let input = HookInput::parse(input, &env).expect("an object");
             assert_eq!(input.plugin_root, expected.map(Into::into), "{vars:?}");
         }
+    }
+}
+
+#[test]
+fn an_mcp_tool_is_found_behind_the_tools_that_call_it() {
+    let base = |name: &str, args: Value| {
+        let event = json!({"toolCall": {"name": name, "args": args}});
+        let McpArgs::Known(args) = read(&event).mcp_tool_args("pull_request_create")? else {
+            return Some("unreadable".to_owned());
+        };
+        Some(
+            args.get("base")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+    let args = json!({"base": "dev"});
+    let inner = json!({"name": "pull_request_create", "arguments": args});
+    for (name, args) in [
+        ("pull_request_create", args.clone()),
+        ("mcp__t3-code__pull_request_create", args.clone()),
+        ("tool_call", inner.clone()),
+        (
+            "mcp__t3-code__tool_call",
+            json!({"toolName": "pull_request_create", "args": args.to_string()}),
+        ),
+        (
+            "call_mcp_tool",
+            json!({"ServerName": "t3-code", "ToolName": "tool_call", "Arguments": inner}),
+        ),
+    ] {
+        assert_eq!(
+            base(name, args.clone()).as_deref(),
+            Some("dev"),
+            "{name} {args}"
+        );
+    }
+    for (args, expected) in [
+        (json!({}), ""),
+        (json!({"arguments": null}), ""),
+        (json!({"arguments": null, "args": args}), "dev"),
+        (json!({"arguments": "not-json"}), "unreadable"),
+        (json!({"arguments": "[]"}), "unreadable"),
+        (json!({"arguments": ["base"]}), "unreadable"),
+        (json!({"arguments": "not-json", "args": args}), "unreadable"),
+    ] {
+        let mut call = args;
+        call["name"] = "pull_request_create".into();
+        assert_eq!(
+            base("tool_call", call.clone()).as_deref(),
+            Some(expected),
+            "{call}"
+        );
+    }
+    let mut endless = json!({});
+    for _ in 0..50 {
+        endless = json!({"name": "tool_call", "arguments": endless});
+    }
+    for (name, args) in [
+        ("pull_request_read", json!({"name": "pull_request_create"})),
+        ("mypull_request_create", json!({})),
+        (
+            "tool_call",
+            json!({"name": "comment", "arguments": {"body": "pull_request_create"}}),
+        ),
+        (
+            "tool_call",
+            json!({"arguments": {"name": "pull_request_create"}}),
+        ),
+        ("tool_call", endless),
+    ] {
+        assert_eq!(base(name, args), None, "{name}");
     }
 }

@@ -13,6 +13,14 @@ pub struct GhPost {
     pub body: Option<Arg>,
     /// The `--body-file` value.
     pub body_file: Option<Arg>,
+    /// The `--base` value of `gh pr create` or `gh pr edit`.
+    pub base: Option<Arg>,
+    /// The `--repo` value, also when it comes before the command, as in `gh pr --repo o/r create`.
+    pub repo: Option<Arg>,
+    /// The `--head` value of `gh pr create`.
+    pub head: Option<Arg>,
+    /// Whether `--help` or `-h` makes the call print its help only. An unknown flag clears it, as for `dry_run`.
+    pub help: bool,
     /// Whether `gh pr create --dry-run` only prints the post. An unknown flag clears it, because the flag can take
     /// `--dry-run` as its value.
     pub dry_run: bool,
@@ -23,10 +31,10 @@ pub struct GhPost {
 }
 
 impl GhPost {
-    /// Reports whether the call can post. A `--dry-run` counts only when every word is read.
+    /// Reports whether the call can post. A `--dry-run` or a `--help` counts only when every word is read.
     #[must_use]
     pub const fn posts(&self) -> bool {
-        !self.dry_run || self.unsure
+        !(self.dry_run || self.help) || self.unsure
     }
 }
 
@@ -41,16 +49,12 @@ const POSTS: [(&str, &str, &str); 9] = [
     ("pr", "edit", "pr edit"),
     ("pr", "review", "pr review"),
 ];
-/// The options of every post that take the next word, other than the title and body.
+/// The names of [`Field::Repo`], which can also come before the command.
 const REPO: [&str; 2] = ["-R", "--repo"];
-/// The options of `create` that take the next word, other than the title and body.
-const CREATE_VALUES: [&str; 17] = [
+/// The options of `create` that take the next word, other than those in [`FIELDS`].
+const CREATE_VALUES: [&str; 13] = [
     "-a",
     "--assignee",
-    "-B",
-    "--base",
-    "-H",
-    "--head",
     "-l",
     "--label",
     "-m",
@@ -63,14 +67,12 @@ const CREATE_VALUES: [&str; 17] = [
     "-T",
     "--template",
 ];
-/// The options of `edit` that take the next word, other than the title and body.
-const EDIT_VALUES: [&str; 12] = [
+/// The options of `edit` that take the next word, other than those in [`FIELDS`].
+const EDIT_VALUES: [&str; 10] = [
     "--add-assignee",
     "--add-label",
     "--add-project",
     "--add-reviewer",
-    "-B",
-    "--base",
     "-m",
     "--milestone",
     "--remove-assignee",
@@ -78,20 +80,26 @@ const EDIT_VALUES: [&str; 12] = [
     "--remove-project",
     "--remove-reviewer",
 ];
-/// The short `gh pr create` flags without a value: `--draft`, `--fill`, `--web`.
-const SWITCHES: &str = "dfw";
+/// The short `gh pr create` flags without a value: `--draft`, `--fill`, `--help`, `--web`.
+const SWITCHES: &str = "dfhw";
 
 #[derive(Clone, Copy)]
 enum Field {
     Title,
     Body,
     BodyFile,
+    Base,
+    Repo,
+    Head,
 }
 
-const FIELDS: [(&str, char, Field); 3] = [
+const FIELDS: [(&str, char, Field); 6] = [
     ("--title", 't', Field::Title),
     ("--body", 'b', Field::Body),
     ("--body-file", 'F', Field::BodyFile),
+    ("--base", 'B', Field::Base),
+    ("--repo", 'R', Field::Repo),
+    ("--head", 'H', Field::Head),
 ];
 
 fn short_field(letter: char) -> Option<Field> {
@@ -99,6 +107,11 @@ fn short_field(letter: char) -> Option<Field> {
         .iter()
         .find(|(_, short, _)| *short == letter)
         .map(|&(_, _, field)| field)
+}
+
+/// Reads the value of a flag that is on or off. The flag alone means on.
+fn is_on(value: &str) -> bool {
+    matches!(value, "" | "=true" | "=1" | "=t" | "=T" | "=TRUE" | "=True")
 }
 
 /// Reads the arguments after `gh`. Returns `None` when the call is no post.
@@ -115,23 +128,27 @@ fn short_field(letter: char) -> Option<Field> {
 /// ```
 #[must_use]
 pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
-    let (command, rest, splits) = command_words(args);
+    let head = command_words(args);
     let &(_, _, command) = POSTS
         .iter()
-        .find(|&&(group, verb, _)| command == [group, verb])?;
+        .find(|&&(group, verb, _)| head.command == [group, verb])?;
     let mut post = GhPost {
         command,
         title: None,
         body: None,
         body_file: None,
+        base: None,
+        repo: head.repo,
+        head: None,
+        help: head.help,
         dry_run: false,
         computed_target: None,
-        unsure: splits,
+        unsure: head.unsure,
     };
     let creates = command == "pr create";
     let mut targets: Vec<&Arg> = Vec::new();
-    let mut has_unknown = false;
-    let mut words = rest.iter().copied();
+    let mut has_unknown = head.has_unknown;
+    let mut words = head.rest.into_iter();
     while let Some(word) = words.next() {
         let text = word.text.as_str();
         let is_flag = text.starts_with('-') && text != "-";
@@ -154,8 +171,9 @@ pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
         }
         if let Some(value) = text.strip_prefix("--dry-run") {
             // The last one wins, as in gh.
-            post.dry_run =
-                creates && matches!(value, "" | "=true" | "=1" | "=t" | "=T" | "=TRUE" | "=True");
+            post.dry_run = creates && is_on(value);
+        } else if let Some(value) = text.strip_prefix("--help") {
+            post.help = is_on(value);
         } else if text.starts_with("--") {
             let (name, attached) = match text.split_once('=') {
                 Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
@@ -172,6 +190,7 @@ pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
         }
     }
     post.dry_run &= !has_unknown;
+    post.help &= !has_unknown;
     if let Some(target) = targets.iter().find(|word| word.kind != ArgKind::Literal) {
         // One quoted word names what the call is about. A new post has no such word, and a second one can be a flag.
         if targets.len() == 1 && !command.ends_with("create") {
@@ -191,6 +210,9 @@ impl GhPost {
             Field::Title => &mut self.title,
             Field::Body => &mut self.body,
             Field::BodyFile => &mut self.body_file,
+            Field::Base => &mut self.base,
+            Field::Repo => &mut self.repo,
+            Field::Head => &mut self.head,
         } = Some(value);
     }
 
@@ -200,7 +222,7 @@ impl GhPost {
     }
 
     /// Reads one word of short flags, such as `-dt`. The first flag with a value takes the rest or the next word.
-    /// Returns false for an unknown flag of `gh pr create`.
+    /// Returns false for an unknown flag of `gh pr create`, and for a switch with a value, such as `-h=false`.
     fn short_flags<'a>(
         &mut self,
         word: &Arg,
@@ -224,40 +246,84 @@ impl GhPost {
                 }
                 return true;
             }
-            if creates && !SWITCHES.contains(letter) {
+            if letter == '=' || (creates && !SWITCHES.contains(letter)) {
                 return false;
             }
+            self.help |= letter == 'h';
         }
         true
     }
 }
 
-/// Reports an option that takes the next word, other than the title and body.
+/// Reports an option that takes the next word, other than those in [`FIELDS`].
 fn takes_value(command: &str, option: &str) -> bool {
     let own: &[&str] = match command {
         "issue create" | "pr create" => &CREATE_VALUES,
         "issue edit" | "pr edit" => &EDIT_VALUES,
         _ => &[],
     };
-    REPO.contains(&option) || own.contains(&option)
+    own.contains(&option)
 }
 
-/// Splits the first two plain words from the rest. The last part tells whether a word before them can hold more flags.
-fn command_words(args: &[Arg]) -> (Vec<&str>, Vec<&Arg>, bool) {
+struct CommandHead<'a> {
+    command: Vec<&'a str>,
+    repo: Option<Arg>,
+    rest: Vec<&'a Arg>,
+    help: bool,
+    unsure: bool,
+    has_unknown: bool,
+}
+
+/// Splits the first two plain words, and any `--repo` or `--help` flags before the second one, from the rest.
+fn command_words(args: &[Arg]) -> CommandHead<'_> {
     let mut command = Vec::new();
-    let mut splits = false;
+    let mut repo = None;
+    let mut help = false;
+    let mut unsure = false;
+    let mut has_unknown = false;
     let mut words = args.iter();
     while command.len() < 2
         && let Some(word) = words.next()
     {
-        splits |= word.splits;
+        unsure |= word.splits;
+        if word.text == "--" {
+            break;
+        }
         if REPO.contains(&word.text.as_str()) {
-            splits |= words.next().is_some_and(|value| value.splits);
-        } else if !word.text.starts_with('-') {
+            repo = words.next().cloned();
+            unsure |= repo.as_ref().is_some_and(|value| value.splits);
+        } else if let Some(value) = attached_repo(&word.text) {
+            repo = Some(word.after(word.text.len() - value.len()));
+        } else if word.text.starts_with('-') && word.text != "-" {
+            if word.kind != ArgKind::Literal {
+                unsure = true;
+            } else if let Some(value) = word.text.strip_prefix("--help") {
+                help = is_on(value);
+            } else if word.text == "-h" {
+                help = true;
+            } else {
+                has_unknown = true;
+            }
+        } else {
             command.push(word.known().unwrap_or_default());
         }
     }
-    (command, words.collect(), splits)
+    CommandHead {
+        command,
+        repo,
+        rest: words.collect(),
+        help,
+        unsure,
+        has_unknown,
+    }
+}
+
+/// Returns the value in `--repo=o/r`, `-R=o/r` or `-Ro/r`.
+fn attached_repo(text: &str) -> Option<&str> {
+    text.strip_prefix("--repo=").or_else(|| {
+        let value = text.strip_prefix("-R")?;
+        Some(value.strip_prefix('=').unwrap_or(value))
+    })
 }
 
 /// A `gh api` call.
@@ -271,6 +337,10 @@ pub struct GhApiCommand {
     pub fields: Vec<Arg>,
     /// The `--input` value.
     pub input: Option<Arg>,
+    /// The `--hostname` value.
+    pub hostname: Option<Arg>,
+    /// Whether `--help` or `-h` makes the call print its help only.
+    pub help: bool,
     /// Whether a word can't be read, so that the call may hold another flag.
     pub unsure: bool,
 }
@@ -306,6 +376,70 @@ impl GhApiCommand {
             None => !self.fields.is_empty() || self.input.is_some(),
         }
     }
+
+    /// Reports a call that surely opens a pull request: a `POST` to `repos/<owner>/<repo>/pulls`.
+    ///
+    /// The owner and the repository can be computed. A computed method, or an endpoint that is one variable, gives
+    /// `false`. So does a call that only prints its help, when every word is read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use byte_stack_core::shell::{Arg, parse_gh_api};
+    ///
+    /// let creates = |args: &[&str]| {
+    ///     let args: Vec<Arg> = args.iter().copied().map(Arg::literal).collect();
+    ///     parse_gh_api(&args).is_some_and(|call| call.creates_pull_request())
+    /// };
+    /// assert!(creates(&["api", "repos/o/r/pulls", "-f", "title=x"]));
+    /// assert!(!creates(&["api", "repos/o/r/pulls"]));
+    /// ```
+    #[must_use]
+    pub fn creates_pull_request(&self) -> bool {
+        if self.help && !self.unsure {
+            return false;
+        }
+        let posts = match &self.method {
+            Some(method) => method
+                .known()
+                .is_some_and(|name| name.eq_ignore_ascii_case("POST")),
+            None => !self.fields.is_empty() || self.input.is_some(),
+        };
+        posts && self.endpoint.as_ref().is_some_and(is_pulls)
+    }
+
+    /// Returns the last value of a field, such as `base`.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<Arg> {
+        self.fields.iter().rev().find_map(|field| {
+            let value = field.text.strip_prefix(name)?.strip_prefix('=')?;
+            Some(field.after(field.text.len() - value.len()))
+        })
+    }
+}
+
+/// Reports the endpoint that lists the pull requests of a repository, and opens one on a `POST`.
+fn is_pulls(endpoint: &Arg) -> bool {
+    let text = endpoint.text.as_str();
+    let path = match text.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        None => text,
+    };
+    // GitHub Enterprise has its API below `/api/v3`.
+    let path = path.trim_start_matches('/');
+    let path = path.strip_prefix("api/v3/").unwrap_or(path);
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let Some(repo) = path
+        .trim_end_matches('/')
+        .strip_suffix("/pulls")
+        .and_then(|path| path.strip_prefix("repos/"))
+    else {
+        return false;
+    };
+    // One variable or substitution can hold both the owner and the name.
+    let parts = repo.split('/').collect::<Vec<_>>();
+    parts.iter().all(|part| !part.is_empty())
+        && (parts.len() == 2 || (endpoint.known().is_none() && repo.contains(['$', '`'])))
 }
 
 /// Reports a field that is a GraphQL query, or whose name only the shell knows.
@@ -334,7 +468,7 @@ const API_VALUES: [&str; 11] = [
     "--cache",
     "--hostname",
 ];
-const API_SWITCHES: [&str; 7] = [
+const API_SWITCHES: [&str; 8] = [
     "-i",
     "--include",
     "--paginate",
@@ -342,6 +476,7 @@ const API_SWITCHES: [&str; 7] = [
     "--slurp",
     "--verbose",
     "--help",
+    "-h",
 ];
 
 /// Reads the arguments after `gh`. Returns `None` when the call is no `gh api`.
@@ -356,16 +491,29 @@ const API_SWITCHES: [&str; 7] = [
 /// ```
 #[must_use]
 pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
-    let at = args.iter().position(|word| !word.text.starts_with('-'))?;
-    if args[at].known() != Some("api") {
+    let mut call = GhApiCommand::default();
+    let mut words = args.iter();
+    let mut found_api = false;
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if !text.starts_with('-') || text == "-" {
+            if word.known() != Some("api") {
+                return None;
+            }
+            found_api = true;
+            break;
+        }
+        if text == "--" {
+            call.unsure = true;
+            continue;
+        }
+        // The value of a computed word can hold more flags.
+        call.unsure |= word.known().is_none();
+        call.parse_flag(word, &mut words);
+    }
+    if !found_api {
         return None;
     }
-    let mut call = GhApiCommand {
-        // A computed flag before `api` can hold anything.
-        unsure: args[..at].iter().any(|word| word.known().is_none()),
-        ..GhApiCommand::default()
-    };
-    let mut words = args[at + 1..].iter();
     let mut in_flags = true;
     while let Some(word) = words.next() {
         let text = word.text.as_str();
@@ -382,21 +530,28 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
         } else {
             // The value of a computed word can hold more flags.
             call.unsure |= word.known().is_none();
-            if text.starts_with("--") {
-                let (name, attached) = match text.split_once('=') {
-                    Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
-                    None => (text, None),
-                };
-                call.flag(name, attached, &mut words);
-            } else {
-                call.short_flags(word, &mut words);
-            }
+            call.parse_flag(word, &mut words);
         }
     }
+    call.help &= !call.unsure;
     Some(call)
 }
 
 impl GhApiCommand {
+    /// Parses one flag token (`--name`, `--name=value`, or short flags).
+    fn parse_flag<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) {
+        let text = word.text.as_str();
+        if text.starts_with("--") {
+            let (name, attached) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
+                None => (text, None),
+            };
+            self.flag(name, attached, words);
+        } else {
+            self.short_flags(word, words);
+        }
+    }
+
     /// Reads one flag, and its value when it takes one.
     fn flag<'a>(
         &mut self,
@@ -406,19 +561,27 @@ impl GhApiCommand {
     ) {
         let is_method = API_METHOD.contains(&name);
         let is_field = API_FIELDS.contains(&name);
+        if name == "--help" {
+            self.help = attached.is_none_or(|value| is_on(&format!("={}", value.text)));
+            return;
+        }
+        // `-h=false` leaves a `=` for the next round, which makes the call unsure.
+        self.help |= name == "-h";
         if !is_method && !is_field && !API_VALUES.contains(&name) {
             self.unsure |= !API_SWITCHES.contains(&name);
             return;
         }
         let value = attached.or_else(|| words.next().cloned());
-        // Without quotes, the value can hold more flags.
-        self.unsure |= value.as_ref().is_some_and(|value| value.splits);
+        // A missing or splitting value can hide or add flags.
+        self.unsure |= value.as_ref().is_none_or(|value| value.splits);
         if is_method {
             self.method = value;
         } else if is_field {
             self.fields.extend(value);
         } else if name == "--input" {
             self.input = value;
+        } else if name == "--hostname" {
+            self.hostname = value;
         }
     }
 
