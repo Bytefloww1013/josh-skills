@@ -213,13 +213,13 @@ impl Gate<'_> {
         if is_graphql || (!is_known && has_query()) {
             return self.graphql(at, command, call);
         }
-        if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
-            return Ok(());
-        }
         if call.unsure {
             return refused(
                 "a part of the call is computed by the shell, so the hook can't read it",
             );
+        }
+        if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
+            return Ok(());
         }
         if let Some(input) = &call.input {
             self.request(at, command, input)?;

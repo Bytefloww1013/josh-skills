@@ -618,6 +618,7 @@ impl Reader {
                 self.repeat(tokens, scope, input, false);
             }
             "[[" => {
+                let first = self.out.commands.len();
                 // `&&`, `||`, `(` and `<` inside a test are no shell operators.
                 for token in tokens.by_ref() {
                     if let Token::Word(word) = token {
@@ -627,6 +628,7 @@ impl Reader {
                         }
                     }
                 }
+                self.block_redirects(first, tokens, scope);
             }
             "case" => {
                 tokens.next();

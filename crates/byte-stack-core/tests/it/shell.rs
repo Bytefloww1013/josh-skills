@@ -1086,3 +1086,15 @@ fn a_gh_post_tells_its_computed_target_from_other_words() {
         assert!(post.unsure && post.computed_target.is_none(), "{cmd}");
     }
 }
+
+#[test]
+fn double_bracket_redirections_stay_in_their_stage() {
+    assert_eq!(read("[[ 1 == 1 ]]").commands.len(), 0);
+    assert_eq!(writes("[[ 1 == 1 ]] > x"), ["/work/x"]);
+    let piped = read("a | [[ 1 == 1 ]] > x");
+    assert_eq!(piped.commands.len(), 2);
+    assert!(piped.may_overlap(0, 1));
+    let seq = read("a; [[ 1 == 1 ]] > x");
+    assert_eq!(seq.commands.len(), 2);
+    assert!(!seq.may_overlap(0, 1));
+}

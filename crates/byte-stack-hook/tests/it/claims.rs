@@ -599,3 +599,34 @@ fn a_refused_command_runs_no_check() {
         "{denial}"
     );
 }
+
+#[test]
+fn unquoted_gh_api_options_on_non_discussion_endpoints_are_refused() {
+    let desk = Desk::new();
+    desk.refuses(
+        "computed by the shell",
+        &[
+            "gh api -H $HDR user",
+            "gh api -X GET -H $HDR user",
+            "gh api -X $METHOD user",
+            "gh api -q $QUERY user",
+            "gh api --header=$HDR user",
+            "gh api -H $HDR repos/o/r/labels",
+        ],
+    );
+    desk.allows(&[
+        "gh api -H \"$AUTH\" user",
+        "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/v2.1.0 -f sha=\"$SHA\"",
+        "gh api repos/o/r/labels -f name=\"$NAME\"",
+    ]);
+}
+
+#[test]
+fn piped_double_bracket_redirection_is_caught_as_a_concurrent_write() {
+    let desk = Desk::with_claims();
+    desk.refuses(
+        "the same command can still change the body",
+        &["gh pr comment 3 --body-file {B} | [[ 1 == 1 ]] > {B}"],
+    );
+    desk.allows(&["gh pr comment 3 --body-file {B}; [[ 1 == 1 ]] > {B}"]);
+}
