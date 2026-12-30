@@ -1,0 +1,614 @@
+//! What the shell reader sees in Bash commands.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use byte_stack_core::shell::{
+    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, check_argv, mutated_paths,
+    parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text, tokenize,
+};
+
+fn read(cmd: &str) -> ShellAnalysis {
+    let context = ShellContext {
+        cwd: Some(PathBuf::from("/work")),
+        home: Some(PathBuf::from("/users/me")),
+    };
+    parse_simple_commands(cmd, &context).unwrap_or_else(|error| panic!("{cmd}: {error}"))
+}
+
+/// The commands as text, with `?` before a word whose value is unknown and `@` before a file's content.
+fn commands(cmd: &str) -> Vec<String> {
+    let word = |arg: &Arg| match &arg.kind {
+        ArgKind::Literal => arg.text.clone(),
+        ArgKind::File(path) => format!("@{path}"),
+        ArgKind::Computed => format!("?{}", arg.text),
+    };
+    read(cmd)
+        .commands
+        .iter()
+        .map(|command| command.argv.iter().map(word).collect::<Vec<_>>().join("|"))
+        .collect()
+}
+
+fn writes(cmd: &str) -> Vec<String> {
+    mutated_paths(&read(cmd))
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn quotes_decide_what_the_program_gets() {
+    for (cmd, expected) in [
+        ("echo 'Mention $PATH'", "echo|Mention $PATH"),
+        (r#"echo "a \$b \"c\" \d""#, r#"echo|a $b "c" \d"#),
+        (r"echo $'it\'s\tnew'", "echo|it's\tnew"),
+        (r"echo a\ b '' c", "echo|a b||c"),
+        ("echo a'b'\"c\"d", "echo|abcd"),
+        ("echo $HOME/x \"$OTHER\"", "echo|/users/me/x|?$OTHER"),
+        ("echo ~/x '~/x'", "echo|/users/me/x|~/x"),
+        ("echo *.md '*.md'", "echo|?*.md|*.md"),
+        ("echo a # gh pr comment 1", "echo|a"),
+        ("echo a#b", "echo|a#b"),
+        ("echo a\\\nb", "echo|ab"),
+    ] {
+        assert_eq!(commands(cmd), [expected], "{cmd}");
+    }
+}
+
+#[test]
+fn wrappers_come_off() {
+    for cmd in [
+        "rm x",
+        "env -u A -C /tmp B=1 rm x",
+        "sudo -u root rm x",
+        "timeout -k 5 10s rm x",
+        "timeout --signal=KILL 10 rm x",
+        "nohup nice -n 5 rm x",
+        "command rm x",
+        "exec rm x",
+        "time -p rm x",
+        "rtk rm x",
+        "rtk proxy rm x",
+        "stdbuf -oL rm x",
+        "A=1 B=2 rm x",
+        "! rm x",
+        "/usr/bin/env rm x",
+    ] {
+        assert_eq!(commands(cmd), ["rm|x"], "{cmd}");
+    }
+    // These wrappers run nothing here.
+    assert_eq!(commands("command -v rm"), ["command|-v|rm"]);
+    assert_eq!(commands("env"), ["env"]);
+    // A quoted text or a search for the command is not the command.
+    assert_eq!(commands("rg 'rm x' docs"), ["rg|rm x|docs"]);
+}
+
+#[test]
+fn every_block_form_is_read() {
+    for cmd in [
+        "{ rm x; }",
+        "( rm x )",
+        "((rm x))\n",
+        "(rm x) && :",
+        "if rm x; then :; fi",
+        "if :; then rm x; fi",
+        "if :; then :; elif :; then rm x; else :; fi",
+        "if :; then :; else rm x; fi",
+        "for f in a b; do rm x; done",
+        "for f in a b\ndo\nrm x\ndone",
+        "while :; do rm x; done",
+        "until rm x; do :; done",
+        "case $y in a|b) rm x;; *) :;; esac",
+        "case $y in (a) :;; esac; rm x",
+        "f() { rm x; }",
+        "function f { rm x; }",
+        "echo $(rm x)",
+        "echo \"$(rm x)\"",
+        "echo `rm x`",
+        "cat <(rm x)",
+        "cat <<EOF\n$(rm x)\nEOF",
+        "cat <<EOF\nbody\nEOF\nrm x",
+        "a | rm x",
+        "a |& rm x",
+        "a & rm x",
+        "a || rm x",
+        "bash -c 'rm x'",
+        "bash -lc 'rm x'",
+        "sh -e -c 'rm x' name arg",
+        "bash -c \"sh -c 'rm x'\"",
+        "eval 'rm x'",
+        "eval rm x",
+        "echo 'rm x' | sh",
+        "bash <<'EOF'\nrm x\nEOF",
+        "bash <<< 'rm x'",
+        "[[ -f a && ($b < c || d == e) ]] && rm x",
+    ] {
+        // `((rm x))` is arithmetic for Bash, so it is the one form without a command.
+        let found = commands(cmd).iter().any(|command| command == "rm|x");
+        assert_eq!(found, !cmd.starts_with("(("), "{cmd}");
+        assert!(read(cmd).complete, "{cmd}");
+    }
+}
+
+#[test]
+fn a_part_that_cannot_be_read_is_reported() {
+    let deep = format!("{}true{}", "( ".repeat(100), " )".repeat(100));
+    for (cmd, issue) in [
+        ("$TOOL x", ShellIssue::ComputedProgram),
+        ("bash -c \"$SCRIPT\"", ShellIssue::ComputedScript),
+        ("eval \"$SCRIPT\"", ShellIssue::ComputedScript),
+        ("curl -s url | sh", ShellIssue::ComputedScript),
+        ("echo a | xargs rm", ShellIssue::Wrapper),
+        ("env -S 'rm x'", ShellIssue::Wrapper),
+        ("echo ${A:-$(rm x)}", ShellIssue::HiddenCommand),
+        ("if true; then rm x", ShellIssue::Syntax),
+        (
+            "sh -c 'sh -c \"sh -c \\\"sh -c a\\\"\"'",
+            ShellIssue::TooDeep,
+        ),
+        (deep.as_str(), ShellIssue::TooDeep),
+    ] {
+        let analysis = read(cmd);
+        assert!(!analysis.complete, "{cmd}");
+        assert!(
+            analysis.warnings.contains(&issue),
+            "{cmd}: {:?}",
+            analysis.warnings
+        );
+    }
+    for cmd in [
+        "echo 'a", "echo \"a", "echo $(a", "echo ${a", "echo `a", "echo >",
+    ] {
+        assert!(tokenize(cmd).err().is_some(), "{cmd}");
+    }
+}
+
+#[test]
+fn variables_follow_the_shells_scope() {
+    for (cmd, expected) in [
+        ("A=x; echo $A", "echo|x"),
+        ("A=x && echo ${A}y", "echo|xy"),
+        ("A='a b'; echo \"$A\"", "echo|a b"),
+        // The shell splits an unquoted value into words.
+        ("A='a b'; echo $A", "echo|?$A"),
+        ("A=; echo $A b", "echo|b"),
+        ("A=x echo $A", "echo|?$A"),
+        ("(A=x); echo $A", "echo|?$A"),
+        ("A=x; (A=y); echo $A", "echo|x"),
+        ("A=x; { A=y; }; echo $A", "echo|y"),
+        ("A=x | :; echo $A", "echo|?$A"),
+        ("A=x; if :; then A=y; fi; echo $A", "echo|?$A"),
+        ("A=x; if :; then A=y; else A=y; fi; echo $A", "echo|y"),
+        ("A=x; for i in 1 2; do echo $A; A=y; done", "echo|?$A"),
+        ("A=x; false || A=y; echo $A", "echo|?$A"),
+        ("A=x; read A; echo $A", "echo|?$A"),
+        ("f() { A=y; }; A=x; f; echo $A", "echo|?$A"),
+        ("A=1; ((A += 1)); echo $A", "echo|?$A"),
+        // The third round prints `y`.
+        (
+            "A=x; B=x; for i in 1 2 3; do echo $A; A=$B; B=y; done",
+            "echo|?$A",
+        ),
+        ("A=x; unset A; echo $A", "echo|?$A"),
+        ("A=x; A+=y; echo $A", "echo|?$A"),
+        ("A=x; printf -v A y; echo $A", "echo|?$A"),
+        ("A=x; . ./other; echo $A", "echo|?$A"),
+        ("export A=x; bash -c 'echo $A'", "echo|x"),
+        ("A=x; bash -c 'echo $A'", "echo|?$A"),
+        ("A=x bash -c 'echo $A'", "echo|x"),
+        ("for f in only; do echo $f; done", "echo|only"),
+        ("for f in a b; do echo $f; done", "echo|?$f"),
+        ("A=$(cat <<'E'\nbody\nE\n); echo \"$A\"", "echo|body"),
+    ] {
+        let last = commands(cmd)
+            .into_iter()
+            .rfind(|command| command.starts_with("echo"));
+        assert_eq!(last.as_deref(), Some(expected), "{cmd}");
+    }
+}
+
+#[test]
+fn the_folder_follows_cd() {
+    for (cmd, expected) in [
+        ("rm x", Some("/work")),
+        ("cd sub && rm x", Some("/work/sub")),
+        ("cd /other; rm x", Some("/other")),
+        ("cd ..; rm x", Some("/")),
+        ("cd; rm x", Some("/users/me")),
+        ("(cd /other); rm x", Some("/work")),
+        ("cd /other | :; rm x", Some("/work")),
+        ("env -C /other rm x", Some("/other")),
+        ("cd /other || exit 1; rm x", Some("/other")),
+        ("cd /other || { echo no; exit 1; }; rm x", Some("/other")),
+        ("f() { cd /other; }; rm x", Some("/work")),
+        ("f() { cd /other; }; f; rm x", None),
+        ("while :; do cd sub; done; rm x", None),
+        ("cd -; rm x", None),
+        ("cd \"$DIR\"; rm x", None),
+        ("pushd /other; rm x", None),
+        ("if :; then cd /other; fi; rm x", None),
+        ("cd /other || true; rm x", None),
+    ] {
+        let analysis = read(cmd);
+        let last = analysis.commands.last().expect("a command");
+        assert_eq!(last.name(), Some("rm"), "{cmd}");
+        assert_eq!(last.cwd.as_deref(), expected.map(Path::new), "{cmd}");
+    }
+}
+
+#[test]
+fn a_body_from_a_file_or_a_heredoc_is_told_apart() {
+    assert_eq!(
+        commands("gh pr comment 1 -b \"$(cat body.md)\""),
+        ["cat|body.md", "gh|pr|comment|1|-b|@body.md"]
+    );
+    assert_eq!(
+        commands("gh pr comment 1 -b \"$(<body.md)\""),
+        ["gh|pr|comment|1|-b|@body.md"]
+    );
+    assert_eq!(
+        commands("gh pr comment 1 -b \"$(cat <<'EOF'\ncosts $5 `x`\n\nEOF\n)\"").last(),
+        Some(&"gh|pr|comment|1|-b|costs $5 `x`".to_owned())
+    );
+    let expanded = commands("gh pr comment 1 -b \"$(cat <<EOF\nby $USER\nEOF\n)\"");
+    assert!(expanded.last().is_some_and(|text| text.contains("|?")));
+    let input = &read("gh pr comment 1 -F - <<'EOF'\nbody\nEOF").commands[0].input;
+    assert_eq!(*input, Input::Text("body".to_owned()));
+}
+
+#[test]
+fn writes_name_their_files() {
+    for (cmd, expected) in [
+        ("echo a > x", &["/work/x"][..]),
+        ("echo a >> sub/x 2>err", &["/work/sub/x", "/work/err"]),
+        ("echo a &> x", &["/work/x"]),
+        ("echo a >| x", &["/work/x"]),
+        ("> x", &["/work/x"]),
+        ("echo a > /dev/null 2>&1", &[]),
+        ("cat < x", &[]),
+        ("{ echo a; } > x", &["/work/x"]),
+        ("cd sub; echo a > x", &["/work/sub/x"]),
+        ("echo a | tee -a x y", &["/work/x", "/work/y"]),
+        ("sed -i 's/a/b/' x y", &["/work/x", "/work/y"]),
+        ("sed -i -e s/a/b/ x", &["/work/x"]),
+        ("sed --in-place=.bak s/a/b/ x", &["/work/x"]),
+        ("sed s/a/b/ x", &[]),
+        ("rm -rf x", &["/work/x"]),
+        ("truncate -s 0 x", &["/work/x"]),
+        ("dd if=a of=x", &["/work/x"]),
+        ("touch x", &["/work/x"]),
+        ("mv a x", &["/work/x", "/work/x/a", "/work/a"]),
+        ("cp -t out a", &["/work/out", "/work/out/a"]),
+        (
+            "python3 -c 'open(\"x.md\", \"w\").write(\"\")'",
+            &["/work/x.md"],
+        ),
+        (
+            "python3 - <<'E'\nPath('x.md').write_text('')\nE",
+            &["/work/x.md"],
+        ),
+        ("python3 -c 'print(\"x.md\")'", &[]),
+        ("sudo tee /etc/x", &["/etc/x"]),
+        ("bash -c 'echo a > x'", &["/work/x"]),
+        ("echo '> x'", &[]),
+    ] {
+        assert_eq!(writes(cmd), expected, "{cmd}");
+    }
+    let unknown = &read("echo a > \"$FILE\"").commands[0].writes;
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0].path, None);
+}
+
+#[test]
+fn pipelines_keep_the_stages() {
+    let groups = pipelines(&tokenize("A=1 cat <<'E' | tee log > out; ls\nx\nE\n").expect("valid"));
+    assert_eq!(groups.len(), 2);
+    let [cat, tee] = groups[0].as_slice() else {
+        panic!("two stages")
+    };
+    assert_eq!(
+        (cat.stdin.as_slice(), cat.literal, cat.piped),
+        (&["x".to_owned()][..], true, false)
+    );
+    assert_eq!(
+        cat.words
+            .iter()
+            .map(byte_stack_core::shell::Word::text)
+            .collect::<Vec<_>>(),
+        ["A=1", "cat"]
+    );
+    assert_eq!(tee.outs[0].text(), "out");
+    assert!(tee.piped);
+}
+
+fn args<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<Arg> {
+    words.into_iter().map(Arg::literal).collect()
+}
+
+#[test]
+fn sed_text_is_read_or_unknown() {
+    for (words, expected) in [
+        (&["-i", "s/a/b/g", "x"][..], Some(&["b"][..])),
+        (
+            &["-i", "-e", "s/a/b/", "-e", "s|c|d/e|", "x"],
+            Some(&["b", "d/e"]),
+        ),
+        (&["-i", "--expression=s#a#\\##", "x"], Some(&["\\#"])),
+        (&["-i", "3a\\new line", "x"], Some(&["new line"])),
+        (&["-i", "/a/,$c text", "x"], Some(&[" text"])),
+        (&["-i", "/a/d", "x"], None),
+        (&["-i", "s/a/b/;s/c/d/", "x"], None),
+        (&["-i", "-f", "script", "x"], None),
+        (&["-i", "s/a/b", "x"], None),
+    ] {
+        let expected = expected.map(|texts| {
+            texts
+                .iter()
+                .map(|&text| text.to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            sed_written_text(&args(words.iter().copied())),
+            expected,
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table of commands")]
+fn gh_posts_are_found_with_their_text() {
+    let text = |arg: &Option<Arg>| arg.as_ref().map(|arg| arg.text.clone());
+    for (cmd, command, title, body, file, posts) in [
+        (
+            "pr create -t T -b B",
+            "pr create",
+            Some("T"),
+            Some("B"),
+            None,
+            true,
+        ),
+        (
+            "pr new --title=T --body-file=f",
+            "pr create",
+            Some("T"),
+            None,
+            Some("f"),
+            true,
+        ),
+        (
+            "-R o/r issue comment 5 -bB",
+            "issue comment",
+            None,
+            Some("B"),
+            None,
+            true,
+        ),
+        (
+            "issue new -F f",
+            "issue create",
+            None,
+            None,
+            Some("f"),
+            true,
+        ),
+        (
+            "pr review 1 -ab B",
+            "pr review",
+            None,
+            Some("B"),
+            None,
+            true,
+        ),
+        (
+            "pr create -dt T --dry-run",
+            "pr create",
+            Some("T"),
+            None,
+            None,
+            false,
+        ),
+        (
+            "pr create --dry-run --dry-run=false",
+            "pr create",
+            None,
+            None,
+            None,
+            true,
+        ),
+        // gh reads this `--dry-run` as the label.
+        (
+            "pr create -l --dry-run -b B",
+            "pr create",
+            None,
+            Some("B"),
+            None,
+            true,
+        ),
+        (
+            "pr create -dl --dry-run -b B",
+            "pr create",
+            None,
+            Some("B"),
+            None,
+            true,
+        ),
+        (
+            "pr create -dlbug -b B --dry-run",
+            "pr create",
+            None,
+            Some("B"),
+            None,
+            false,
+        ),
+        (
+            "pr create -dz --dry-run",
+            "pr create",
+            None,
+            None,
+            None,
+            true,
+        ),
+        (
+            "pr comment 1 --dry-run -b B",
+            "pr comment",
+            None,
+            Some("B"),
+            None,
+            true,
+        ),
+    ] {
+        let post = parse_gh_post(&args(cmd.split(' '))).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(post.command, command, "{cmd}");
+        assert_eq!(text(&post.title).as_deref(), title, "{cmd}");
+        assert_eq!(text(&post.body).as_deref(), body, "{cmd}");
+        assert_eq!(text(&post.body_file).as_deref(), file, "{cmd}");
+        assert_eq!(post.posts(), posts, "{cmd}");
+    }
+    for cmd in ["pr view 1", "issue list", "pr", "repo create x", "api x"] {
+        assert_eq!(parse_gh_post(&args(cmd.split(' '))), None, "{cmd}");
+    }
+    let flags = read("gh pr create --dry-run $FLAGS").commands[0].clone();
+    assert!(parse_gh_post(flags.args()).is_some_and(|post| post.unsure && post.posts()));
+}
+
+#[test]
+fn gh_api_writes_are_found() {
+    for (cmd, write) in [
+        ("api user", false),
+        ("api repos/o/r/issues --paginate -q .[].id", false),
+        ("api repos/o/r/issues -X GET -f state=open", false),
+        ("api -H Accept:x repos/o/r/issues", false),
+        ("api graphql -f query={viewer{login}}", false),
+        ("api repos/o/r/issues -f title=x", true),
+        ("api repos/o/r/issues -Ftitle=x", true),
+        ("api repos/o/r/issues --field=title=x", true),
+        ("api repos/o/r/issues --input body.json", true),
+        ("api -X DELETE repos/o/r/issues/1", true),
+        ("api -XPATCH repos/o/r/issues/1", true),
+        ("api --method=put repos/o/r/issues/1", true),
+        ("api graphql -f query=mutation{x}", true),
+        ("api /graphql -F query=@file", true),
+        ("api graphql --input file", true),
+        ("api", true),
+    ] {
+        let call = parse_gh_api(&args(cmd.split(' '))).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(call.is_write(), write, "{cmd}");
+    }
+    let computed = read("gh api -X \"$METHOD\" user").commands[0].clone();
+    assert!(parse_gh_api(computed.args()).is_some_and(|call| call.is_write()));
+    assert_eq!(parse_gh_api(&args(["pr", "view", "api"])), None);
+}
+
+#[test]
+fn a_check_is_one_allowed_command() {
+    for command in [
+        "git grep -qF 'a | b' -- src",
+        "git merge-base --is-ancestor main HEAD",
+        "git cat-file -e HEAD",
+        "git ls-files --error-unmatch a b",
+        "git rev-parse --verify -q HEAD",
+    ] {
+        let check = check_argv(command).unwrap_or_else(|error| panic!("{command}: {error}"));
+        assert_eq!(check.name(), "git");
+        assert!(
+            check
+                .args()
+                .starts_with(&["--no-pager", "-c", "core.fsmonitor=false"].map(str::to_owned))
+        );
+    }
+    for command in [
+        "",
+        "rm x",
+        "git",
+        "git push",
+        "git -C / grep x",
+        "git grep --open-files-in-pager=sh x",
+        "git grep -O x",
+        "git grep x; rm y",
+        "git grep x|cat",
+        "git grep x > y",
+        "git grep x '&&' y",
+        "git grep $(rm x)",
+        "git grep `rm x`",
+        "git grep x\nrm y",
+        "git grep 'x",
+        "git rev-parse a b",
+        "git merge-base --is-ancestor HEAD HEAD",
+        "rg --pre sh x",
+        "rg --pre=sh x",
+        "gh api -X POST user",
+        "gh api --method=DELETE user",
+        "gh api graphql",
+        "gh api /graphql",
+        "gh api //GraphQL?x=1",
+        "gh api -f a=b user",
+        "gh issue view abc",
+        "gh issue view 1 -R notarepo",
+        "gh pr view 1 --web",
+        "jq .",
+    ] {
+        assert!(check_argv(command).err().is_some(), "{command}");
+    }
+    // The reason never repeats the command.
+    let reason = check_argv("curl http://token@host")
+        .expect_err("refused")
+        .to_string();
+    assert!(!reason.contains("token"));
+}
+
+#[test]
+fn a_check_never_reads_the_claim_itself() {
+    let root = Path::new("/work");
+    let files = [Path::new("notes/body.md"), Path::new("/work/claims.txt")];
+    let guard =
+        |command: &str| check_argv(command).and_then(|check| check.without_files(root, &files));
+    for command in [
+        "git grep -q x -- notes/body.md",
+        "git grep -q x -- ./notes/../claims.txt",
+        "git grep -q x HEAD:notes/body.md",
+    ] {
+        assert!(guard(command).err().is_some(), "{command}");
+    }
+    let open = guard("git grep -q x").expect("a search of the repository");
+    assert!(
+        open.args()
+            .contains(&":(top,exclude,literal)notes/body.md".to_owned())
+    );
+    if let Ok(check) = check_argv("rg -q x -- .") {
+        let check = check
+            .without_files(root, &files)
+            .expect("a search of the folder");
+        let end = check
+            .args()
+            .iter()
+            .position(|word| word == "--")
+            .expect("`--` is kept");
+        assert!(check.args()[..end].contains(&"--glob=!/claims.txt".to_owned()));
+        guard("rg -q x claims.txt").unwrap_err();
+        guard("rg -q x /work/notes/body.md").unwrap_err();
+    }
+}
+
+#[test]
+fn long_commands_take_linear_time() {
+    let start = Instant::now();
+    let many = 60_000;
+    for cmd in [
+        "a ".repeat(many),
+        "a;".repeat(many),
+        format!("echo '{}'", "x\\".repeat(many)),
+        format!("echo \"{}\"", "$A".repeat(many)),
+        "((".repeat(many),
+        "if ".repeat(many),
+        format!("cat <<E\n{}", "E \n".repeat(many)),
+        "$(".repeat(many),
+        "a && ".repeat(5_000) + "b",
+        "while :; do ".repeat(40),
+    ] {
+        // Only the time matters here. Some of these have no end.
+        drop(parse_simple_commands(&cmd, &ShellContext::default()));
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", &cmd[..20]);
+    }
+}
