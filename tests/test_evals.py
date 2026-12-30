@@ -410,6 +410,26 @@ class Regrade(unittest.TestCase):
                 self.assertEqual(grade.main([temp, "--current-cases"]), 0)
             self.assertEqual(json.loads((Path(temp) / "results.json").read_text())["cases_from"], "checkout")
 
+    def test_a_git_hook_does_not_move_the_grader_to_another_repository(self):
+        """Git sets GIT_DIR and others for its own hooks. This checkout holds the cases and the grader (#217)."""
+        def last_commit(*paths):
+            return subprocess.run(["git", "log", "-1", "--format=%H", "--", *paths], cwd=ROOT, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        expected = last_commit("evals/grade.py", "evals/checks")
+        with tempfile.TemporaryDirectory() as temp:
+            other, folder = Path(temp) / "other", Path(temp) / "run"
+            folder.mkdir()
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            self.write_run(folder, last_commit("evals/cases"))
+            redirects = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": f"{other}/.git/index",
+                         "GIT_COMMON_DIR": f"{other}/.git", "GIT_OBJECT_DIRECTORY": f"{other}/.git/objects"}
+            for variables in ({"GIT_DIR": redirects["GIT_DIR"]}, redirects):
+                with self.subTest(variables=list(variables)), mock.patch.dict(os.environ, variables), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(grade.main([str(folder), "--current-cases"]), 0)
+                    self.assertEqual(json.loads((folder / "results.json").read_text())["grader"]["commit"], expected)
+
 
 class CommandLine(unittest.TestCase):
     """Finding 12: rejected values never reach the output."""

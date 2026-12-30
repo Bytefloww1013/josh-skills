@@ -12,6 +12,7 @@ import argparse
 import fnmatch
 import functools
 import json
+import os
 import posixpath
 import re
 import shlex
@@ -1003,6 +1004,9 @@ def main(argv=None):
     parser.add_argument("--current-cases", action="store_true",
                         help="grade a run folder with the checkout's case files, not the recorded commit's")
     args = parser.parse_args(argv)
+    # Git sets these for its own hooks, where they would point every Git call at another repository than this checkout.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        os.environ.pop(name, None)
     if args.table or args.controls:
         cases = load_cases()
         if args.table:
