@@ -119,7 +119,7 @@ class ArchSkillsDistributionTests(unittest.TestCase):
             self.assertTrue((cached / "skills" / skill / "SKILL.md").is_file(), skill)
         self.assertTrue((cached / "skills/pr-erosion-check/scripts/erosion_scan.py").is_file())
 
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             ["codex", "app-server"],
             cwd=self.project,
             env=self.env,
@@ -127,34 +127,34 @@ class ArchSkillsDistributionTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
-        )
-        try:
-            def send(msg):
-                proc.stdin.write(json.dumps(msg) + "\n")
-                proc.stdin.flush()
-
-            def wait(msg_id):
-                for line in proc.stdout:
-                    msg = json.loads(line)
-                    if msg.get("id") == msg_id:
-                        return msg
-                raise AssertionError(f"codex app-server closed before response {msg_id}")
-
-            send({"id": 1, "method": "initialize",
-                  "params": {"clientInfo": {"name": "test", "title": "test", "version": "0"}}})
-            init_resp = wait(1)
-            self.assertNotIn("error", init_resp, init_resp)
-            send({"method": "initialized"})
-            send({"id": 2, "method": "hooks/list", "params": {"cwds": [str(self.project)]}})
-            hooks_resp = wait(2)
-            self.assertNotIn("error", hooks_resp, hooks_resp)
-            self.assertNotIn("arch-skills", json.dumps(hooks_resp))
-        finally:
-            proc.terminate()
+        ) as proc:
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                def send(msg):
+                    proc.stdin.write(json.dumps(msg) + "\n")
+                    proc.stdin.flush()
+
+                def wait(msg_id):
+                    for line in proc.stdout:
+                        msg = json.loads(line)
+                        if msg.get("id") == msg_id:
+                            return msg
+                    raise AssertionError(f"codex app-server closed before response {msg_id}")
+
+                send({"id": 1, "method": "initialize",
+                      "params": {"clientInfo": {"name": "test", "title": "test", "version": "0"}}})
+                init_resp = wait(1)
+                self.assertNotIn("error", init_resp, init_resp)
+                send({"method": "initialized"})
+                send({"id": 2, "method": "hooks/list", "params": {"cwds": [str(self.project)]}})
+                hooks_resp = wait(2)
+                self.assertNotIn("error", hooks_resp, hooks_resp)
+                self.assertNotIn("arch-skills", json.dumps(hooks_resp))
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     def binary_problems(self, folder):
         terms = byte_stack.DistributionTests._forbidden_terms()
