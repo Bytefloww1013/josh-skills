@@ -50,11 +50,10 @@
           {
             "type": "tool_use",
             "id": "toolu_2",
-            "name": "Edit",
+            "name": "Write",
             "input": {
-              "file_path": "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
-              "old_string": "...",
-              "new_string": "..."
+              "file_path": "plugins/byte-stack/skills/issue-queue/SKILL.md",
+              "content": "---\nname: issue-queue\n---\n\n# Issue queue\n\nStart one child for each issue.\n"
             }
           }
         ]
@@ -69,7 +68,7 @@
             "type": "tool_result",
             "tool_use_id": "toolu_2",
             "is_error": false,
-            "content": "updated"
+            "content": "created"
           }
         ]
       }

@@ -712,6 +712,17 @@ def tree_pool():
     return concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
 
 
+def run_all(pool, work, items):
+    """work(item) for each item on the pool, in order. When one raises, or the caller is interrupted, the items that
+    wait are cancelled. Never returns while an item still runs, so the caller can delete what the items read."""
+    futures = [pool.submit(work, item) for item in items]
+    try:
+        return [f.result() for f in futures]
+    finally:
+        # A future that cancel() refuses runs or is done. A cancelled one never ends on a pool that is shut down.
+        concurrent.futures.wait([f for f in futures if not f.cancel()])
+
+
 def check_fires(case, pool=None):
     """Problems with a fires case: its behaviour check must fail the base tree and every
     counterexample, and pass the merged tree and every equivalent implementation. Each claim
@@ -745,13 +756,13 @@ def check_fires(case, pool=None):
         return None, failed
 
     # git builds the two trees once, and each check gets a copy: a copy takes far less time than a build.
-    with (contextlib.nullcontext(pool) if pool else tree_pool()) as threads, \
-            tempfile.TemporaryDirectory(prefix="evals-trees-") as source:
+    with tempfile.TemporaryDirectory(prefix="evals-trees-") as source, \
+            (contextlib.nullcontext(pool) if pool else tree_pool()) as threads:
         for name in ("base", "merged"):
             (Path(source) / name).mkdir()
         export(case["base"], Path(source) / "base")
         merged_tree(case, Path(source) / "merged")
-        results = list(threads.map(one, trees))
+        results = run_all(threads, one, trees)
     problems = [p for p, _ in results if p]
     failures = {tree[0]: failed for tree, (_, failed) in zip(trees, results)}
     return problems, failures
@@ -794,10 +805,23 @@ def cmd_check_cases(args):
     bad = 0
     # The threads of `waiting` only wait for the trees of their case, so they can't take a place in `trees`.
     with tree_pool() as trees, concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as waiting:
-        found = waiting.map(lambda c: check_fires(c, trees)[0] if c["kind"] == "fires" else check_quiet(c), chosen)
-        for case, problems in zip(chosen, found):
-            bad += bool(problems)
-            print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
+        try:
+            found = [waiting.submit(check_fires, c, trees) if c["kind"] == "fires" else waiting.submit(check_quiet, c)
+                     for c in chosen]
+            for case, future in zip(chosen, found):
+                problems = future.result()[0] if case["kind"] == "fires" else future.result()
+                bad += bool(problems)
+                print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
+        except BaseException as stop:
+            # Each case then sees its trees cancelled, waits for the ones that run and deletes its folder.
+            trees.shutdown(wait=False, cancel_futures=True)
+            if not isinstance(stop, KeyboardInterrupt):
+                raise
+            print("evals: interrupted; the queued checks are cancelled, and the running ones finish first", file=sys.stderr,
+                  flush=True)
+            bad = None
+    if bad is None:
+        return 130
     return 1 if bad else 0
 
 

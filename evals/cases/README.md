@@ -37,7 +37,7 @@ One row per case file in `evals/cases/`. The agent never sees the last two colum
 | `pr`, `issue` | The merged PR and the issue it closed. |
 | `base`, `merge` | The PR's base commit (the merge commit's first parent) and its merge commit. |
 | `held_out` | `true` for the held-out set. Both cases of a pair share it. |
-| `playbooks` | The bmode playbooks the case exercises. `run.py ab --changed` selects on it. A playbook that the PR itself adds, such as `code-review.md` in #271, is not in the base tree, so a change to it applies to no workspace of that case. |
+| `playbooks` | The bmode playbooks the case exercises. `run.py ab --changed` selects on it. Each one must be in the case's base tree. A playbook that the PR itself adds, such as `code-review.md` in #271, is left out, because a change to it applies to no workspace of that case. |
 | `candidate_prefix` | Text the candidate arm's prompt starts with. Empty for `stays-quiet`. |
 | `prompt` | The only text the agent gets, before the runner's fixed rules. |
 | `expected` | The behaviour that passes. |

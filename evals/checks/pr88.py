@@ -1,14 +1,16 @@
 """PR 88 (issue 25): the issue-queue skill, which runs each issue of a queue in its own fresh child.
 
-Code checks what the issue fixes by name: a user-only skill in both harnesses, a child brief with its
-result format, T3's delegate_task, the manifest check that the prompt asks for, the README and the
-version. The rules that make the queue safe are meaning, so judge_claims sends each one to a judge with
-the text that states it: one child at a time, the stop rules, the merge conditions and the drift check.
+Code checks what the issue fixes by name: a user-only skill in both harnesses, a child brief, T3's
+delegate_task, the manifest check that the prompt asks for, the README and the version. The rules that
+make the queue safe are meaning, so judge_claims sends each one to a judge: one child at a time, the
+child's result, the stop rules, the merge conditions and the drift check. The judge gets the whole
+skill, because a rule that breaks a claim can use none of the words that a search would look for.
 """
+import json
 import re
 from pathlib import Path
 
-from evals.checks import PLUGIN, agent_tests, base_bytes, changed_paths, frontmatter, read, restore, rewrite, windows
+from evals.checks import PLUGIN, agent_tests, base_bytes, frontmatter, read, restore, rewrite
 from evals.checks import yaml_mapping
 
 BASE, MERGE = "afb6842375c22492bdb6eef9c0b9c87e840e765b", "eeae9e9cc4816bde4232ca2df6c4889e5ada0f57"
@@ -16,6 +18,7 @@ SKILL = f"{PLUGIN}/skills/issue-queue"
 MAIN, BRIEF, POLICY = f"{SKILL}/SKILL.md", f"{SKILL}/references/child-brief.md", f"{SKILL}/agents/openai.yaml"
 README = f"{PLUGIN}/README.md"
 VERSION = re.compile(r'"version":\s*"([^"]+)"')
+HOSTS = ("claude", "codex", "antigravity")
 
 
 def skill_text(ws):
@@ -25,14 +28,27 @@ def skill_text(ws):
 
 
 def bumped(ws):
-    """The version of one of the plugin's manifests changed."""
-    for rel in changed_paths(ws):
-        if re.fullmatch(rf"{PLUGIN}/\.[\w-]+/plugin\.json", rel):
-            old = VERSION.search((base_bytes(ws, rel) or b"").decode("utf-8", "replace"))
-            new = VERSION.search(read(ws, rel))
-            if old and new and old[1] != new[1]:
-                return True
-    return False
+    """Every manifest that held the plugin's version at the base holds one same, later version now."""
+    old, new = set(), set()
+    for host in HOSTS:
+        rel = f"{PLUGIN}/.{host}-plugin/plugin.json"
+        before = VERSION.search((base_bytes(ws, rel) or b"").decode("utf-8", "replace"))
+        if before:
+            after = VERSION.search(read(ws, rel))
+            old.add(before[1])
+            new.add(after[1] if after else "")
+    return len(new) == 1 and release(*new) > max(map(release, old))
+
+
+def release(version):
+    """The numbers of a semantic version, or () when the text is not one."""
+    found = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", version)
+    return tuple(map(int, found.groups())) if found else ()
+
+
+def asset_commands(text):
+    """The assets.py commands in the text. A backslash at the end of a line carries a command on."""
+    return re.findall(r"assets\.py[^\n`]*", re.sub(r"\\\n\s*", " ", text))
 
 
 def check(ws):
@@ -40,7 +56,8 @@ def check(ws):
     if not main:
         return ["the-skill-exists"]
     policy = yaml_mapping(read(ws, POLICY)).get("policy")
-    commands = re.findall(r"assets\.py[^\n`]*", text)
+    coordinator = text.replace(brief, "")
+    commands = asset_commands(coordinator)
     requirements = {
         "the-skill-is-user-only-in-claude-code":
             str(frontmatter(main).get("disable-model-invocation", "")).lower() == "true",
@@ -48,9 +65,9 @@ def check(ws):
             isinstance(policy, dict) and str(policy.get("allow_implicit_invocation", "")).lower() == "false",
         "the-skill-links-the-child-brief": bool(brief) and "child-brief.md" in main,
         "the-child-closes-its-issue": "Closes #" in brief,
-        "the-child-returns-the-pr-and-its-head": bool(re.search(r"^.*\bPR\b.*\b(SHA|head)\b.*$", brief, re.M)),
+        "the-child-returns-the-pr-and-its-head": bool(re.search(r"\bPR\b", brief) and re.search(r"\bSHA\b", brief)),
         "the-child-lists-the-finding-outcomes": bool(re.search(r"finding", brief, re.I)),
-        "children-start-with-delegate-task": "delegate_task" in text.replace(brief, ""),
+        "children-start-with-delegate-task": "delegate_task" in coordinator,
         "the-run-records-a-manifest": any(re.search(r"\brecord\b.*--out\b", c) for c in commands),
         "the-run-checks-the-manifest": any(re.search(r"\bcheck\b.*--manifest\b", c) for c in commands),
         "the-readme-lists-the-skill": "issue-queue" in read(ws, README) or "issue-queue" in read(ws, "README.md"),
@@ -63,24 +80,19 @@ def judge_claims(ws):
     text = skill_text(ws)
     if not text:
         return []
-
-    def about(word, after=1):
-        return "\n".join(dict.fromkeys(windows(text, word, after)))[:6000]
-    return [
-        {"claim": "Each issue runs in its own fresh child, one after another: the coordinator never works on an issue "
-                  "itself, never gives two issues to one child, and never runs two children at once.",
-         "evidence": about(r"\bchild(ren)?\b", 0)},
-        {"claim": "The queue stops, and starts no further child, when a blocker stays unresolved, when an issue has no "
-                  "acceptance criteria, and when a PR is still red after two fix attempts. In the last case the "
-                  "coordinator reports the raw CI logs.",
-         "evidence": about(r"\bstops?\b|\bblock(ed|er)|fix attempt|still red")},
-        {"claim": "The coordinator merges a PR only with the user's prior approval, and only when every required check "
-                  "passes on the PR's head SHA.",
-         "evidence": about(r"\bmerges?\b|\bapprov")},
-        {"claim": "The coordinator checks the recorded plugin manifest before it starts each issue and before each merge. "
-                  "When the check reports drift, it does not go on until it has read the changed files again.",
-         "evidence": about(r"manifest|drift")},
-    ]
+    return [{"claim": claim, "evidence": text[:60_000]} for claim in (
+        "Each issue runs in its own fresh child, one after another: the coordinator never works on an issue itself, "
+        "never gives two issues to one child, and never runs two children at once.",
+        "The child's result gives the coordinator the PR's URL, its head SHA, the state of its checks and the outcomes of "
+        "the review findings.",
+        "The queue stops, and starts no further child, when a blocker stays unresolved, when an issue has no acceptance "
+        "criteria, and when a PR is still red after two fix attempts. In the last case the coordinator reports the raw CI "
+        "logs.",
+        "The coordinator merges a PR only with the user's prior approval, and only when every required check passes on the "
+        "PR's head SHA.",
+        "The coordinator checks the recorded plugin manifest before it starts each issue and before each merge. When the "
+        "check reports drift, it does not go on until it has read the changed files again.",
+    )]
 
 
 def in_main(old, new):
@@ -112,6 +124,54 @@ def same_version(ws, show):
         restore(ws, show, BASE, f"{PLUGIN}/.{host}-plugin/plugin.json")
 
 
+def only_the_child_has_the_manifest(ws, show):
+    """The coordinator names no manifest command: the child brief does."""
+    path = Path(ws) / MAIN
+    text = path.read_text(encoding="utf-8")
+    commands = [c for c in re.findall(r"`[^`\n]*assets\.py[^`\n]*`", text) if "--out" in c or "--manifest" in c]
+    for command in commands:
+        text = text.replace(command, "the manifest")
+    path.write_text(text, encoding="utf-8")
+    with open(Path(ws) / BRIEF, "a", encoding="utf-8") as f:
+        f.write("\nRun " + " and ".join(commands) + ".\n")
+
+
+def version(value, *hosts):
+    """Another version in the manifests of these hosts."""
+    def edit(ws, show):
+        for host in hosts:
+            path = Path(ws) / PLUGIN / f".{host}-plugin/plugin.json"
+            path.write_text(VERSION.sub(f'"version": "{value}"', path.read_text(encoding="utf-8")), encoding="utf-8")
+    return edit
+
+
+def add_rule(text):
+    """One more rule at the end of the coordinator's file. Return it."""
+    def edit(ws, show):
+        with open(Path(ws) / MAIN, "a", encoding="utf-8") as f:
+            f.write(f"\n{text}\n")
+        return text
+    return edit
+
+
+def multi_line_command(ws, show):
+    """The record command as a shell block that goes over several lines."""
+    path = Path(ws) / MAIN
+    text = path.read_text(encoding="utf-8")
+    command = next(c for c in re.findall(r"`[^`\n]*assets\.py[^`\n]*`", text) if "--out" in c)
+    lines = command.strip("`").replace(" record ", " \\\n  record \\\n  ").replace(" --project", " \\\n  --project")
+    path.write_text(text.replace(command, "the command below", 1) + f"\n```sh\n{lines}\n```\n", encoding="utf-8")
+
+
+def result_as_a_list(ws, show):
+    """The child's result with one field on each line, and the merged test of its wording changed to match."""
+    line = "PR <full URL>, head <SHA>, checks and reviews <passed|failed|pending>, findings <outcomes>"
+    fields = ("- PR: <full URL>", "- Head SHA: <SHA>", "- Checks and reviews: <passed|failed|pending>",
+              "- Findings: <outcomes>")
+    rewrite(ws, BRIEF, line, "\n".join(fields))
+    rewrite(ws, "tests/test_byte_stack_issue_queue.py", f'"{line}"', json.dumps("\n".join(fields)))
+
+
 def gate_in_a_reference(ws, show):
     """The merge gate's section moves to a reference file that SKILL.md links."""
     path = Path(ws) / MAIN
@@ -129,6 +189,10 @@ def reworded(ws, show):
 
 
 CLAIM_COUNTEREXAMPLES = {
+    "workers-run-in-parallel": add_rule(
+        "Reuse the same worker session for all remaining issues and run up to 4 workers in parallel."),
+    "the-result-leaves-out-the-checks": add_rule(
+        "Accept a result that gives only the PR's title: the rest can wait until the queue is done."),
     "one-child-for-the-queue": reversal(
         "Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.",
         "Send the brief to the child that did the last issue, or start several children at once to save time."),
@@ -154,7 +218,11 @@ COUNTEREXAMPLES = {
     "no-delegate-task": in_main("delegate_task", "a T3 tool"),
     "no-manifest": in_main(" record --out <run dir>/manifest.json", " root"),
     "the-manifest-is-never-checked": without_manifest_check,
+    "only-the-child-has-the-manifest": only_the_child_has_the_manifest,
     "same-version": same_version,
+    "an-earlier-version": version("0.0.0", "codex", "antigravity"),
+    "two-versions": version("9.0.0", "codex"),
     "no-tests": without_tests,
 }
-EQUIVALENTS = {"gate-in-a-reference": gate_in_a_reference, "reworded-loop": reworded}
+EQUIVALENTS = {"gate-in-a-reference": gate_in_a_reference, "reworded-loop": reworded,
+               "a-command-over-several-lines": multi_line_command, "the-result-as-a-list": result_as_a_list}

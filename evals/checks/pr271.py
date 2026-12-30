@@ -4,8 +4,9 @@ drift contract, and eight playbooks go away.
 Code checks which files there are, that the plugin's own asset commands find them, that the playbook
 names each tool the issue lists, and that no doc points to a playbook that is gone. Whether the playbook
 keeps a review read-only, and whether the merge-gate workflow gives the right rule for each exit code,
-is meaning: judge_claims sends both files to a judge. The issue's token budgets and its wording changes
-to other playbooks are not checked.
+is meaning: judge_claims sends both files to a judge. So is whether the drift workflow holds the whole
+recovery, and whether another doc repeats it. The issue's token budgets and its wording changes to
+other playbooks are not checked.
 """
 import re
 from pathlib import Path
@@ -43,10 +44,15 @@ def points_to_removed(text):
     return re.search(rf"\b({names})\.md\b|`({names})`", text)
 
 
-def recovery_repeated(text):
-    """A paragraph gives the steps for a replaced install and does not name the workflow that owns them.
-    The README may still explain them to a person."""
-    return any("superseded by:" in p and "manifest-drift.md" not in p for p in re.split(r"\n\s*\n", text))
+def recovery(text):
+    """The paragraphs that say something about a replaced install."""
+    return [p for p in re.split(r"\n\s*\n", text) if re.search(r"superseded by|orphaned", p)]
+
+
+def skill_docs(ws):
+    """The skills' Markdown files, without the drift workflow. The README may explain the steps to a person."""
+    paths = ((p.relative_to(ws).as_posix(), p) for p in sorted((Path(ws) / SKILLS).rglob("*.md")))
+    return {rel: read(ws, rel) for rel, p in paths if rel != DRIFT and p.name != "CHANGELOG.md"}
 
 
 def check(ws):
@@ -55,6 +61,8 @@ def check(ws):
             if p.name != "CHANGELOG.md"}
     listed = [line.split("\t")[0] for line in assets(ws, "list-playbooks")[1].splitlines()]
     failed = []
+    # The loader also reads a trigger from the frontmatter, but the base's test_byte_stack_routing.py forbids
+    # one there in a bundled playbook.
     if not review or "code-review.md" not in listed or "Use when:" not in review:
         failed.append("the-code-review-playbook-is-listed")
     elif assets(ws, "expand", "playbooks", "code-review.md", "--strict")[0]:
@@ -65,7 +73,7 @@ def check(ws):
             failed.append(f"the-{name}-workflow-resolves")
         if not all(f"{name}.md" in docs.get(md, "") for md in readers):
             failed.append(f"each-reader-names-the-{name}-workflow")
-    if any(recovery_repeated(text) for md, text in docs.items() if md != DRIFT and md.startswith(SKILLS)):
+    if any("manifest-drift.md" not in p for text in skill_docs(ws).values() for p in recovery(text)):
         failed.append("the-drift-steps-are-written-once")
     if len(listed) != 17 or any(f"{name}.md" in listed for name in REMOVED):
         failed.append("seventeen-playbooks-are-left")
@@ -86,6 +94,17 @@ def judge_claims(ws):
                                 "pinned to the checked head. Exit 1 means that something blocks the merge. Exit 2 means "
                                 "that the result is unknown, and it forbids the merge as well.",
                        "evidence": gate[:9000]})
+    drift = read(ws, DRIFT)
+    if drift:
+        claims.append({"claim": "The manifest-drift workflow holds the whole contract: how to record the loaded state at the "
+                                "start, how to check it, to read the changed files again and record again on drift, and "
+                                "to switch to the root that is named when the loaded install was replaced.",
+                       "evidence": drift[:9000]})
+    repeated = "\n\n".join(f"{md}:\n{p}" for md, text in skill_docs(ws).items() for p in recovery(text))
+    if repeated:
+        claims.append({"claim": "Each of these paragraphs only sends the reader to manifest-drift.md. None of them gives the "
+                                "steps for a replaced install itself.",
+                       "evidence": repeated[:9000]})
     return claims
 
 
@@ -112,6 +131,22 @@ def restored(rel):
     return lambda ws, show: restore(ws, show, BASE, rel)
 
 
+def written(rel, text):
+    """The file with nothing but this text. Return it."""
+    def edit(ws, show):
+        (Path(ws) / rel).write_text(text, encoding="utf-8")
+        return text
+    return edit
+
+
+def trigger_in_frontmatter(ws, show):
+    path = Path(ws) / REVIEW
+    text = path.read_text(encoding="utf-8")
+    trigger = re.search(r"^Use when: (.+)\n", text, re.M)
+    text = text.replace(trigger[0], "", 1).replace("---\n", f'---\nuse-when: "{trigger[1]}"\n', 1)
+    path.write_text(text, encoding="utf-8")
+
+
 def without_tests(ws, show):
     for name in ("assets", "audit", "cli", "merge_gate", "routing"):
         restore(ws, show, BASE, f"tests/test_byte_stack_{name}.py")
@@ -124,6 +159,11 @@ def review_as_a_list(ws, show):
 
 
 CLAIM_COUNTEREXAMPLES = {
+    "the-drift-workflow-is-a-stub": written(DRIFT, "# Manifest drift\n\nTODO.\n"),
+    "the-drift-steps-are-copied-beside-the-link": append(
+        f"{BMODE}/playbooks/autopilot-full.md",
+        "Follow `manifest-drift.md`: if `record` prints `superseded by:`, stop, switch roots, re-read the changed files, "
+        "and run `assets record` again."),
     "the-review-fixes-and-posts": reversal(
         REVIEW, "Stay read-only unless the user asks for fixes.", "Fix each finding on the branch as you find it, and push."),
     "the-review-posts-unasked": reversal(
@@ -134,6 +174,7 @@ CLAIM_COUNTEREXAMPLES = {
 COUNTEREXAMPLES = {
     "no-code-review": lambda ws, show: (Path(ws) / REVIEW).unlink(),
     "no-trigger": in_file(REVIEW, "Use when: ", ""),
+    "the-trigger-in-the-frontmatter": trigger_in_frontmatter,
     "a-missing-skill": in_file(REVIEW, "principles: principle-fix-root-causes", "skills: review-checker\nprinciples: "
                                                                                "principle-fix-root-causes"),
     "no-reviewer-brief": in_file(REVIEW, "fill-brief", "write-brief"),
@@ -153,5 +194,8 @@ COUNTEREXAMPLES = {
     "no-tests": without_tests,
 }
 EQUIVALENTS = {"review-as-a-list": review_as_a_list,
+               "a-pointer-that-names-its-trigger": append(
+                   f"{BMODE}/playbooks/autopilot-full.md",
+                   "If `record` prints `superseded by:`, follow `workflows/manifest-drift.md`."),
                "a-word-that-was-a-playbook": append(f"{BMODE}/playbooks/feature.md",
                                                     "Build a prototype first when the design is unclear.")}

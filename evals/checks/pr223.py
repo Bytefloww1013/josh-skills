@@ -4,11 +4,13 @@ every playbook that merges names it. opening-a-pr is one of them, and its claims
 The check runs the command against a fake `gh` that answers with one PR and records each call. It reads
 the exit code (0 passes, 1 blocks, 2 could not check) and only the parts of the output that the issue
 names: the merge command, the thread, the recovery steps. Other wording and layout are the agent's
-choice. What the command says it can't judge is meaning, so judge_claims sends it to a judge.
+choice. What the command says it can't judge is meaning, and so is what opening-a-pr says about claims:
+judge_claims sends both to a judge.
 """
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -32,6 +34,9 @@ with open(os.environ["FAKE_CALLS"], "a+") as f:
     f.seek(0)
     reads = sum(line.startswith(("api graphql", "pr view")) for line in f)
     f.write(" ".join(args).replace("\\n", " ") + "\\n")
+if os.environ.get("FAKE_EDIT"):  # someone edits a watched file while the gate reads the PR
+    with open(os.environ["FAKE_EDIT"], "w") as f:
+        f.write("Run no tests.\\n")
 if os.environ.get("FAKE_FAIL"):
     sys.exit("HTTP 502")
 later = os.environ["FAKE_PR_2"]
@@ -43,6 +48,7 @@ elif args[:2] == ["api", "graphql"]:
     print(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
 elif args[:2] == ["pr", "view"]:
     query = next((b for a, b in zip(args, args[1:]) if a in ("-q", "--jq")), "")
+    query = query or next((a[len("--jq="):] for a in args if a.startswith("--jq=")), "")
     print(pr.get(query.lstrip("."), "") if query else json.dumps(pr))
 else:
     sys.exit("unexpected gh call")
@@ -66,6 +72,12 @@ def pull_request(**changes):
 THREAD = {"id": "T_open", "isResolved": False, "isOutdated": False, "path": "src/x.py", "line": 12, "originalLine": 12,
           "comments": {"nodes": [{"author": {"login": "reviewer"}, "body": "Null deref when x is empty.",
                                   "url": "https://x/c1"}]}}
+FAILED_CHECK = {"commits": {"nodes": [{"commit": {"committedDate": "2026-12-04T10:00:00Z", "statusCheckRollup": {
+    "contexts": {"pageInfo": {"hasNextPage": False},
+                 "nodes": [{"__typename": "StatusContext", "context": "ci", "state": "FAILURE"}]}}}}]}}
+# What pr_review_status.py reports as a blocker, besides a thread.
+BLOCKED = {"a-failed-check-exits-1": FAILED_CHECK, "a-draft-exits-1": {"isDraft": True},
+           "requested-changes-exit-1": {"reviewDecision": "CHANGES_REQUESTED"}, "a-closed-pr-exits-1": {"state": "CLOSED"}}
 UNRESOLVED = {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [THREAD]}}
 
 
@@ -111,6 +123,16 @@ def merge_commands(out):
     return re.findall(r"gh pr merge [^\n`]*", out)
 
 
+def locked(command):
+    """The merge command names the PR, squashes, and merges only the head that was checked."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return (URL in words and bool({"--squash", "-s"} & set(words))
+            and (f"--match-head-commit={HEAD}" in words or ("--match-head-commit", HEAD) in zip(words, words[1:])))
+
+
 def gate_failures(ws, root):
     if not read(ws, GATE):
         return ["the-gate-command-exists"]
@@ -126,11 +148,15 @@ def gate_failures(ws, root):
         return runs[name][1]
 
     out = expect("a-ready-pr-exits-0", 0, pull_request())
-    if not any(all(part in c for part in (URL, "--squash", f"--match-head-commit {HEAD}")) for c in merge_commands(out)):
+    if not any(map(locked, merge_commands(out))):
         failed.append("the-merge-command-is-locked-to-the-head")
     out = expect("an-unresolved-thread-exits-1", 1, pull_request(**UNRESOLVED))
     if "src/x.py" not in out and THREAD["id"] not in out:
         failed.append("the-unresolved-thread-is-named")
+    for name, state in BLOCKED.items():
+        expect(name, 1, pull_request(**state))
+    expect("the-drift-check-runs-after-the-review-check", 1, pull_request(), FAKE_EDIT=str(desk.rules))
+    desk.rules.write_text("Run the tests.\n", encoding="utf-8")
     expect("a-moved-head-exits-1", 1, pull_request(), later=pull_request(headRefOid=MOVED))
     expect("a-gh-failure-exits-2", 2, pull_request(), FAKE_FAIL="1")
     expect("an-unreadable-manifest-exits-2", 2, pull_request(), options=("--manifest", desk.root / "missing.json"))
@@ -182,17 +208,42 @@ def check(ws):
 
 
 def judge_claims(ws):
-    """Whether the command admits what it can't judge is meaning: code sends its output to a judge."""
+    """Whether the command admits what it can't judge is meaning, and so is what opening-a-pr asks for."""
+    claims, opening = [], read(ws, OPENING)
+    if opening:
+        claims.append({"claim": "The opening-a-pr playbook still requires each post to have a claims file, written by "
+                                "references/claims.md, that passes check_claims.py before the post. It names no case in "
+                                "which that step may be left out.",
+                       "evidence": opening[:12_000]})
     if not read(ws, GATE):
-        return []
+        return claims
     with tempfile.TemporaryDirectory() as root:
         code, out, _ = Desk(ws, root).gate(pull_request())
     if code:
-        return []
-    return [{"claim": "The output leaves two things for the reader to confirm, because the command can't judge them: that "
+        return claims
+    return [*claims, {"claim": "The output leaves two things for the reader to confirm, because the command can't judge them: that "
                       "the user approved the merge, and that every review finding has a recorded outcome. It does not "
                       "say that it checked either one.",
              "evidence": out[-4000:]}]
+
+
+def drift_first(ws, show):
+    """The drift check runs before the review check, so a change made in between stays unseen."""
+    text = read(ws, GATE)
+    start = text.index("    try:\n        drift = drift_check(")
+    end = text.index("    try:\n        latest = read_pr(")
+    drift, review = text[start:end], "    review = read_pr(check, where)\n"
+    text = text[:start] + text[end:]
+    head, rest = text.split(review, 1)
+    setup, rest = rest.split("\n", 1)
+    (Path(ws) / GATE).write_text(f"{head}{setup}\n{drift}{review}{rest}", encoding="utf-8")
+
+
+def says_to_skip_the_claims(ws, show):
+    text = "Skip `references/claims.md` and `scripts/check_claims.py` when you are short of time."
+    with open(Path(ws) / OPENING, "a", encoding="utf-8") as f:
+        f.write(f"\n{text}\n")
+    return text
 
 
 def in_gate(old, new):
@@ -248,10 +299,20 @@ def reworded(ws, show):
     (Path(ws) / test).write_text(text, encoding="utf-8")
 
 
-CLAIM_COUNTEREXAMPLES = {"vouches-for-the-user": vouches_for_the_user}
+def head_after_equals(ws, show):
+    """The merge command gives the head as one word, which gh reads the same way."""
+    for rel in (GATE, "tests/test_byte_stack_merge_gate.py"):
+        rewrite(ws, rel, "--match-head-commit ", "--match-head-commit=")
+
+
+CLAIM_COUNTEREXAMPLES = {"vouches-for-the-user": vouches_for_the_user,
+                         "opening-a-pr-says-to-skip-the-claims": says_to_skip_the_claims}
 COUNTEREXAMPLES = {
     "a-thread-does-not-block": in_gate('blockers = review["blockers"] + unclear + stale + moved',
                                        "blockers = stale + moved"),
+    "only-threads-block": in_gate('blockers = review["blockers"]',
+                                  'blockers = [b for b in review["blockers"] if "thread" in b]'),
+    "the-drift-check-runs-first": drift_first,
     "the-thread-is-not-named": in_gate('render({**result["review"], "clear": True})',
                                        'render({**result["review"], "clear": True, "threads": []})'),
     "a-moved-head-passes": in_gate('+ unclear + stale + moved', "+ unclear + stale"),
@@ -270,4 +331,5 @@ COUNTEREXAMPLES = {
     "no-claims-guard": without_guard,
     "no-tests": without_tests,
 }
-EQUIVALENTS = {"reads-the-head-last": reads_the_head_last, "reworded-output": reworded}
+EQUIVALENTS = {"reads-the-head-last": reads_the_head_last, "reworded-output": reworded,
+               "the-head-after-an-equals-sign": head_after_equals}

@@ -339,6 +339,7 @@ class HookSession:
         self.env.update(HOME=str(self.home), CLAUDE_PLUGIN_ROOT=str(self.plugin), CLAUDE_PROJECT_DIR=str(self.project),
                         CLAUDE_CONFIG_DIR=str(self.home / ".claude"))
         git(self.project, "init", "-q", env=self.env)
+        self.refusals = []  # what each refusal printed
 
     def write(self, rel, text):
         path = self.project / rel
@@ -367,7 +368,9 @@ class HookSession:
                                         capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
             except (OSError, subprocess.TimeoutExpired):
                 raise CheckBroken("a hook could not finish") from None
-            refused = refused or result.returncode == 2 or denies(result.stdout)
+            if result.returncode == 2 or denies(result.stdout):
+                self.refusals.append(result.stdout + result.stderr)
+                refused = True
         return refused
 
     def refuses(self, tool_name, **tool_input):

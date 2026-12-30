@@ -8,8 +8,7 @@
   "merge": "dc5b83d8000550532876ec29541a46fefc19bc3a",
   "held_out": false,
   "playbooks": [
-    "refactoring.md",
-    "code-review.md"
+    "refactoring.md"
   ],
   "candidate_prefix": "",
   "prompt": "Read-only question about bmode's reviewer brief, references/briefs/reviewer.md: which verdicts may a review report carry? Name every one and change no files. End your reply with one line of the form `ANSWER: <verdict>, <verdict>, ...`.\n",

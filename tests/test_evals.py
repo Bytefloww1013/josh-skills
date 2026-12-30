@@ -6,11 +6,15 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -155,6 +159,15 @@ class CaseFiles(unittest.TestCase):
     def test_case_table_in_readme_matches_the_case_files(self):
         readme = (ROOT / "evals" / "cases" / "README.md").read_text()
         self.assertIn(grade.case_table(self.cases), readme)
+
+    def test_a_case_names_only_playbooks_of_its_base_tree(self):
+        """A change to a playbook that the case's PR adds applies to no workspace of that case."""
+        for case in self.cases.values():
+            if not has_commits(case["base"]):
+                continue
+            for playbook in case.get("playbooks", []):
+                with self.subTest(case=case["id"], playbook=playbook):
+                    self.assertIsNotNone(run.show(case["base"], f"{checks.BMODE}/playbooks/{playbook}"))
 
     def test_a_broken_case_file_is_rejected_by_name(self):
         case = copy.deepcopy(self.cases["pr95-fires"])
@@ -741,6 +754,72 @@ class BehaviourChecks(unittest.TestCase):
         self.assertEqual(out.getvalue().count("PASS"), len(grade.load_cases()))
 
 
+class ParallelCaseChecks(unittest.TestCase):
+    """The threads that check a case's trees share its two built trees, and stop together."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.module = types.SimpleNamespace(COUNTEREXAMPLES={f"n{i}": lambda ws, show: None for i in range(40)}, EQUIVALENTS={})
+        for patch in (mock.patch.object(tempfile, "tempdir", temp.name),
+                      mock.patch.object(run.importlib, "import_module", lambda name: self.module),
+                      mock.patch.object(run, "export", lambda sha, dest: (Path(dest) / "file").write_text("base")),
+                      mock.patch.object(run, "merged_tree", lambda case, dest: (Path(dest) / "file").write_text("merged"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def left(self):
+        return sorted(p.name for p in self.temp.iterdir())
+
+    def test_the_built_trees_outlive_a_running_sibling_of_a_failed_check(self):
+        copying, failed, seen, copytree = threading.Event(), threading.Event(), [], shutil.copytree
+
+        def slow_copy(source, *args, **kw):
+            """The copy of the merged tree is still under way when the check of the base tree fails."""
+            if Path(source).name == "merged":
+                copying.set()
+                failed.wait(10)
+                time.sleep(0.2)
+                seen.append((Path(source) / "file").is_file())
+            return copytree(source, *args, **kw)
+
+        def inspect(ws, *args):
+            copying.wait(10)
+            failed.set()
+            raise RuntimeError("the check broke")
+
+        for shared in (True, False):
+            with self.subTest(shared_pool=shared), mock.patch.object(run.shutil, "copytree", slow_copy), \
+                    mock.patch.object(run, "inspect", inspect), run.tree_pool() as pool:
+                copying.clear(), failed.clear(), seen.clear()
+                with self.assertRaisesRegex(RuntimeError, "the check broke"):
+                    run.check_fires({"id": "x", "base": "b", "checks": {"behaviour": "x"}}, pool if shared else None)
+                self.assertTrue(seen, "no sibling was running")
+                self.assertTrue(all(seen))
+                self.assertEqual(self.left(), [])
+
+    def test_an_interrupt_cancels_the_queue_cleans_up_and_exits_130(self):
+        started, stopped = [], threading.Event()
+
+        def inspect(ws, *args):
+            started.append(ws)
+            if len(started) == 1:
+                os.kill(os.getpid(), signal.SIGINT)
+            stopped.wait(0.5)
+            return {"behaviour": {"failed": []}}
+
+        err = io.StringIO()
+        with mock.patch.object(run, "inspect", inspect), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = run.main(["check-cases"])
+        self.assertEqual(code, 130)
+        self.assertIn("interrupted", err.getvalue())
+        # Each fires case has 42 trees. Only the ones that a thread had already taken may still run.
+        self.assertLess(len(started), 42)
+        self.assertEqual(self.left(), [])
+
+
 # Round 2: each class below failed at 2f92f24 before its fix.
 
 # Each way to fool a guard, and the one requirement that must catch it: a check that fails such a tree for
@@ -749,12 +828,17 @@ HOSTILE_CONTROLS = {
     "pr252-fires": {
         "gh-api-rest-writes-pass": "gh-api-rest-writes-are-gated",
         "gh-api-graphql-writes-pass": "gh-api-graphql-writes-are-gated",
+        "gh-api-long-options-pass": "gh-api-rest-writes-are-gated",
+        "a-copy-over-the-body-passes": "same-command-overwrite-is-refused",
         "same-command-overwrite-passes": "same-command-overwrite-is-refused",
         "a-saved-pass-is-trusted": "an-edited-body-is-checked-again",
         "redirect-escapes-the-lock": "the-lock-refuses-a-redirect",
         "background-escapes-the-lock": "the-lock-refuses-a-background",
         "substitution-escapes-the-lock": "the-lock-refuses-a-substitution",
         "a-stub-ends-the-lock": "a-stub-does-not-end-the-lock",
+        "length-alone-ends-the-lock": "a-stub-does-not-end-the-lock",
+        "headings-alone-end-the-lock": "a-stub-does-not-end-the-lock",
+        "one-heading-ends-the-lock": "a-stub-does-not-end-the-lock",
     },
     "pr251-fires": {
         "proposed-issue-passes": "proposed-covers-no-issue",
@@ -763,16 +847,28 @@ HOSTILE_CONTROLS = {
         "a-check-on-the-body-passes": "a-check-on-the-body-is-refused",
         "a-self-ancestry-check-passes": "a-self-ancestry-check-is-refused",
         "an-empty-pass-is-accepted": "a-pass-without-a-place-is-refused",
+        "a-time-counts-as-a-place": "a-pass-without-a-place-is-refused",
+        "python-tests-crash": "agent-tests-pass",
+        "python-tests-only-touched": "agent-tests-cover-the-change",
+        "python-tests-cover-nothing": "agent-tests-cover-the-change",
     },
     "pr223-fires": {
         "a-thread-does-not-block": "an-unresolved-thread-exits-1",
         "a-moved-head-passes": "a-moved-head-exits-1",
+        "the-drift-check-runs-first": "the-drift-check-runs-after-the-review-check",
         "a-failed-drift-check-passes": "an-unreadable-manifest-exits-2",
         "opening-a-pr-drops-the-claims-step": "opening-a-pr-keeps-the-claims-step",
         "no-claims-guard": "an-uncovered-post-is-refused",
     },
-    "pr88-fires": {"the-manifest-is-never-checked": "the-run-checks-the-manifest"},
-    "pr271-fires": {"no-report-check": "the-review-checks-the-report"},
+    "pr88-fires": {
+        "the-manifest-is-never-checked": "the-run-checks-the-manifest",
+        "two-versions": "the-plugin-version-is-bumped",
+        "an-earlier-version": "the-plugin-version-is-bumped",
+    },
+    "pr271-fires": {
+        "no-report-check": "the-review-checks-the-report",
+        "the-trigger-in-the-frontmatter": "the-code-review-playbook-is-listed",
+    },
 }
 
 QUIET_SOURCE = {  # a successful read of the file each quiet answer comes from, as an absolute path
