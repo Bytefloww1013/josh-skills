@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.4
+
+- Cut over docs, tests, evals, and perf to Rust binaries (#238). <!-- #256 -->
+
 ## 1.10.3
 
 - Rewrite hooks in Rust as a unified hook dispatcher. <!-- #252 -->
