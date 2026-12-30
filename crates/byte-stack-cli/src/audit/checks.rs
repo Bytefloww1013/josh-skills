@@ -647,8 +647,11 @@ fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
 
 /// Checks how much text a playbook makes an agent read. The agent opens an optional companion only when it needs one, so
 /// that text does not count.
-fn playbook_size(files: &Files, path: &str, text: &str) -> Option<Finding> {
-    path.strip_prefix("skills/bmode/playbooks/")?;
+fn playbook_size(files: &Files, path: &str, text: &str) -> Vec<Finding> {
+    let mut found = Vec::new();
+    if !path.starts_with("skills/bmode/playbooks/") {
+        return found;
+    }
     let mut bytes = text.len();
     // `assets expand` refuses a list with a bad name, and `undeclared` reports it.
     for (section, skill) in listed_skills(text).unwrap_or_default() {
@@ -656,13 +659,14 @@ fn playbook_size(files: &Files, path: &str, text: &str) -> Option<Finding> {
             continue;
         }
         if !skill.is_in(Some(PLUGIN)) {
-            return Some(size(
+            found.push(size(
                 path,
                 format!(
                     "The playbook requires `{skill}`, and an audit can't count the bytes of another plugin."
                 ),
                 "List it under optional-companions.",
             ));
+            continue;
         }
         let file = if section == "principles" {
             format!("{PRINCIPLES}{}.md", skill.slug)
@@ -671,15 +675,16 @@ fn playbook_size(files: &Files, path: &str, text: &str) -> Option<Finding> {
         };
         bytes += files.text(&file).map_or(0, str::len);
     }
-    (bytes > PLAYBOOK_LIMIT).then(|| {
-        size(
+    if bytes > PLAYBOOK_LIMIT {
+        found.push(size(
             path,
             format!(
                 "The playbook and what it requires are {bytes} bytes (limit {PLAYBOOK_LIMIT})."
             ),
             "Trim these files, or require fewer skills and principles.",
-        )
-    })
+        ));
+    }
+    found
 }
 
 fn invocation_finding(path: &str, line: usize, problem: String, fix: String) -> Finding {
@@ -1437,10 +1442,12 @@ mod tests {
         ] {
             assert_only(&found(lists), "(limit 17000)");
         }
-        assert_only(
-            &found("skills: arch-skills:audit"),
-            "can't count the bytes of another plugin",
-        );
+        // The bytes of the other files still count.
+        let both = found("skills: arch-skills:audit, byte-stack:how");
+        assert_eq!(both.len(), 2, "{both:?}");
+        for text in ["can't count the bytes of another plugin", "(limit 17000)"] {
+            assert!(both.iter().any(|found| found.contains(text)), "{both:?}");
+        }
         assert_eq!(
             found("optional-companions: arch-skills:audit, byte-stack:how"),
             Vec::<String>::new()

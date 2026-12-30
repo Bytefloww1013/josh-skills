@@ -412,6 +412,15 @@ def find_audit_errors(skills_dir: Path) -> list[str]:
     ]
 
 
+def playbook_size_problems(launch: Path) -> list[str]:
+    """Return each finding of the audit about the size of a playbook, also one about bytes that it can't count."""
+    return [
+        f"{Path(found['path']).name}: {found['problem']}"
+        for found in run_audit(launch)["findings"]
+        if found["kind"] == "size" and found["path"].startswith("skills/bmode/playbooks/")
+    ]
+
+
 def oversized_playbooks(launch: Path) -> dict[str, int]:
     """Return each playbook that is over the byte limit of the audit, with the bytes that the audit counts for it."""
     problem = re.compile(r"The playbook and what it requires are (\d+) bytes")
@@ -1722,7 +1731,24 @@ class PlaybookMetadataTests(unittest.TestCase):
                     self.assertTrue(Path(skill_path).is_file(), f"missing SKILL.md for {ref}: {skill_path}")
 
     def test_the_files_that_a_playbook_requires_stay_within_the_byte_limit(self):
-        self.assertEqual(oversized_playbooks(LAUNCH), {})
+        self.assertEqual(playbook_size_problems(LAUNCH), [])
+
+    def test_a_required_skill_of_another_plugin_hides_no_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "plugins/byte-stack"
+            shutil.copytree(ROOT / "plugins/byte-stack", plugin)
+            launch = plugin / LAUNCH.relative_to(ROOT / "plugins/byte-stack")
+            path = plugin / "skills/bmode/playbooks/refactoring.md"
+            text = path.read_text(encoding="utf-8")
+            foreign = re.sub(r"(?m)^skills:", "skills: arch-skills:state-machine-audit,", text, count=1)
+            self.assertNotEqual(foreign, text)
+            uncounted = ("refactoring.md: The playbook requires `arch-skills:state-machine-audit`, "
+                         "and an audit can't count the bytes of another plugin.")
+            path.write_text(foreign, encoding="utf-8")
+            self.assertEqual(playbook_size_problems(launch), [uncounted])
+            path.write_text(foreign + "x" * 3_000, encoding="utf-8")
+            self.assertIn(uncounted, playbook_size_problems(launch))
+            self.assertGreater(oversized_playbooks(launch).get("refactoring.md", 0), 17_000)
 
     def test_the_audit_counts_the_bytes_that_expand_loads_for_every_playbook(self):
         with tempfile.TemporaryDirectory() as tmp:
