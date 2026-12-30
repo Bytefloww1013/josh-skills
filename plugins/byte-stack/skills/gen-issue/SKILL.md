@@ -26,15 +26,15 @@ If the request is too vague to fill Why and Requirements, ask one short question
 
 Grill the user until the request is one narrow issue: a single problem, a clear in/out scope, the area of the code it touches, and an observable Definition of Done. The step is complete when every section of Step 3's body can be written from the user's answers alone, with no guess left.
 
-1. Read the code, docs and ADRs the request touches (`codegraph_explore` where `.codegraph/` exists). Write the open questions: one decision each, broadest first (what problem, then scope, then area, then behaviour, then done).
-2. For each question, give an independent reader the original request, the question, concrete repository evidence and earlier answers. Ask for a recommendation, supporting evidence and remaining ambiguity. Use the host default unless an applicable policy specifies a target. If delegation is unavailable, evaluate the question directly.
-3. Open each cited `path:line` and keep only the proof that says what the Decider claims.
-4. Ask one question at a time, in chat: the question, then the answers as a numbered list, the recommended one first with `(Recommended)` and its proof. The user picks a number or writes their own answer. End the turn and wait.
+1. Read the code, docs and ADRs the request touches (`codegraph_explore` where `.codegraph/` exists). Write the open questions: one decision each, broadest first (what problem, then scope, then area, then behaviour, then done). Then repeat steps 2-5 for each open question, one question at a time, and finish one question before you start the next.
+2. Give an independent reader the original request, the question, concrete repository evidence and the answers to earlier questions, if any. Ask for a recommendation, supporting evidence and remaining ambiguity. Use the host default unless an applicable policy specifies a target. If delegation is unavailable, evaluate the question directly.
+3. Open each cited `path:line` and keep only the proof that says what the independent reader claims.
+4. Ask the question in chat: the question, then the answers as a numbered list, the recommended one first with `(Recommended)` and its proof. The user picks a number or writes their own answer. End the turn and wait.
 5. Accept the answer, or push back with the proof. Each question gets at most two pushbacks:
    - First: the answer conflicts with the code, a doc or the architecture.
    - Second: only for a **one-way door**: the answer risks irreversible harm (data loss, production), changes the architecture (module boundaries, storage or a public interface). Name which.
    - After that, or when the user holds their answer, the user's answer is final. Record any accepted irreversible consequence in the issue.
-6. Once complete, post the interpretation in 2-4 lines and go on to Step 2 when the user says yes.
+6. When no question is open, post the interpretation in 2-4 lines and go on to Step 2 when the user says yes.
 
 ## Step 2 - Title
 
@@ -85,7 +85,9 @@ Add any other labels from Step 1 that clearly fit (type, area, priority). Never 
 
 ## Step 5 - Create
 
-Write the body to a temp file outside the repo. Beside it, write `<temp file>.claims` with one claim per checkable fact in the title and body: each URL, `#N`, advisory id, version, commit SHA and `path:line`, and each cited `path:line` as a `QUOTE` line with its quoted text (the Decider's proof when Step 1b ran). The format and examples are in bmode's `references/claims.md`; find it with `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references claims.md`. From the target checkout, run:
+Locate the installed `bmode` skill directory (sibling `../bmode` in a full plugin install). If `bmode` is unavailable in a selective install, report that `bmode` is required to check the claims, give the user the drafted title and body, and stop without creating the issue.
+
+Write the body to a temp file outside the repo. Beside it, write `<temp file>.claims` with one claim per checkable fact in the title and body: each URL, `#N`, advisory id, version, commit SHA and `path:line`, and each cited `path:line` as a `QUOTE` line with its quoted text (the independent reader's proof when Step 1b ran). The format and examples are in bmode's `references/claims.md`; find it with `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references claims.md`. From the target checkout, run:
 
 ```
 sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <temp file>

@@ -52,7 +52,7 @@ The log, together with the diff, is what lets the human come back and trust the 
 
 - Log every decision you made without asking, with its reason, so the human can correct it.
 - Log reverted steps too. A negative result is evidence.
-- For ambitious work, commit the log with the change so the reviewer reads it in the PR. If the repo ignores working plans, include the relevant decisions in the review handoff.
+- For ambitious work, commit the log with the change so the reviewer reads it in the PR. A log in the git-ignored `tmp/` or the session scratchpad is not tracked, so first copy it to a tracked path: next to the repo's plans or decision records, otherwise `docs/decision-log-<topic>.md`. If the repo ignores that path or does not keep working plans, leave the log where it is and include the relevant decisions in the review handoff.
 
 ## Phase E: Verify and hand back
 

@@ -52,16 +52,16 @@ The handoff must be accurate and actionable. Check it against the repo, not memo
 
 ## 3. Commit only that file
 
-Commit only after the check passes. In a git repo, commit the handoff alone, leaving the user's other staged or unstaged changes untouched:
+Commit only after the check passes. In a git repo, commit the handoff alone, leaving the user's other staged or unstaged changes untouched. `<root>` is the folder that holds `handoff/`, as an absolute path, because the shell may be in another folder:
 
 ```bash
-git add -- handoff/<file> && git commit -m "docs: handoff <timestamp>" -m "Co-Authored-By: <the attribution line this session uses>" -- handoff/<file>
+git -C "<root>" add -- handoff/<file> && git -C "<root>" commit -m "docs: handoff <timestamp>" -m "Co-Authored-By: <the attribution line this session uses>" -- handoff/<file>
 ```
 
-Confirm it landed with `git log -1 --stat`. Skip the commit outside git, and where `handoff/` is gitignored (`git check-ignore -q handoff/` succeeds): there the saved file is enough, and the hook keeps only the newest three handoffs on disk. Don't push.
+Confirm it landed with `git -C "<root>" log -1 --stat`. Skip the commit outside git, and where `handoff/` is gitignored (`git -C "<root>" check-ignore -q handoff/` succeeds): there the saved file is enough, and the hook keeps only the newest three handoffs on disk. Don't push.
 
 ## 4. Carry on
 
-After the commit, say in one line which handoff was written, then go back to the task. The guard is part of the plugin's `byte-stack-hook` program. It blocks other tools until you commit the handoff or save it if step 3 skips the commit. When the autocompact runs (the session model's window set by /autocompact minus the 33k "Autocompact buffer" in the /context panel: ~302k at 335000), it pastes this handoff into the compacted context as "Previous context", next to the compact summary.
+After the commit, say in one line which handoff was written, then go back to the task. The guard blocks other tools until you commit the handoff, or until you save it if step 3 skips the commit. When the autocompact runs, the guard pastes this handoff into the compacted context as "Previous context", next to the compact summary.
 
 If the compaction comes before the handoff is saved, the guard puts it off (up to 25k tokens of growth) and tells you. Write the handoff at once, with the Write tool, at the path the notice names. After the compaction, run the step 2 checks the paste asks for.
