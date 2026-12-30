@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Tests for pre_pr_reminder.py (Claude Code and Antigravity payloads). Standard library only."""
-import fnmatch
+"""Tests for the reminder hook, run through its launcher (Claude Code and Antigravity payloads). Standard library only."""
 import json
 import os
+import re
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent / "pre_pr_reminder.py"
+LAUNCH = Path(__file__).resolve().parent / "bin/launch.sh"
 HOOKS_JSON = Path(__file__).resolve().parent / "hooks.json"
 ANTIGRAVITY_HOOKS_JSON = Path(__file__).resolve().parent.parent / "hooks.json"
+GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 ENV = {
-    **os.environ,
+    **{k: v for k, v in os.environ.items() if k not in GIT_VARIABLES},
     "GIT_AUTHOR_NAME": "Test",
     "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test",
@@ -42,9 +42,9 @@ def make_branch(root, files):
     git(root, "commit", "-m", "change")
 
 
-def invoke(payload_text, proc_cwd=None, env=None, args=()):
+def invoke(payload_text, proc_cwd=None, env=None):
     out = subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
+        ["/bin/sh", str(LAUNCH)],
         input=payload_text,
         cwd=str(proc_cwd) if proc_cwd is not None else None,
         env=env,
@@ -55,10 +55,9 @@ def invoke(payload_text, proc_cwd=None, env=None, args=()):
     return out.stdout.strip()
 
 
-def run_claude(command, cwd, *, wrapper=False):
-    """One Claude Code handler run; `wrapper` is the `if: "Bash(*pr-create.sh*)"` handler, which passes --wrapper."""
+def run_claude(command, cwd, env=None):
     payload = {"tool_input": {"command": command}, "cwd": str(cwd), "tool_use_id": "toolu_01"}
-    return invoke(json.dumps(payload), args=("--wrapper",) if wrapper else ())
+    return invoke(json.dumps(payload), env=env)
 
 
 def run_antigravity(command, cwd=None, *, arg_key="CommandLine", workspace_paths=None, proc_cwd=None):
@@ -295,15 +294,16 @@ class PrePrReminderTest(unittest.TestCase):
         self.assertEqual(invoke("null"), "")
 
 
-class AntigravityDeliveryTest(unittest.TestCase):
-    """Antigravity drops `reason` on an allowed tool call, so the reminder is kept for the conversation and sent as
-    a system message by the PreInvocation hook, before the model's next call."""
+class AntigravityDenyOnceTest(unittest.TestCase):
+    """Antigravity drops the text of an allowed call, so the first call for a commit is denied and the retry is not."""
+
+    ALLOW = {"decision": "allow"}
+    CREATE = "gh pr create --base main --title t"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.data = self.root / "plugin-data"
-        self.data.mkdir()
         self.env = {**ENV, "PLUGIN_DATA": str(self.data)}
         self.code_repo = self.root / "code"
         make_branch(self.code_repo, ["src/app.py"])
@@ -311,87 +311,159 @@ class AntigravityDeliveryTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def pre_tool(self, command, cwd, conversation="conv-1", env=None):
+    def call(self, name, args, cwd=None, conversation="conv-1", env=None):
         payload = {
             "hookEventName": "PreToolUse",
             "conversationId": conversation,
-            "cwd": str(cwd),
-            "toolCall": {"id": "toolu_01", "name": "run_command", "args": {"CommandLine": command}},
+            "cwd": str(cwd or self.code_repo),
+            "toolCall": {"id": "toolu_01", "name": name, "args": args},
         }
         return json.loads(invoke(json.dumps(payload), env=env or self.env))
 
-    def pre_invocation(self, conversation="conv-1", env=None, **extra):
-        payload = {"hookEventName": "PreInvocation", "invocationNum": 1, **extra}
-        if conversation is not None:
-            payload["conversationId"] = conversation
-        return json.loads(invoke(json.dumps(payload), env=env or self.env))
+    def pre_tool(self, command, cwd=None, **options):
+        return self.call("run_command", {"CommandLine": command}, cwd, **options)
 
-    def assert_delivers_reminder(self, out):
-        steps = out.get("injectSteps") or []
-        self.assertEqual(len(steps), 1, out)
-        self.assertIn("pr-erosion-check", steps[0]["systemMessage"]["systemMessage"])
+    def assert_denied(self, out):
+        self.assertEqual(out.get("decision"), "deny", out)
+        self.assertIn("pr-erosion-check", out["reason"])
 
-    def test_reminder_reaches_the_next_model_call_once(self):
+    def commit(self, repo):
+        git(repo, "commit", "--allow-empty", "-m", "next")
+
+    def test_the_first_call_is_denied_and_the_retry_is_allowed(self):
         for command in (
-            "gh pr create --base main --title t",
+            self.CREATE,
+            "gh pr new --title t",
+            "gh api -X POST repos/o/r/pulls -f title=t -f head=x -f base=main",
             "bash scripts/pr-create.sh --title t",
             "bash scripts/pr-create.sh --title t || gh pr create --title t",
         ):
             with self.subTest(command=command):
-                self.assertEqual(self.pre_tool(command, self.code_repo), {"decision": "allow"})
-                self.assert_delivers_reminder(self.pre_invocation())
-                self.assertEqual(self.pre_invocation(), {})
+                self.commit(self.code_repo)
+                self.assert_denied(self.pre_tool(command))
+                self.assertEqual(self.pre_tool(command), self.ALLOW)
+                self.assertEqual(self.pre_tool(command), self.ALLOW)
 
-    def test_another_conversation_gets_nothing(self):
-        self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation="conv-1")
-        self.assertEqual(self.pre_invocation("conv-2"), {})
-        self.assert_delivers_reminder(self.pre_invocation("conv-1"))
+    def test_a_new_commit_is_denied_once_again(self):
+        self.assert_denied(self.pre_tool(self.CREATE))
+        self.assertEqual(self.pre_tool(self.CREATE), self.ALLOW)
+        self.commit(self.code_repo)
+        self.assert_denied(self.pre_tool(self.CREATE))
+        self.assertEqual(self.pre_tool(self.CREATE), self.ALLOW)
 
-    def test_docs_only_branch_and_other_commands_keep_nothing(self):
+    def test_each_conversation_is_denied_once(self):
+        for conversation in ("conv-1", "conv-2", "a/b", "a_b", "../../escape"):
+            with self.subTest(conversation=conversation):
+                self.assert_denied(self.pre_tool(self.CREATE, conversation=conversation))
+                self.assertEqual(self.pre_tool(self.CREATE, conversation=conversation), self.ALLOW)
+        outside = [p for p in self.root.rglob("*") if p.is_file() and p.stat().st_size == 0
+                   and not p.is_relative_to(self.data) and ".git" not in p.parts]
+        self.assertEqual(outside, [])
+
+    def test_t3_tools_are_denied_once(self):
+        args = {"title": "t", "body": "b"}
+        for name, call in (
+            ("pull_request_create", args),
+            ("mcp__t3-code__pull_request_create", args),
+            ("tool_call", {"name": "pull_request_create", "arguments": args}),
+            ("call_mcp_tool", {"ServerName": "t3-code", "ToolName": "pull_request_create", "Arguments": args}),
+        ):
+            with self.subTest(name=name):
+                self.commit(self.code_repo)
+                self.assert_denied(self.call(name, call))
+                self.assertEqual(self.call(name, call), self.ALLOW)
+
+    def test_other_t3_tools_are_allowed(self):
+        text = "Then call pull_request_create or run gh pr create."
+        for name, call in (
+            ("mcp__t3-code__create_issue", {"title": "t", "body": text}),
+            ("tool_call", {"name": "create_issue", "arguments": {"body": text}}),
+            ("call_mcp_tool", {"ServerName": "t3-code", "ToolName": "pull_request_read", "Arguments": {}}),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self.call(name, call), self.ALLOW)
+
+    def test_docs_only_branch_and_mentions_are_allowed(self):
         docs_repo = self.root / "docs"
         make_branch(docs_repo, ["docs/a.md"])
-        self.assertEqual(self.pre_tool("gh pr create --base main --title t", docs_repo), {"decision": "allow"})
-        self.assertEqual(self.pre_tool("git status", self.code_repo), {"decision": "allow"})
-        self.assertEqual(self.pre_invocation(), {})
+        self.assertEqual(self.pre_tool(self.CREATE, docs_repo), self.ALLOW)
+        self.assertEqual(self.call("pull_request_create", {"title": "t", "base": "main"}, docs_repo), self.ALLOW)
+        own = "gh api 'repos/{owner}/{repo}/pulls' -f title=t -f head=x -f base=main"
+        self.assertEqual(self.pre_tool(own, docs_repo), self.ALLOW)
+        for command in ("git status", "echo 'gh pr create'", "cat <<'EOF'\ngh pr create\nEOF"):
+            self.assertEqual(self.pre_tool(command), self.ALLOW)
+        self.assertFalse(self.data.exists())
 
-    def test_model_calls_with_nothing_kept_get_an_empty_answer(self):
-        self.assertEqual(self.pre_invocation(), {})
-        self.assertEqual(self.pre_invocation(conversation=None), {})
-        self.assertEqual(self.pre_invocation(conversation=12), {})
+    def test_a_call_with_two_repos_is_denied_until_both_are_known(self):
+        other = self.root / "other"
+        make_branch(other, ["src/b.py"])
+        self.assert_denied(self.pre_tool(self.CREATE))
+        both = f"{self.CREATE}; cd {other} && {self.CREATE}"
+        self.assert_denied(self.pre_tool(both))
+        self.assertEqual(self.pre_tool(both), self.ALLOW)
 
-    def test_conversation_id_stays_inside_the_plugin_data_folder(self):
-        self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation="../../escape")
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["code", "plugin-data"])
-        self.assert_delivers_reminder(self.pre_invocation("../../escape"))
+    def test_without_a_commit_the_call_is_still_denied_only_once(self):
+        folder = self.root / "no-repo"
+        folder.mkdir()
+        for command, cwd in ((self.CREATE, folder), (f"cd $REPO && {self.CREATE}", self.code_repo)):
+            with self.subTest(command=command):
+                self.assert_denied(self.pre_tool(command, cwd))
+                self.assertEqual(self.pre_tool(command, cwd), self.ALLOW)
 
-    def test_reminders_older_than_a_day_are_dropped(self):
-        self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation="old")
+    def test_records_older_than_a_day_are_dropped(self):
+        self.assert_denied(self.pre_tool(self.CREATE))
         kept = [p for p in self.data.rglob("*") if p.is_file()]
         self.assertEqual(len(kept), 1)
         two_days_ago = time.time() - 2 * 24 * 3600
         os.utime(kept[0], (two_days_ago, two_days_ago))
-        self.assertEqual(self.pre_invocation("new"), {})
+        self.assert_denied(self.pre_tool(self.CREATE, conversation="new"))
         self.assertFalse(kept[0].exists())
-        self.assertEqual(self.pre_invocation("old"), {})
+        self.assert_denied(self.pre_tool(self.CREATE))
 
     def test_without_plugin_data_the_temp_folder_is_used(self):
         tmpdir = self.root / "tmp"
         tmpdir.mkdir()
         env = {k: v for k, v in self.env.items() if k != "PLUGIN_DATA"}
         env["TMPDIR"] = str(tmpdir)
-        self.assertEqual(self.pre_tool("gh pr create --base main --title t", self.code_repo, env=env), {"decision": "allow"})
+        self.assert_denied(self.pre_tool(self.CREATE, env=env))
         self.assertTrue(any(p.is_file() for p in tmpdir.rglob("*")))
-        self.assert_delivers_reminder(self.pre_invocation(env=env))
+        self.assertEqual(self.pre_tool(self.CREATE, env=env), self.ALLOW)
 
-    def test_reminder_falls_back_to_reason_when_it_cannot_be_kept(self):
+    def test_a_call_that_cannot_be_recorded_is_never_denied(self):
         blocked = self.root / "not-a-folder"
         blocked.write_text("x", encoding="utf-8")
-        env = {**self.env, "PLUGIN_DATA": str(blocked)}
-        out = self.pre_tool("gh pr create --base main --title t", self.code_repo, env=env)
-        self.assertEqual(out.get("decision"), "allow")
-        self.assertIn("pr-erosion-check", out.get("reason", ""))
-        out = self.pre_tool("gh pr create --base main --title t", self.code_repo, conversation=None)
-        self.assertIn("pr-erosion-check", out.get("reason", ""))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        linked = self.root / "linked"
+        linked.symlink_to(elsewhere)
+        for options in ({"env": {**self.env, "PLUGIN_DATA": str(blocked)}},
+                        {"env": {**self.env, "PLUGIN_DATA": str(linked)}}, {"conversation": None}):
+            with self.subTest(options=list(options)):
+                out = self.pre_tool(self.CREATE, **options)
+                self.assertEqual(out.get("decision"), "allow")
+                self.assertIn("pr-erosion-check", out.get("reason", ""))
+
+    def test_no_model_call_gets_a_late_reminder(self):
+        self.assert_denied(self.pre_tool(self.CREATE))
+        payload = {"hookEventName": "PreInvocation", "conversationId": "conv-1", "invocationNum": 1}
+        self.assertEqual(invoke(json.dumps(payload), env=self.env), "")
+
+
+class GitEnvironmentTest(unittest.TestCase):
+    """Git sets GIT_DIR and others for its own hooks. They must not point the check at another repository (#217)."""
+
+    def test_the_folder_decides_and_not_the_variables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            docs, code = Path(tmp) / "docs-repo", Path(tmp) / "code-repo"
+            make_branch(docs, ["docs/a.md"])
+            make_branch(code, ["src/app.py"])
+            for repo, other, reminded in ((docs, code, False), (code, docs, True)):
+                env = {**ENV, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other),
+                       "GIT_INDEX_FILE": str(other / ".git/index"), "GIT_COMMON_DIR": str(other / ".git"),
+                       "GIT_OBJECT_DIRECTORY": str(other / ".git/objects")}
+                subfolder = next(p for p in repo.iterdir() if p.is_dir() and p.name != ".git")
+                raw = run_claude("gh pr create --base main", subfolder, env=env)
+                self.assertEqual("pr-erosion-check" in raw, reminded, repo.name)
 
 
 def make_two_bases(root):
@@ -479,7 +551,7 @@ class CommandSplitTest(unittest.TestCase):
         self.check("bash scripts/pr-create.sh --base $BASE", True)
         self.check("bash scripts/pr-create.sh --base", True)
         self.check("cd $REPO && bash scripts/pr-create.sh --base same-code", True)
-        self.check("bash -c 'gh pr create --base same-code'", True)
+        self.check("bash -c 'gh pr create --base $BASE'", True)
 
     def test_option_values_are_not_base_flags(self):
         self.check("bash scripts/pr-create.sh --base main --body '--base=same-code'", True)
@@ -489,23 +561,43 @@ class CommandSplitTest(unittest.TestCase):
         self.check("bash scripts/pr-create.sh -dB same-code", False)
         self.check("bash scripts/pr-create.sh -B=same-code --body=--base=main", False)
 
-    def test_env_chdir_makes_the_repo_unknown(self):
+    def test_a_pr_in_a_command_string_has_its_own_base(self):
+        self.check("bash -c 'gh pr create --base same-code'", False)
+        self.check("bash -c 'gh pr create --base main'", True)
+        self.check("gh pr create --base same-code; bash -c 'gh pr create --base main'", True)
+        self.check("bash scripts/pr-create.sh --base same-code; timeout 9 sh -c 'scripts/pr-create.sh --base main'", True)
+
+    def test_mentions_and_unreadable_commands_get_no_reminder(self):
+        for command in ("echo 'gh pr create'", 'rg "gh pr new" docs', "git commit -m 'gh pr create'",
+                        "cat > n.md <<'EOF'\ngh pr create\nEOF", "cat <<EOF\ngh api -X POST repos/o/r/pulls\nEOF",
+                        'bash -c "$SCRIPT"', "gh pr create --title 'open", "gh pr create --dry-run",
+                        "gh api repos/o/r/pulls", "gh api -X GET repos/o/r/pulls -f state=open"):
+            self.check(command, False)
+        # The same words as a command, beside a mention.
+        for command in ("echo 'gh pr create'; gh pr new", "cat <<'EOF' && gh pr create\nx\nEOF", "gh pr new --title t",
+                        "gh api -X POST repos/o/r/pulls -f title=t", 'gh api "repos/$REPO/pulls" -f title=t',
+                        "timeout 60 gh pr create", "exec bash scripts/pr-create.sh", "$(scripts/pr-create.sh)"):
+            self.check(command, True)
+
+    def test_env_chdir_picks_the_repo(self):
         docs, code = self.root / "docs", self.root / "code"
         make_branch(docs, ["docs/a.md"])
         make_branch(code, ["src/app.py"])
         self.check("bash scripts/pr-create.sh --base main", False, cwd=docs)
-        for start, other in ((docs, code), (code, docs)):
-            for form in (f"-C {other}", f"-C{other}", f"--chdir {other}", f"--chdir={other}", f"--ch {other}"):
-                self.check(f"env {form} bash scripts/pr-create.sh --base main", True, cwd=start)
-                self.check(f"env {form} gh pr create --base main", True, cwd=start)
+        for start, other, reminded in ((docs, code, True), (code, docs, False)):
+            for form in (f"-C {other}", f"-C{other}", f"--chdir {other}", f"--chdir={other}"):
+                self.check(f"env {form} bash scripts/pr-create.sh --base main", reminded, cwd=start)
+                self.check(f"env {form} gh pr create --base main", reminded, cwd=start)
+
+    def test_a_shortened_env_option_is_a_known_gap(self):
+        # The shared shell reader takes `--ch` for an unknown option, so it can't tell where the command starts.
+        self.check("env --ch /tmp gh pr create", False)
 
     def test_pr_text_in_a_found_commands_arguments_is_not_a_pr(self):
         docs = self.root / "docs"
         make_branch(docs, ["docs/a.md"])
         self.check("bash scripts/pr-create.sh --base main --title 'Document gh pr create'", False, cwd=docs)
         self.check("gh pr create --base main --body 'run gh pr create'", False, cwd=docs)
-        self.check("bash scripts/pr-create.sh --base main; bash -c 'gh pr create --base main'", True, cwd=docs)
-        self.check("gh pr create --base main; bash -c 'gh pr create --base main'", True, cwd=docs)
         self.check("bash scripts/pr-create.sh --base main --body \"$(gh pr create)\"", True, cwd=docs)
 
     def test_cd_applies_to_later_commands_in_the_same_shell(self):
@@ -517,124 +609,54 @@ class CommandSplitTest(unittest.TestCase):
         self.check(f"(cd {self.repo} && bash scripts/pr-create.sh --base same-code)", False, cwd=other)
 
 
-class WrapperHandlerTest(unittest.TestCase):
-    """Claude Code runs the plain handler when `Bash(gh pr create*)` matches and the --wrapper handler when
-    `Bash(*pr-create.sh*)` matches. Which handlers ran for each command is copied from real `claude --debug hooks`
-    sessions (the fix-pass manual-hook-check.txt), not from the script's own predicate."""
-
-    # (command, plain handler ran, --wrapper handler ran, reminders the agent got)
-    OBSERVED = [
-        ("bash scripts/pr-create.sh --title t", False, True, 1),
-        ("bash scripts/pr-create.sh --title t || gh pr create --title t", True, True, 1),
-        ('gh pr create --title "fix pr-create.sh"', True, True, 1),
-        ("cat scripts/pr-create.sh", False, True, 0),
-        ("bash scripts/pr-create.sh --title t && gh pr create --title t", True, True, 1),
-        ("bash scripts/pr-create.sh --title t; gh pr create --title t", True, True, 1),
-        ("bash scripts/pr-create.sh --title t | gh pr create --title t", True, True, 1),
-        ("bash scripts/pr-create.sh --title t\ngh pr create --title t", True, True, 1),
-        # Claude strips `VAR=x` before matching; the --wrapper check does not, so it reminds too (two, never zero).
-        ("GH_TOKEN=x gh pr create --title t || bash scripts/pr-create.sh --title t", True, True, 2),
-    ]
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.repo = Path(self.tmp.name) / "repo"
-        make_branch(self.repo, ["src/app.py"])
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def reminders(self, command, plain_ran, wrapper_ran):
-        outs = []
-        if plain_ran:
-            outs.append(run_claude(command, self.repo))
-        if wrapper_ran:
-            outs.append(run_claude(command, self.repo, wrapper=True))
-        return sum("pr-erosion-check" in o for o in outs)
-
-    def test_observed_sessions_get_the_observed_reminders(self):
-        for command, plain_ran, wrapper_ran, expected in self.OBSERVED:
-            with self.subTest(command=command):
-                self.assertEqual(self.reminders(command, plain_ran, wrapper_ran), expected)
-
-    def test_wrapper_handler_reminds_when_the_gh_handler_may_not_run(self):
-        # Shapes the real sessions did not prove for the gh handler: the --wrapper run reminds as well.
-        for command in (
-            "bash scripts/pr-create.sh & gh pr create --title t",
-            "(gh pr create --title t) || bash scripts/pr-create.sh",
-            '"gh" pr create --title t || bash scripts/pr-create.sh',
-            "gh  pr create --title t || bash scripts/pr-create.sh",
-            "# note\ngh pr create --title t || bash scripts/pr-create.sh",
-            "bash scripts/pr-create.sh $(gh pr create --title t)",
-            "env gh pr create --title t || bash scripts/pr-create.sh",
-            "if true; then\ngh pr create --title t\nfi\nbash scripts/pr-create.sh",
-            "{ true && gh pr create --title t; } || bash scripts/pr-create.sh",
-            "for x in 1; do gh pr create --title t; done; bash scripts/pr-create.sh",
-        ):
-            with self.subTest(command=command):
-                self.assertIn("pr-erosion-check", run_claude(command, self.repo, wrapper=True))
-
-    def test_wrapper_handler_is_quiet_without_a_wrapper_run(self):
-        for command in ("cat scripts/pr-create.sh", "gh pr create --title 'pr-create.sh'", "rg pr-create.sh"):
-            with self.subTest(command=command):
-                self.assertEqual(run_claude(command, self.repo, wrapper=True), "")
-
-    def test_docs_only_wrapper_is_quiet_in_both_handlers(self):
-        docs = Path(self.tmp.name) / "docs"
-        make_branch(docs, ["docs/a.md"])
-        for wrapper in (False, True):
-            self.assertEqual(run_claude("bash scripts/pr-create.sh --base main", docs, wrapper=wrapper), "")
-
-
 class FailOpenTest(unittest.TestCase):
-    def test_an_unexpected_error_exits_zero_without_output(self):
-        # subprocess.run replaced by None makes the git call raise TypeError, which no handler in the script expects.
-        code = ("import runpy, subprocess, sys; subprocess.run = None; sys.argv = [sys.argv[1]]; "
-                "runpy.run_path(sys.argv[0], run_name='__main__')")
-        payload = json.dumps({"tool_input": {"command": "bash scripts/pr-create.sh --base main"}, "cwd": "."})
-        out = subprocess.run([sys.executable, "-c", code, str(SCRIPT)], input=payload, capture_output=True, text=True)
-        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
+    PAYLOAD = json.dumps({"tool_input": {"command": "gh pr create"}, "cwd": "/"})
+
+    def test_without_git_the_reminder_still_comes(self):
+        self.assertIn("pr-erosion-check", invoke(self.PAYLOAD, env={"PATH": "/nonexistent"}))
+
+    def test_without_a_program_the_launcher_is_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launch = Path(tmp) / "launch.sh"
+            launch.write_bytes(LAUNCH.read_bytes())
+            out = subprocess.run(["/bin/sh", str(launch)], input=self.PAYLOAD,
+                                 env={"PATH": "/nonexistent"}, capture_output=True, text=True)
+            self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
+
+    def test_the_launcher_finds_the_program_with_an_empty_path_and_through_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "link.sh"
+            link.symlink_to(LAUNCH)
+            for path in ("", "/nonexistent"):
+                out = subprocess.run(["/bin/sh", str(link)], input=self.PAYLOAD, env={"PATH": path},
+                                     capture_output=True, text=True)
+                self.assertIn("pr-erosion-check", out.stdout, out.stderr)
 
 
 class HooksConfigTest(unittest.TestCase):
-    """Claude Code runs the script only when a handler's `if` permission rule matches the Bash command. The globs are
-    checked with fnmatch, which is close to, but not, Claude's own matcher; the README's Tests section gives the
-    manual `claude --debug hooks` check against the real matcher."""
+    """The registrations send every tool that can open a PR to the hook, which then reads the call itself. A narrower
+    rule on the command would miss `gh pr new`, `gh api` and wrapped commands."""
 
-    def bash_globs(self):
-        config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
-        globs = []
-        for group in config["hooks"]["PreToolUse"]:
-            self.assertEqual(group.get("matcher"), "Bash")
-            for handler in group["hooks"]:
-                rule = handler.get("if", "")
-                self.assertTrue(rule.startswith("Bash(") and rule.endswith(")"), rule)
-                self.assertIn("pre_pr_reminder.py", handler["command"])
-                globs.append(rule[len("Bash("):-1])
-        return globs
+    def only_group(self, path, plugin_key):
+        events = json.loads(path.read_text(encoding="utf-8"))[plugin_key]
+        self.assertEqual(list(events), ["PreToolUse"])
+        (group,) = events["PreToolUse"]
+        (handler,) = group["hooks"]  # one handler gives one reminder
+        self.assertNotIn("if", handler)
+        self.assertIn("hooks/bin/launch.sh", handler["command"])
+        return group["matcher"]
 
-    def assert_registered(self, command):
-        globs = self.bash_globs()
-        self.assertTrue(any(fnmatch.fnmatchcase(command, g) for g in globs), f"no `if` in {globs} matches {command!r}")
+    def test_claude_code_runs_the_hook_for_bash_and_the_t3_tools(self):
+        self.assertEqual(set(self.only_group(HOOKS_JSON, "hooks").split("|")),
+                         {"Bash", "mcp__t3-code__pull_request_create", "mcp__t3-code__tool_call"})
 
-    def test_gh_pr_create_is_registered(self):
-        self.assert_registered("gh pr create --title t")
-
-    def test_pr_create_wrapper_is_registered(self):
-        self.assert_registered("bash scripts/pr-create.sh --title t")
-
-    def test_only_the_wrapper_handler_passes_wrapper(self):
-        # Without --wrapper on the wrapper handler both handlers remind; with it on the gh handler neither may.
-        config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
-        handlers = {h["if"]: h["command"] for group in config["hooks"]["PreToolUse"] for h in group["hooks"]}
-        self.assertTrue(handlers["Bash(*pr-create.sh*)"].endswith(" --wrapper"), handlers)
-        self.assertNotIn("--wrapper", handlers["Bash(gh pr create*)"])
-        self.assertNotIn("--wrapper", ANTIGRAVITY_HOOKS_JSON.read_text(encoding="utf-8"))
-
-    def test_each_handler_has_one_rule(self):
-        # Claude's `if` takes one permission rule per handler, so each form needs its own handler.
-        for glob in self.bash_globs():
-            self.assertNotIn("|", glob)
+    def test_antigravity_runs_the_hook_for_commands_and_mcp_tools(self):
+        matcher = self.only_group(ANTIGRAVITY_HOOKS_JSON, "arch-skills")
+        for tool in ("run_command", "call_mcp_tool", "mcp_tool", "pull_request_create", "tool_call",
+                     "mcp__t3-code__pull_request_create", "mcp_t3-code_tool_call"):
+            self.assertTrue(re.fullmatch(matcher, tool), tool)
+        for tool in ("view_file", "write_to_file", "pull_request_read"):
+            self.assertFalse(re.fullmatch(matcher, tool), tool)
 
 
 if __name__ == "__main__":

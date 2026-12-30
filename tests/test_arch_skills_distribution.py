@@ -6,9 +6,16 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+import test_byte_stack_distribution as byte_stack
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/arch-skills"
+HOOKS = PLUGIN / "hooks"
+PROGRAMS = "bin"  # below HOOKS. The older skill files keep their own names, so the scan starts at the hook
+# The scan ignores case, and machine code holds a stray "soL" by chance. Nobody spells the name in these mixed cases.
+CHANCE_BYTES = r"(?!(?-i:soL|sOl|sOL|SoL|SOl)\b)"
 MARKETPLACE = ROOT / ".agents/plugins/marketplace.json"
 EXPECTED_SKILLS = (
     "architecture-decision-review",
@@ -118,6 +125,36 @@ class ArchSkillsDistributionTests(unittest.TestCase):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+    def binary_problems(self, folder):
+        with mock.patch.object(byte_stack, "PROGRAMS", PROGRAMS):
+            return byte_stack.binary_problems(folder, CHANCE_BYTES + f"(?:{byte_stack.DistributionTests._forbidden_terms()})")
+
+    def test_the_committed_hook_program_is_clean(self):
+        self.assertTrue((HOOKS / PROGRAMS / "linux-x86_64/arch-skills-hook").is_file())
+        self.assertEqual(self.binary_problems(HOOKS), [])
+
+    def test_the_binary_checks_cover_the_hook_folder(self):
+        program = f"{PROGRAMS}/linux-x86_64/arch-skills-hook"
+        for number, (problem, extra) in enumerate((
+            ("SHA256SUMS does not match the programs", b"\0"),
+            ("home path", b"\0/home/%s/x.rs\0" % b"someone"),
+            ("forbidden term", b"\0opus\0"),
+            ("forbidden term", b"\0sol\0"),
+            ("forbidden term", b"\0Sol\0"),
+        )):
+            with self.subTest(extra=extra):
+                copy = self.temp / f"copy-{number}"
+                shutil.copytree(HOOKS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+                with (copy / program).open("ab") as file:
+                    file.write(extra)
+                self.assertIn(problem, [p.rpartition(": ")[2] for p in self.binary_problems(copy)])
+
+    @unittest.skipUnless(shutil.which("readelf"), "readelf unavailable")
+    def test_the_committed_hook_program_is_stripped(self):
+        sections = self.command("readelf", "--sections", "--wide", str(HOOKS / PROGRAMS / "linux-x86_64/arch-skills-hook"))
+        self.assertNotIn(".symtab", sections)
+        self.assertNotIn(".debug_", sections)
 
     @unittest.skipUnless(shutil.which("claude"), "Claude Code CLI unavailable")
     def test_claude_validate(self):

@@ -1098,3 +1098,80 @@ fn double_bracket_redirections_stay_in_their_stage() {
     assert_eq!(seq.commands.len(), 2);
     assert!(!seq.may_overlap(0, 1));
 }
+
+#[test]
+fn a_gh_post_tells_its_base() {
+    let base = |cmd: &str| {
+        let analysis = read(cmd);
+        let post = parse_gh_post(analysis.commands[0].args()).expect("a post");
+        post.base.map(|base| base.known().unwrap_or("?").to_owned())
+    };
+    for (cmd, expected) in [
+        ("gh pr create --base main", Some("main")),
+        ("gh pr new --base=main -t x", Some("main")),
+        ("gh pr create -dB main", Some("main")),
+        ("gh pr create -B=one -Btwo", Some("two")),
+        ("gh pr create --base \"$BASE\"", Some("?")),
+        ("gh pr create --title t", None),
+        ("gh pr create --body '--base=x' --title -B", None),
+    ] {
+        assert_eq!(base(cmd).as_deref(), expected, "{cmd}");
+    }
+}
+
+#[test]
+fn only_a_post_to_the_pulls_of_a_repository_opens_one() {
+    let creates = |cmd: &str| {
+        parse_gh_api(read(cmd).commands[0].args()).is_some_and(|call| call.creates_pull_request())
+    };
+    for cmd in [
+        "gh api repos/o/r/pulls -f title=x",
+        "gh api -X POST /repos/o/r/pulls --input body.json",
+        "gh api --method=post 'repos/{owner}/{repo}/pulls?x=1'",
+        "gh api https://api.github.com/repos/o/r/pulls -f title=x",
+        "gh api \"repos/$REPO/pulls\" -f title=x",
+        "gh api repos/$OWNER/$NAME/pulls -F draft=true",
+    ] {
+        assert!(creates(cmd), "{cmd}");
+    }
+    for cmd in [
+        "gh api repos/o/r/pulls",
+        "gh api -X GET repos/o/r/pulls -f state=open",
+        "gh api repos/o/r/pulls/7/comments -f body=x",
+        "gh api repos/o/pulls -f title=x",
+        "gh api repos/o/pulls/issues -f title=x",
+        "gh api repos/o/r/issues -f title=repos/o/r/pulls",
+        "gh api \"$ENDPOINT\" -f title=x",
+        "gh api -X \"$METHOD\" repos/o/r/pulls",
+        "gh api graphql -f query=pulls",
+    ] {
+        assert!(!creates(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn the_script_of_a_shell_comes_after_its_options() {
+    let script = |cmd: &str| {
+        let analysis = read(cmd);
+        let (script, args) = analysis.commands[0].script()?;
+        Some((script.text.clone(), args.len()))
+    };
+    for cmd in [
+        "bash x.sh a b",
+        "/bin/sh -e -- x.sh a b",
+        "timeout 5 bash -eo pipefail --norc x.sh a b",
+    ] {
+        assert_eq!(script(cmd), Some(("x.sh".to_owned(), 2)), "{cmd}");
+    }
+    for cmd in ["bash -c x.sh a", "bash -s x.sh", "bash", "python3 x.sh"] {
+        assert_eq!(script(cmd), None, "{cmd}");
+    }
+}
+
+#[test]
+fn env_takes_a_file() {
+    assert_eq!(
+        commands("env -f .env --file=x --unset A gh pr list"),
+        ["gh|pr|list"]
+    );
+}

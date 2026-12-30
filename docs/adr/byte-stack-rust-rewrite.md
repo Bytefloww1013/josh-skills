@@ -4,8 +4,8 @@
 - **Date:** 2026-12-30
 - **Decision type:** Type 1 (one-way door: the language, the shared crate and the committed programs are costly to change once the tools depend on them)
 - **Deciders:** Repo maintainer; agent-drafted: yes
-- **Scope:** `Cargo.toml`, `crates/**`, `plugins/byte-stack/skills/{bmode,extract-assets}/bin/**`, `scripts/{verify,stage-plugin-bins}.sh`, `.github/workflows/{verify,byte-stack-release}.yml`
-- **Issues:** #235 built the base, #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts. The core takes in #209 and #217.
+- **Scope:** `Cargo.toml`, `crates/**`, `plugins/byte-stack/skills/{bmode,extract-assets}/bin/**`, `plugins/arch-skills/hooks/bin/**`, `scripts/{verify,stage-plugin-bins}.sh`, `.github/workflows/{verify,byte-stack-release}.yml`
+- **Issues:** #235 built the base, #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts. #246 replaced the hook of arch-skills. The core takes in #209 and #217.
 - **Supersedes:** the Python rule in [byte-stack-assets.md](byte-stack-assets.md), [byte-stack-capture.md](byte-stack-capture.md) and [byte-stack-extract.md](byte-stack-extract.md), for each script on the day that its Rust version replaces it. Their other decisions stay.
 
 ## Context and forces
@@ -21,7 +21,7 @@ Four facts limit the answer:
 
 ## Decision
 
-1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts under `plugins/byte-stack/`.
+1. **All new tooling in this repository is written in Rust.** Authors follow Microsoft's Pragmatic Rust Guidelines through `msrust`. `plugins/arch-skills/skills/`, `skills/`, `evals/` and `tests/perf/` keep their Python and Bash as a separate legacy scope, until an issue moves them. #236 replaced the hooks, #237 replaced the command-line tools, and #238 cut over the docs and tests and removed the retired Python scripts under `plugins/byte-stack/`. #246 replaced `plugins/arch-skills/hooks/pre_pr_reminder.py`.
 2. **One Cargo workspace at the root.** Crates are flat folders under `crates/`. The workspace sets edition 2024, Rust 1.89, every dependency version and every lint. `unsafe_code` is `forbid`. CI builds with 1.89, so a newer feature fails there.
 3. **`byte-stack-core` owns the shared logic.** The programs parse arguments and print, and the crate holds every rule that two of them need.
 
@@ -50,7 +50,9 @@ Four facts limit the answer:
 	| `sha1` | Git blob IDs |
 
 6. **One program answers every hook event.** `crates/byte-stack-hook` holds the guards and their tests. The package `crates/byte-stack` holds the programs, and `byte-stack-hook` is the first one. The guards share one read of the input and one parse of the command. A denial wins, and a fault of the program lets the tool run. Claude Code and Antigravity use the same program, and Codex registers no hook. The program checks claims directly through `byte-stack-core::claims`.
-7. **The compiled programs are committed.** The repository's owner allowed this for #235, for each program under 50 MB. They live in `plugins/byte-stack/skills/bmode/bin/<os>-<arch>/`, inside the `bmode` skill, so that a selective install gets them too. `linux-x86_64`, built for `x86_64-unknown-linux-gnu` on Ubuntu, is the only platform that a PR has to commit. `linux-aarch64`, `darwin-x86_64` and `darwin-aarch64` are optional, and a missing one never blocks a PR.
+
+	arch-skills installs without byte-stack, so it has its own program, `crates/arch-skills-hook`. It only reminds the agent about `pr-erosion-check`. On Claude Code it adds context. On Antigravity it denies the first call for each conversation and commit, because Antigravity drops the text of an allowed call.
+7. **The compiled programs are committed.** The repository's owner allowed this for #235, for each program under 50 MB. They live in `plugins/byte-stack/skills/bmode/bin/<os>-<arch>/`, inside the `bmode` skill, so that a selective install gets them too. `linux-x86_64`, built for `x86_64-unknown-linux-gnu` on Ubuntu, is the only platform that a PR has to commit. `linux-aarch64`, `darwin-x86_64` and `darwin-aarch64` are optional, and a missing one never blocks a PR. The program of arch-skills lives in `plugins/arch-skills/hooks/bin/<os>-<arch>/` under the same rules, which #246 asked for.
 8. **`bash scripts/stage-plugin-bins.sh` builds and places them.** The release profile strips symbols and uses link-time optimization with one codegen unit. The script replaces the build machine's paths and writes `bin/SHA256SUMS`. The same commit and Rust version give the same bytes. Commit the programs in the PR that changes their code. A version-bump PR never holds one, so the proof in the release script stays as it is.
 9. **A POSIX `sh` launcher finds the program.** `bmode/bin/launch.sh` and `extract-assets/bin/launch.sh` are the same file. The launcher sets `BYTE_STACK_PLUGIN_ROOT` and `BYTE_STACK_BMODE_DIR` from its own place, and runs the first program that it finds:
 
@@ -96,13 +98,14 @@ Committed programs have a cost. Each code change adds a few megabytes to the Git
 | 4 | `byte-stack-core` and the retired Python scripts | Algorithm | Two languages | 2 | Retired | #236, #237 and #238 deleted the retired Python scripts under `plugins/byte-stack/` |
 | 5 | A repository's own review check and the merge gate | Name + Type | Cross-process | 2 | OK | `schema_version`, and a result of `unknown` for any other shape |
 | 6 | `MAX_BULLETS` in `.github/scripts/byte_stack_release.py` and `crates/byte-stack-release/src/changelog.rs` | Value | Two languages | 2 | OK | Release tests re-parse every written changelog entry |
+| 7 | The `launch.sh` of byte-stack and the one of arch-skills | Algorithm | Sibling plugins | 2 | OK | Each has its own tests. They differ in the variable that names a program, the folders and the answer without a program |
 
 ## Fitness functions
 
 | ID | Checks | Command | Where |
 | --- | --- | --- | --- |
 | `FF-RUST-1` | Format, lints, unit tests, hostile neighbours, linear time on long input, no panic on random text | `cargo fmt --all --check && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked` | Local + CI |
-| `FF-RUST-2` | Each binary in the plugin is under 50 MB, holds no private name, home path or pinned cache path, and matches `SHA256SUMS`. The stage script gives the same bytes in two folders | `python3 tests/test_byte_stack_distribution.py` | Local + CI |
+| `FF-RUST-2` | Each binary in the two plugins is under 50 MB, holds no private name, home path or pinned cache path, and matches `SHA256SUMS`. The stage script gives the same bytes in two folders | `python3 tests/test_byte_stack_distribution.py && python3 tests/test_arch_skills_distribution.py` | Local + CI |
 | `FF-RUST-3` | `scripts/verify.sh` runs the Rust commands and fails when one of them fails | `python3 tests/test_verify_script.py` | Local + CI |
 
 ## Revisit when

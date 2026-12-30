@@ -1,6 +1,6 @@
 # Byte Stack performance scan
 
-This folder measures the compiled Byte Stack programs from real runs. Every benchmark but one starts `byte-stack` or `byte-stack-hook` through `launch.sh`, the same way a skill or a hook does. The exception is `pre_pr_reminder`, which runs the PR reminder hook of the arch-skills plugin. That hook is still Python. No benchmark uses the network: `merge-gate` reads a fixed pull request from a fake `gh`. `pr-review-status` and `check-claims` have no benchmark of their own.
+This folder measures the compiled Byte Stack programs from real runs. Every benchmark but one starts `byte-stack` or `byte-stack-hook` through `launch.sh`, the same way a skill or a hook does. The exception is `pre_pr_reminder`, which starts the PR reminder hook of the arch-skills plugin through its own `launch.sh`. No benchmark uses the network: `merge-gate` reads a fixed pull request from a fake `gh`. `pr-review-status` and `check-claims` have no benchmark of their own.
 
 The scan scores 32 categories across 8 groups and 4 metrics, stores one local high-water mark per category, and fails when any category regresses past its noise fence.
 
@@ -70,7 +70,7 @@ The scan scores 8 groups across 4 metrics (`L` for p95 wall time, `U` for p95 CP
 | --- | --- | --- |
 | `HOOK_HOT` | 0.35 | `byte-stack-hook` through `launch.sh` (no-op, 64 KiB, 1 MiB, 4 MiB, 8 MiB with boundary, two clean Bash calls) |
 | `ASSETS` | 0.15 | `byte-stack assets` (`list-playbooks`, `resolve`, `record`, `check`), `byte-stack run-dir-usage` on 20 run folders |
-| `HOOK_LIFECYCLE` | 0.10 | `byte-stack-hook` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart` after a compaction and at startup), `pre_pr_reminder.py` on `gh pr create` |
+| `HOOK_LIFECYCLE` | 0.10 | `byte-stack-hook` (`UserPromptSubmit`, pending `PreToolUse`, `PreCompact`, `SessionStart` after a compaction and at startup), `arch-skills-hook` on `gh pr create` |
 | `BRIEFS` | 0.10 | `byte-stack fill-brief`, `byte-stack check-report` (with and without `--summary`), `byte-stack merge-gate` with a fake `gh` |
 | `EXTRACT` | 0.10 | `byte-stack extract-assets` (`inventory` on a 300-file repo, `schema`), `byte-stack audit plan` |
 | `CAPTURE` | 0.08 | `byte-stack capture-playbook` (`validate`, `write --dry-run`, `schema`) |

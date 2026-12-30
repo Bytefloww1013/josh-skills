@@ -6,7 +6,7 @@ into a temporary isolated HOME/config, validates the installed trees with
 `agy plugin validate --strict`, checks agent metadata and hook registration, and
 invokes the installed `arch-skills` PR reminder hook for both Antigravity and
 Claude Code payloads on docs-only, code-change, rename, and unknown-base fixtures,
-and for Antigravity's PreInvocation delivery of a kept reminder. It also invokes the
+and checks that Antigravity's first call for a commit is denied and the retry is not. It also invokes the
 installed `byte-stack` hook with a post that it must deny and one that it must allow.
 
 Usage:
@@ -19,6 +19,7 @@ Exit codes:
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -233,19 +234,24 @@ def main():
         arch_hooks = json.loads(arch_hooks_path.read_text(encoding="utf-8")) if arch_hooks_path.is_file() else {}
         arch_group = arch_hooks.get("arch-skills") or {}
         pre_tool = arch_group.get("PreToolUse") or []
-        pre_invocation = arch_group.get("PreInvocation") or []
-        arch_hook_script = arch_dir / "hooks" / "pre_pr_reminder.py"
+        arch_commands = [h.get("command", "") for group in pre_tool for h in group.get("hooks") or []]
+        arch_launcher = arch_dir / "hooks" / "bin" / "launch.sh"
         check(
-            "arch-skills registers only PreToolUse(run_command) and PreInvocation, both running ./hooks/pre_pr_reminder.py",
-            set(arch_group.keys()) == {"PreToolUse", "PreInvocation"}
+            "arch-skills registers only PreToolUse, for commands and MCP tools, running ./hooks/bin/launch.sh",
+            set(arch_group.keys()) == {"PreToolUse"}
             and len(pre_tool) == 1
-            and pre_tool[0].get("matcher") == "run_command"
-            and [shlex.split(h.get("command", "")) for h in pre_tool[0].get("hooks") or []]
-            == [["python3", "./hooks/pre_pr_reminder.py"]]
-            and [shlex.split(h.get("command", "")) for h in pre_invocation]
-            == [["python3", "./hooks/pre_pr_reminder.py"]]
-            and arch_hook_script.is_file(),
+            and all(re.fullmatch(pre_tool[0].get("matcher", ""), tool)
+                    for tool in ("run_command", "call_mcp_tool", "pull_request_create", "tool_call"))
+            and [shlex.split(c) for c in arch_commands] == [["sh", "./hooks/bin/launch.sh"]]
+            and arch_launcher.is_file(),
             arch_hooks,
+        )
+        source_programs = {f.relative_to(arch_src): f.read_bytes() for f in (arch_src / "hooks/bin").rglob("*") if f.is_file()}
+        check(
+            "installed arch-skills hook programs match the source and can run",
+            all((arch_dir / rel).is_file() and (arch_dir / rel).read_bytes() == data for rel, data in source_programs.items())
+            and all(os.access(f, os.X_OK) for f in (arch_dir / "hooks/bin").glob("*/arch-skills-hook")),
+            sorted(map(str, source_programs)),
         )
 
         byte_hooks_path = byte_dir / "hooks.json"
@@ -326,7 +332,7 @@ def main():
 
         def invoke_installed(payload):
             proc = run_cmd(
-                [sys.executable, str(arch_hook_script)],
+                ["sh", "-c", arch_commands[0]],
                 env=hook_env,
                 cwd=arch_dir,
                 stdin_text=json.dumps(payload),
@@ -335,9 +341,10 @@ def main():
                 raise RuntimeError(f"hook exited {proc.returncode}: {proc.stderr.strip()}")
             return proc.stdout.strip()
 
-        def agy_payload(command, cwd, arg_key="CommandLine"):
+        def agy_payload(command, cwd, arg_key="CommandLine", conversation="smoke"):
             return {
                 "hookEventName": "PreToolUse",
+                "conversationId": conversation,
                 "cwd": str(cwd),
                 "toolCall": {
                     "id": "toolu_smoke",
@@ -356,53 +363,51 @@ def main():
         raw = invoke_installed(agy_payload("gh pr create --base main --title t", docs_repo))
         check("installed hook (Antigravity, docs-only): allow without reason", json.loads(raw) == {"decision": "allow"}, raw)
 
-        raw = invoke_installed(agy_payload("gh pr create --base main --title t", code_repo))
+        # Antigravity shows `reason` only with a denial, so the first call for a commit is denied and the retry is not.
+        for label, conversation, command, repo, arg_key in (
+            ("code branch", "conv-code", "gh pr create --base main --title t", code_repo, "CommandLine"),
+            ("lowercase args.command", "conv-lower", "gh pr create --base main --title t", code_repo, "command"),
+            ("code-to-doc rename", "conv-rename", "gh pr create --base before-rename", rename_repo, "CommandLine"),
+            ("unknown base/non-git", "conv-non-git", "gh pr create --title t", non_git, "CommandLine"),
+        ):
+            payload = agy_payload(command, repo, arg_key=arg_key, conversation=conversation)
+            raw = invoke_installed(payload)
+            parsed = json.loads(raw)
+            check(
+                f"installed hook (Antigravity, {label}): the first call is denied with the pr-erosion-check reason",
+                parsed.get("decision") == "deny" and "pr-erosion-check" in parsed.get("reason", ""),
+                raw,
+            )
+            raw = invoke_installed(payload)
+            check(f"installed hook (Antigravity, {label}): the retry is allowed", json.loads(raw) == {"decision": "allow"}, raw)
+
+        mcp_payload = agy_payload("", code_repo, conversation="conv-mcp")
+        mcp_payload["toolCall"].update(name="call_mcp_tool", args={
+            "ServerName": "t3-code",
+            "ToolName": "pull_request_create",
+            "Arguments": {"title": "t", "body": "b", "base": "main"},
+        })
+        raw = invoke_installed(mcp_payload)
+        check("installed hook (Antigravity, T3 pull_request_create): the first call is denied",
+              json.loads(raw).get("decision") == "deny", raw)
+        raw = invoke_installed(mcp_payload)
+        check("installed hook (Antigravity, T3 pull_request_create): the retry is allowed",
+              json.loads(raw) == {"decision": "allow"}, raw)
+
+        no_conversation = agy_payload("gh pr create --base main --title t", code_repo)
+        del no_conversation["conversationId"]
+        raw = invoke_installed(no_conversation)
         parsed = json.loads(raw)
         check(
-            "installed hook (Antigravity, code branch): allow with pr-erosion-check reason",
+            "installed hook (Antigravity, no conversationId): allow with the reason, never a denial that repeats",
             parsed.get("decision") == "allow" and "pr-erosion-check" in parsed.get("reason", ""),
             raw,
         )
 
-        raw = invoke_installed(agy_payload("gh pr create --base main --title t", code_repo, arg_key="command"))
-        parsed = json.loads(raw)
-        check(
-            "installed hook (Antigravity, lowercase args.command): allow with pr-erosion-check reason",
-            parsed.get("decision") == "allow" and "pr-erosion-check" in parsed.get("reason", ""),
-            raw,
-        )
-
-        raw = invoke_installed(agy_payload("gh pr create --base before-rename", rename_repo))
-        parsed = json.loads(raw)
-        check(
-            "installed hook (Antigravity, code-to-doc rename): allow with pr-erosion-check reason",
-            parsed.get("decision") == "allow" and "pr-erosion-check" in parsed.get("reason", ""),
-            raw,
-        )
-
-        raw = invoke_installed(agy_payload("gh pr create --title t", non_git))
-        parsed = json.loads(raw)
-        check(
-            "installed hook (Antigravity, unknown base/non-git): allow with pr-erosion-check reason",
-            parsed.get("decision") == "allow" and "pr-erosion-check" in parsed.get("reason", ""),
-            raw,
-        )
-
-        # Antigravity drops `reason` on an allowed call: with a conversationId the reminder is kept and the
-        # PreInvocation hook sends it once before the next model call.
-        kept_call = {**agy_payload("gh pr create --base main --title t", code_repo), "conversationId": "conv-smoke"}
-        raw = invoke_installed(kept_call)
-        check("installed hook (Antigravity, code branch, conversation): plain allow", json.loads(raw) == {"decision": "allow"}, raw)
-        model_call = {"hookEventName": "PreInvocation", "conversationId": "conv-smoke", "invocationNum": 2}
-        raw = invoke_installed(model_call)
-        steps = (json.loads(raw).get("injectSteps") or [{}]) if raw else [{}]
-        check(
-            "installed hook (Antigravity, PreInvocation): sends the kept reminder as a system message",
-            "pr-erosion-check" in ((steps[0].get("systemMessage") or {}).get("systemMessage") or ""),
-            raw,
-        )
-        raw = invoke_installed(model_call)
-        check("installed hook (Antigravity, PreInvocation again): empty answer", json.loads(raw) == {}, raw)
+        (code_repo / "src/app.py").write_text("changed = True\n", encoding="utf-8")
+        git(code_repo, env, "commit", "-am", "second change")
+        raw = invoke_installed(agy_payload("gh pr create --base main --title t", code_repo, conversation="conv-code"))
+        check("installed hook (Antigravity, new commit): denied once more", json.loads(raw).get("decision") == "deny", raw)
 
         # Claude Code payload checks
         raw = invoke_installed(claude_payload("git status", code_repo))

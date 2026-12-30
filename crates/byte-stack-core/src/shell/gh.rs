@@ -13,6 +13,8 @@ pub struct GhPost {
     pub body: Option<Arg>,
     /// The `--body-file` value.
     pub body_file: Option<Arg>,
+    /// The `--base` value of `gh pr create` or `gh pr edit`.
+    pub base: Option<Arg>,
     /// Whether `gh pr create --dry-run` only prints the post. An unknown flag clears it, because the flag can take
     /// `--dry-run` as its value.
     pub dry_run: bool,
@@ -41,14 +43,12 @@ const POSTS: [(&str, &str, &str); 9] = [
     ("pr", "edit", "pr edit"),
     ("pr", "review", "pr review"),
 ];
-/// The options of every post that take the next word, other than the title and body.
+/// The options of every post that take the next word, other than those in [`FIELDS`].
 const REPO: [&str; 2] = ["-R", "--repo"];
-/// The options of `create` that take the next word, other than the title and body.
-const CREATE_VALUES: [&str; 17] = [
+/// The options of `create` that take the next word, other than those in [`FIELDS`].
+const CREATE_VALUES: [&str; 15] = [
     "-a",
     "--assignee",
-    "-B",
-    "--base",
     "-H",
     "--head",
     "-l",
@@ -63,14 +63,12 @@ const CREATE_VALUES: [&str; 17] = [
     "-T",
     "--template",
 ];
-/// The options of `edit` that take the next word, other than the title and body.
-const EDIT_VALUES: [&str; 12] = [
+/// The options of `edit` that take the next word, other than those in [`FIELDS`].
+const EDIT_VALUES: [&str; 10] = [
     "--add-assignee",
     "--add-label",
     "--add-project",
     "--add-reviewer",
-    "-B",
-    "--base",
     "-m",
     "--milestone",
     "--remove-assignee",
@@ -86,12 +84,14 @@ enum Field {
     Title,
     Body,
     BodyFile,
+    Base,
 }
 
-const FIELDS: [(&str, char, Field); 3] = [
+const FIELDS: [(&str, char, Field); 4] = [
     ("--title", 't', Field::Title),
     ("--body", 'b', Field::Body),
     ("--body-file", 'F', Field::BodyFile),
+    ("--base", 'B', Field::Base),
 ];
 
 fn short_field(letter: char) -> Option<Field> {
@@ -124,6 +124,7 @@ pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
         title: None,
         body: None,
         body_file: None,
+        base: None,
         dry_run: false,
         computed_target: None,
         unsure: splits,
@@ -191,6 +192,7 @@ impl GhPost {
             Field::Title => &mut self.title,
             Field::Body => &mut self.body,
             Field::BodyFile => &mut self.body_file,
+            Field::Base => &mut self.base,
         } = Some(value);
     }
 
@@ -232,7 +234,7 @@ impl GhPost {
     }
 }
 
-/// Reports an option that takes the next word, other than the title and body.
+/// Reports an option that takes the next word, other than those in [`FIELDS`].
 fn takes_value(command: &str, option: &str) -> bool {
     let own: &[&str] = match command {
         "issue create" | "pr create" => &CREATE_VALUES,
@@ -306,6 +308,67 @@ impl GhApiCommand {
             None => !self.fields.is_empty() || self.input.is_some(),
         }
     }
+
+    /// Reports a call that surely opens a pull request: a `POST` to `repos/<owner>/<repo>/pulls`.
+    ///
+    /// The owner and the repository can be computed. A computed method, or an endpoint that is one variable, gives
+    /// `false`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use byte_stack_core::shell::{Arg, parse_gh_api};
+    ///
+    /// let creates = |args: &[&str]| {
+    ///     let args: Vec<Arg> = args.iter().copied().map(Arg::literal).collect();
+    ///     parse_gh_api(&args).is_some_and(|call| call.creates_pull_request())
+    /// };
+    /// assert!(creates(&["api", "repos/o/r/pulls", "-f", "title=x"]));
+    /// assert!(!creates(&["api", "repos/o/r/pulls"]));
+    /// ```
+    #[must_use]
+    pub fn creates_pull_request(&self) -> bool {
+        let posts = match &self.method {
+            Some(method) => method
+                .known()
+                .is_some_and(|name| name.eq_ignore_ascii_case("POST")),
+            None => !self.fields.is_empty() || self.input.is_some(),
+        };
+        posts && self.endpoint.as_ref().is_some_and(is_pulls)
+    }
+
+    /// Returns the last value of a field, such as `base`.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<Arg> {
+        self.fields.iter().rev().find_map(|field| {
+            let value = field.text.strip_prefix(name)?.strip_prefix('=')?;
+            Some(field.after(field.text.len() - value.len()))
+        })
+    }
+}
+
+/// Reports the endpoint that lists the pull requests of a repository, and opens one on a `POST`.
+fn is_pulls(endpoint: &Arg) -> bool {
+    let text = endpoint.text.as_str();
+    let path = match text.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path),
+        None => text,
+    };
+    // GitHub Enterprise has its API below `/api/v3`.
+    let path = path.trim_start_matches('/');
+    let path = path.strip_prefix("api/v3/").unwrap_or(path);
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let Some(repo) = path
+        .trim_end_matches('/')
+        .strip_suffix("/pulls")
+        .and_then(|path| path.strip_prefix("repos/"))
+    else {
+        return false;
+    };
+    // One variable or substitution can hold both the owner and the name.
+    let parts = repo.split('/').collect::<Vec<_>>();
+    parts.iter().all(|part| !part.is_empty())
+        && (parts.len() == 2 || (endpoint.known().is_none() && repo.contains(['$', '`'])))
 }
 
 /// Reports a field that is a GraphQL query, or whose name only the shell knows.

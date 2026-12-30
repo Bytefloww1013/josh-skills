@@ -139,6 +139,33 @@ impl SimpleCommand {
     pub fn args(&self) -> &[Arg] {
         self.argv.get(1..).unwrap_or_default()
     }
+
+    /// Returns the script file that a shell such as `bash` runs, and the script's own arguments.
+    ///
+    /// Returns `None` for another program, and for a shell that reads its script from `-c` or from its input. The
+    /// commands of such a script are in [`ShellAnalysis::commands`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use byte_stack_core::shell::{ShellContext, parse_simple_commands};
+    ///
+    /// let analysis = parse_simple_commands("bash -e run.sh --fast", &ShellContext::default())?;
+    /// let (script, args) = analysis.commands[0].script().expect("a script file");
+    /// assert_eq!((script.text.as_str(), args.len()), ("run.sh", 1));
+    /// # Ok::<(), byte_stack_core::shell::ShellError>(())
+    /// ```
+    #[must_use]
+    pub fn script(&self) -> Option<(&Arg, &[Arg])> {
+        if !SHELLS.contains(&self.name()?) {
+            return None;
+        }
+        let call = ShellCall::read(self.args());
+        if call.has_script || call.reads_input {
+            return None;
+        }
+        call.words.split_first()
+    }
 }
 
 /// Why a part of a command is not read.
@@ -1519,6 +1546,8 @@ const WRAPPERS: [Wrapper; 18] = [
                 "--split-string",
                 "-a",
                 "--argv0",
+                "-f",
+                "--file",
             ],
             &[
                 "-i",

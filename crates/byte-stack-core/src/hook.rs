@@ -13,6 +13,15 @@ use crate::json::{Layout, Style, dumps};
 use crate::launcher::PLUGIN_ROOT_VAR;
 use crate::proc::EnvMap;
 
+/// The tools that run another MCP tool: T3 Code's `tool_call`, and the two names of Antigravity's.
+const DISPATCHERS: [&str; 3] = ["tool_call", "call_mcp_tool", "mcp_tool"];
+/// Where a dispatcher's arguments name the tool.
+const TOOL_KEYS: [&str; 5] = ["name", "tool", "toolName", "tool_name", "ToolName"];
+/// Where a dispatcher's arguments hold those of the tool.
+const ARGUMENT_KEYS: [&str; 5] = ["arguments", "args", "input", "params", "Arguments"];
+/// How many dispatchers may call each other. Antigravity's calls T3 Code's, so two are common.
+const MAX_DISPATCHERS: usize = 4;
+
 /// A JSON object. Unknown keys stay, in their order.
 pub type JsonObject = Map<String, Value>;
 
@@ -195,10 +204,54 @@ impl HookInput {
     #[must_use]
     pub fn tool_cwd(&self) -> Option<PathBuf> {
         let named = match self.host {
-            Host::Antigravity => self.tool_text(&["Cwd"]).and_then(usable_path),
+            Host::Antigravity => self.tool_text(&["Cwd", "cwd"]).and_then(usable_path),
             Host::ClaudeCode => None,
         };
         named.or_else(|| self.cwd.clone())
+    }
+
+    /// Returns the arguments of an MCP tool, when this event calls it directly or through a tool that calls others.
+    ///
+    /// Hosts put the server before the name, as in `mcp__t3-code__pull_request_create`. A name inside any other text is
+    /// no call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use byte_stack_core::hook::HookInput;
+    ///
+    /// let event = br#"{"hook_event_name": "PreToolUse", "tool_name": "mcp__t3-code__tool_call",
+    ///     "tool_input": {"name": "pull_request_create", "arguments": {"base": "main"}}}"#;
+    /// let input = HookInput::parse(event, &Default::default()).expect("an object");
+    /// let args = input.mcp_tool_args("pull_request_create").expect("the call");
+    /// assert_eq!(args["base"], "main");
+    /// ```
+    #[must_use]
+    pub fn mcp_tool_args(&self, tool: &str) -> Option<JsonObject> {
+        let mut name = self.tool_name.clone()?;
+        let mut args = self.tool_input.clone();
+        for _ in 0..=MAX_DISPATCHERS {
+            if is_mcp_tool(&name, tool) {
+                return Some(args);
+            }
+            if !DISPATCHERS
+                .iter()
+                .any(|dispatcher| is_mcp_tool(&name, dispatcher))
+            {
+                return None;
+            }
+            name = TOOL_KEYS.iter().find_map(|key| text_at(&args, key))?;
+            args = ARGUMENT_KEYS
+                .iter()
+                .find_map(|key| match args.get(*key)? {
+                    Value::Object(inner) => Some(inner.clone()),
+                    // Some hosts send the inner arguments as JSON text.
+                    Value::String(text) => serde_json::from_str(text).ok(),
+                    _ => None,
+                })
+                .unwrap_or_default();
+        }
+        None
     }
 
     /// Reports whether a subagent calls the tool.
@@ -213,6 +266,12 @@ impl HookInput {
             .filter_map(|name| self.tool_input.get(*name)?.as_str())
             .find(|text| !text.is_empty())
     }
+}
+
+/// Reports a tool's own name, or that name after a server's.
+fn is_mcp_tool(name: &str, tool: &str) -> bool {
+    name.strip_suffix(tool)
+        .is_some_and(|server| server.is_empty() || server.ends_with(['_', '/', '.', ':']))
 }
 
 /// Returns a text that is there and not empty.
