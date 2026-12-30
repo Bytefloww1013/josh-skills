@@ -232,8 +232,14 @@ pub fn validate_payload(data: &Value) -> Vec<FixedError> {
     problems.0
 }
 
+/// Reports a key that a captured Markdown asset can have: a lowercase kebab-case path that ends in `.md`.
+#[must_use]
+pub fn is_capture_key(key: &str) -> bool {
+    (4..=120).contains(&key.chars().count()) && KEY.is_match(key, false)
+}
+
 fn check_key(problems: &mut Problems, label: &str, kind: Option<Kind>, key: &str) {
-    if !(4..=120).contains(&key.chars().count()) || !KEY.is_match(key, false) {
+    if !is_capture_key(key) {
         problems.at(
             label,
             " must be a lowercase kebab-case path ending in .md (4..120 chars)",

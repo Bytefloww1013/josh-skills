@@ -310,8 +310,8 @@ pub fn check_report(
         problems.extend(docs_verdict_problems(report));
     }
     let needs_place = match role {
-        "scout" => true,
-        "reviewer" => !report.contains("No findings.") && value != Some("PASS"),
+        // A reviewer names what was checked also when nothing was found, so a PASS can't be empty.
+        "scout" | "reviewer" => true,
         "implementor" => value == Some("DONE"),
         "gen-issue-decider" => value == Some("COMPLETE"),
         // The finder's places are in its findings file, and the refuter's are checked above.
