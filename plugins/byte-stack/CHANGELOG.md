@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.10
+
+- Consolidate bmode playbooks and extract workflows. <!-- #271 -->
+
 ## 1.10.9
 
 - Resolve audit, extract-assets, principles, and budget findings (#243). <!-- #264 -->
