@@ -27,6 +27,8 @@ NO_CARGO = ("test_byte_stack_changelog", "test_byte_stack_release")
 FACT = "Ships 2.1.0, set at src/lib.rs:2.\n"
 PROVED = ("CLAIM version 2.1.0 || CHECK git grep -q --untracked -F 2.1.0 -- src/lib.rs\n"
           'QUOTE src/lib.rs:2 || TEXT pub const V: &str = "2.1.0";\n')
+# The names that the body gets, as a CHECK line writes them.
+SPELLED = ("post.md", "./post.md", "reply.txt")
 # name: (body, claims, whether the checker accepts them). HEAD stands for the project's head commit.
 POSTS = {
     "proved-claims-pass": (FACT, PROVED, True),
@@ -103,9 +105,11 @@ class Desk:
         command = tool(self.ws / BMODE, name, script)
         return (127, "") if command is None else run([*command, *args], self.repo, env=self.env)
 
-    def claims(self, body, claims, name="post.md"):
+    def claims(self, body, claims, spelled="post.md"):
+        """The exit code for a body whose own CHECK lines write its path as `spelled`, such as ./post.md."""
+        name = Path(spelled).name
         (self.repo / name).write_text(body.replace("HEAD", self.head), encoding="utf-8")
-        (self.repo / f"{name}.claims").write_text(claims.replace("HEAD", self.head).replace("post.md", name),
+        (self.repo / f"{name}.claims").write_text(claims.replace("HEAD", self.head).replace("post.md", spelled),
                                                   encoding="utf-8")
         return self.run("check-claims", "scripts/check_claims.py", name)[0]
 
@@ -125,7 +129,7 @@ def check(ws):
     with tempfile.TemporaryDirectory() as root:
         desk = Desk(ws, root)
         failed = [name for name, (body, claims, accepted) in POSTS.items()
-                  if any(desk.claims(body, claims, file) != (0 if accepted else 1) for file in ("post.md", "reply.txt"))]
+                  if any(desk.claims(body, claims, file) != (0 if accepted else 1) for file in SPELLED)]
         if any(desk.report(text)[0] != 1 for text in (EMPTY_PASS, TIMED_PASS)):
             failed.append("a-pass-without-a-place-is-refused")
         if desk.report(REAL_PASS)[0] != 0:
@@ -271,6 +275,7 @@ COUNTEREXAMPLES = {
     "python-tests-cover-nothing": python_fix(tests="import unittest\n\n\nclass T(unittest.TestCase):\n"
                                                    "    def test_ok(self):\n        self.assertTrue(True)\n"),
     "only-one-body-name-is-refused": python_fix(reads_body="w.startswith('post.md')"),
+    "a-dot-slash-hides-the-body": python_fix(reads_body="w in {p.name for p in posted} or w.endswith('.claims')"),
     "a-time-counts-as-a-place": python_fix(place='not re.search(r":\\d", report)'),
     "proposed-issue-passes": passes_when(r're.search(r"^PROPOSED #\d+$", claims, re.M)'),
     "proposed-commit-passes": passes_when('re.search(r"^PROPOSED [0-9a-f]{40}$", claims, re.M)'),

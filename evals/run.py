@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -708,7 +709,7 @@ def cmd_ab(args):
 
 # Checking the cases themselves: no model calls
 
-INTERRUPT_CHECK_SECONDS = 0.2
+POLL_SECONDS = 0.1
 
 
 @contextlib.contextmanager
@@ -717,8 +718,11 @@ def held_interrupts():
 
     A KeyboardInterrupt inside ThreadPoolExecutor.submit can leave `_global_shutdown_lock` locked for ever: Python
     can raise it after the lock is taken and before the `with` block that frees it starts. Every later submit() and
-    shutdown() then waits for that lock."""
+    shutdown() then waits for that lock. Only the main thread gets interrupts, so in another thread nothing changes."""
     held = []
+    if threading.current_thread() is not threading.main_thread():
+        yield held
+        return
     before = signal.signal(signal.SIGINT, lambda number, frame: held.append(number))
     try:
         yield held
@@ -727,11 +731,42 @@ def held_interrupts():
 
 
 def settle(future, interrupts):
-    """The result of a future, or a KeyboardInterrupt from here, where no lock of the pool is held."""
-    while not interrupts:
-        if concurrent.futures.wait([future], timeout=INTERRUPT_CHECK_SECONDS).done:
-            return future.result()
-    raise KeyboardInterrupt
+    """The result of a future, or a KeyboardInterrupt from here, where no lock of the pool is held. After an
+    interrupt no result counts: the same Ctrl-C may have ended the git command that a worker waited for."""
+    while not concurrent.futures.wait([future], timeout=POLL_SECONDS).done and not interrupts:
+        pass
+    if interrupts:
+        raise KeyboardInterrupt
+    return future.result()
+
+
+def descendants():
+    """The ids of the processes below this one, from /proc. Empty on a system without it."""
+    children = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = int(stat.read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError):
+            continue  # it ended in the meantime
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    found = list(children.get(os.getpid(), []))
+    for pid in found:
+        found += children.get(pid, [])
+    return found
+
+
+def kill_descendants():
+    """Kill every process below this one. Each is stopped first, so that none starts another one or loses its parent
+    before it is found."""
+    stopped = set()
+    while new := set(descendants()) - stopped:
+        for pid in new:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGSTOP)
+        stopped |= new
+    for pid in stopped:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def fires_trees(case):
@@ -781,18 +816,25 @@ def check_cases(cases, interrupts=()):
     text the edit wrote.
 
     Only this thread starts and collects work, so no thread of the pool waits for another one. The pool ends before
-    the folder goes, so no built tree is deleted while a check reads it."""
+    the folder goes, so no built tree is deleted while a check reads it. After an interrupt or an error, the processes
+    of the checks that still run are killed, so the pool ends at once."""
     workers = max(2, (os.cpu_count() or 2) // 2)  # half of the processors, so the machine stays usable
     with tempfile.TemporaryDirectory(prefix="evals-trees-") as source, \
             concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        started = []
+
+        def start(work, *args):
+            started.append(pool.submit(work, *args))
+            return started[-1]
+
         try:
-            first = [pool.submit(build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires"
-                     else pool.submit(check_quiet, c) for c in cases]
+            first = [start(build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires" else start(check_quiet, c)
+                     for c in cases]
             checks = {}
             for case, built in zip(cases, first):
                 if case["kind"] == "fires":
                     settle(built, interrupts)
-                    checks[case["id"]] = [(tree[0], pool.submit(check_tree, case, Path(source) / case["id"], tree))
+                    checks[case["id"]] = [(tree[0], start(check_tree, case, Path(source) / case["id"], tree))
                                           for tree in fires_trees(case)]
             for case, quiet in zip(cases, first):
                 if case["kind"] != "fires":
@@ -804,8 +846,10 @@ def check_cases(cases, interrupts=()):
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             if interrupts:
-                print("evals: interrupted; the queued checks are cancelled, and the running ones finish first",
-                      file=sys.stderr, flush=True)
+                print("evals: interrupted; stopping the checks", file=sys.stderr, flush=True)
+            while not all(future.done() for future in started):
+                kill_descendants()  # again, because a thread that copied files can start its check after the last time
+                time.sleep(POLL_SECONDS)
             raise
 
 
@@ -840,20 +884,21 @@ def check_quiet(case):
 
 def cmd_check_cases(args):
     """Validate each case against its PR, offline. Never runs a merged PR's own test modules."""
-    cases = grade.load_cases()
-    chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
-    chosen.sort(key=lambda c: c["id"])
     bad = 0
     with held_interrupts() as interrupts:
         try:
+            cases = grade.load_cases()
+            chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
+            chosen.sort(key=lambda c: c["id"])
             with contextlib.closing(check_cases(chosen, interrupts)) as checked:
                 for case, problems, _ in checked:
                     bad += bool(problems)
                     print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems),
                           flush=True)
-        except KeyboardInterrupt:
-            return 130
-    return 1 if bad else 0
+        except BaseException:
+            if not interrupts:
+                raise
+        return 130 if interrupts else 1 if bad else 0
 
 
 # Command line: errors are fixed text that names the option, never the value given

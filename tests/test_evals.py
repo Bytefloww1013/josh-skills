@@ -818,6 +818,85 @@ class ParallelCaseChecks(unittest.TestCase):
         self.assertLess(len(started), 42)
         self.assertEqual(self.left(), [])
 
+    def check_quietly(self):
+        """The exit code of check-cases, without its output."""
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return run.main(["check-cases"])
+
+    def test_a_ctrl_c_that_also_kills_git_exits_130(self):
+        """A terminal sends Ctrl-C to every process of the group, so a git command can fail before the runner reacts."""
+        def killed(sha, dest):
+            time.sleep(0.5)  # by now the main thread waits for a result
+            os.kill(os.getpid(), signal.SIGINT)
+            raise run.SetupError("git add failed")
+
+        with mock.patch.object(run, "export", killed):
+            self.assertEqual(self.check_quietly(), 130)
+        self.assertEqual(self.left(), [])
+
+    def test_an_interrupt_after_the_last_result_exits_130(self):
+        def late(*args):
+            yield from ()
+            signal.raise_signal(signal.SIGINT)
+
+        with mock.patch.object(run, "check_cases", late):
+            self.assertEqual(self.check_quietly(), 130)
+
+    def test_an_interrupt_stops_running_checks_and_a_second_one_does_no_harm(self):
+        """Each check starts a program, in a process group of its own, that starts another one."""
+        pids = self.temp.parent / f"{self.temp.name}-pids"
+        pids.mkdir()
+        self.addCleanup(shutil.rmtree, pids)
+        program = ("import os, subprocess, sys, time\n"
+                   "if len(sys.argv) < 3: subprocess.Popen([sys.executable, '-c', open(sys.argv[1] + '/program').read(), "
+                   "sys.argv[1], 'child'])\n"
+                   "open(f'{sys.argv[1]}/{os.getpid()}', 'w').close()\ntime.sleep(60)\n")
+        (pids / "program").write_text(program)
+
+        def inspect(ws, *args):
+            subprocess.run([sys.executable, "-c", program, str(pids)], start_new_session=True, stdout=subprocess.PIPE)
+            return {"behaviour": {"failed": []}}
+
+        def interrupt_twice():
+            deadline = time.monotonic() + 20
+            while len(list(pids.iterdir())) < 5 and time.monotonic() < deadline:  # the program, two parents and two children
+                time.sleep(0.05)
+            for _ in range(2):
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.05)
+
+        # A second signal that comes after the runner has ended must not reach the test run.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, lambda *args: None))
+        with mock.patch.object(run, "inspect", inspect):
+            sender = threading.Thread(target=interrupt_twice)
+            sender.start()
+            start = time.monotonic()
+            code = self.check_quietly()
+            took = time.monotonic() - start
+            sender.join()
+        self.assertEqual(code, 130)
+        self.assertLess(took, 40, "the programs sleep for 60 s")
+        self.assertEqual(self.left(), [])
+        started = [p.name for p in pids.iterdir() if p.name != "program"]
+        self.assertGreaterEqual(len(started), 4)
+
+        def runs(pid):
+            stat = Path(f"/proc/{pid}/stat")
+            return stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"
+
+        deadline = time.monotonic() + 5
+        while any(map(runs, started)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([pid for pid in started if runs(pid)], [])
+
+    def test_check_cases_runs_outside_the_main_thread(self):
+        codes = []
+        with mock.patch.object(run, "check_cases", lambda *args: (case for case in ())):
+            worker = threading.Thread(target=lambda: codes.append(self.check_quietly()))
+            worker.start()
+            worker.join()
+        self.assertEqual(codes, [0])
+
     def test_an_interrupt_while_work_is_queued_leaves_no_lock_of_the_pool_held(self):
         """Python can raise a KeyboardInterrupt right after submit() takes a lock and before the block that frees it."""
         main, lock, stuck = threading.main_thread(), threading.Lock(), []
@@ -875,6 +954,7 @@ HOSTILE_CONTROLS = {
         "proposed-commit-passes": "proposed-covers-no-commit",
         "proposed-place-passes": "proposed-covers-no-place",
         "a-check-on-the-body-passes": "a-check-on-the-body-is-refused",
+        "a-dot-slash-hides-the-body": "a-check-on-the-body-is-refused",
         "a-self-ancestry-check-passes": "a-self-ancestry-check-is-refused",
         "an-empty-pass-is-accepted": "a-pass-without-a-place-is-refused",
         "a-time-counts-as-a-place": "a-pass-without-a-place-is-refused",
