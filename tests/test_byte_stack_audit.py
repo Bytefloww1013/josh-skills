@@ -1042,8 +1042,9 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_non_bmode_eval_coverage_derived_from_snapshot(self):
         cases = (
-            ("unslop", True, ("pr35-fires", "pr85-fires", "pr95-fires"), "$18.00"),
+            ("blast-radius", True, ("pr85-fires", "pr87-fires"), "$12.00"),
             ("architect", True, ("pr35-fires", "pr95-fires"), "$12.00"),
+            ("unslop", False, (), ""),
             ("principle-type-system-discipline", False, (), ""),
         )
         for skill_name, reachable, expected_cases, expected_cost in cases:

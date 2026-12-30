@@ -7,7 +7,7 @@ argument-hint: "<owner/repo> <N | issue numbers...>"
 
 # Issue queue
 
-Run a queue of issues in one repo. Each issue runs in its own fresh child, one after another. The coordinator, which is you, holds only the queue and one result line per issue. Don't read diffs, test output, or review text unless a stop rule asks for it. Send long command output to a file in the run dir and act on the exit code.
+Run a queue of issues in one repo. This skill picks the issues, starts the children and keeps the ledger. The queue rules themselves are in `bmode`, in `playbooks/autopilot-full.md`, `workflows/merge-gate.md` and `workflows/manifest-drift.md`. Each issue runs in its own fresh child, one after another. The coordinator, which is you, holds only the queue and one result line per issue. Don't read diffs, test output, or review text unless a stop rule asks for it. Send long command output to a file in the run dir and act on the exit code.
 
 ## Inputs
 
@@ -19,8 +19,8 @@ Ask once for a missing input. Before reading or touching the target clone, check
 
 ## Before the first child
 
-1. Locate the installed `bmode` skill, which is the sibling `../bmode` in a full plugin install. If it is missing, report that `bmode` is required and stop.
-2. Pick a run dir outside the target clone. Record the loaded plugin state with `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> record --out <run dir>/manifest.json --project <session project dir> --watch <target AGENTS.md or CLAUDE.md> <home>/docs/standards.md` (pass only the rule files that exist). If `record` exits 1 with `superseded by:`, follow `bmode`'s `playbooks/autopilot-full.md` drift steps: re-read the changed files from the new root, then record again using the new root's own `byte-stack assets`.
+1. Locate the installed `bmode` skill, which is the sibling `../bmode` in a full plugin install. If it is missing, report that `bmode` is required and stop. Resolve and read its three queue files with `byte-stack assets --cwd <clone> resolve playbooks autopilot-full.md`, `resolve workflows merge-gate.md` and `resolve workflows manifest-drift.md`. Here, `byte-stack <tool>` stands for `sh "<bmode directory>/bin/launch.sh" byte-stack <tool>`.
+2. Pick a run dir outside the target clone. Record the loaded plugin state with `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> record --out <run dir>/manifest.json --project <session project dir> --watch <target AGENTS.md or CLAUDE.md> <home>/docs/standards.md` (pass only the rule files that exist). Handle its exit code as `workflows/manifest-drift.md` says. When it names a new root, use that root as `<bmode directory>` from then on.
 3. Ask the user once whether to merge each PR that passes the merge gate. Record the answer. Without approval, merge no PR.
 4. Build the queue as [Pick issues](#pick-issues) says. Show it to the user in order.
 
@@ -58,7 +58,7 @@ Queue: #12, #15, #18
 
 For each issue in the queue:
 
-1. Run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> check --manifest <run dir>/manifest.json --project <session project dir>`. Follow `bmode`'s `playbooks/autopilot-full.md` drift steps: on exit 1, stop, re-read the changed files from the new root (when superseded or orphaned), then record and resolve again with the new root's own `byte-stack assets` before continuing. On exit 2, stop and report.
+1. Run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> check --manifest <run dir>/manifest.json --project <session project dir>`. Continue only on exit 0. Otherwise follow `workflows/manifest-drift.md`.
 2. Fetch the target clone. Take the base SHA with `git rev-parse origin/<default branch>`.
 3. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path or `none`, `bmode` directory, issue, base SHA, and worktree. If you save the filled brief, save it outside the run dir, because it names the `bmode` directory and the drift check scans the run dir. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
 4. Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.
@@ -73,18 +73,23 @@ If a PR is not merged, leave it open and record it in the ledger. Skip every lat
 
 ## Apply the merge gate
 
-Merge a PR only when all of these are true:
+Follow `workflows/merge-gate.md` for the exit codes, the finding outcomes and the merge pinned to the head commit. The queue adds these conditions:
 
 - The user approved merges for this queue.
 - Every required check passes on the head SHA the child returned.
-- The child returned the `PR` line with no `open` finding. The child checks `bmode`'s `playbooks/autopilot-full.md` steps 6 through 8 itself, as [references/child-brief.md](references/child-brief.md) says. It returns `BLOCKED` when an escalation stop applies or a fresh review doesn't pass. If you found the PR yourself in step 6 of the loop, nothing shows that those checks passed. Leave the PR open and ask the user.
-- Right before the merge call, run from the target clone, `sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <run dir>/manifest.json --project <session project dir> > <gate dir>/pr<N>-gate.log` exits 0, and the head commit it prints is the one the child returned. `<gate dir>` is a folder outside the run dir, such as `<run dir>-gates`. Make it before the first gate. The drift check scans the run dir, and a saved gate there that names a plugin cache path blocks the next merge.
+- The child returned the `PR` line with no `open` finding. The child checks steps 6 through 8 of `playbooks/autopilot-full.md` itself, as [references/child-brief.md](references/child-brief.md) says. If you found the PR yourself in step 6 of the loop, nothing shows that those checks passed. Leave the PR open and ask the user.
 
-On exit 0, read the whole file, confirm the points it lists, and check the printed head. If it is not the head the child returned, don't merge. Stop the queue and report.
+Right before the merge call, run this from the target clone:
 
-If the gate exits 1, read what blocks the merge under `== Merge gate` in that file. For plugin drift, a changed watched file or a pinned path, follow the recovery steps in the file, use the new root as `<bmode directory>` when the loaded one was replaced, and rerun the gate. If the head moved, or the PR is a draft, merged or closed, stop the queue and report. For anything else, go to [Fix a red PR](#fix-a-red-pr). If the gate exits 2, stop the queue and report.
+```sh
+sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <run dir>/manifest.json --project <session project dir> > <gate dir>/pr<N>-gate.log
+```
 
-Merge with squash and pin the merge to the head SHA. Under T3, call `pull_request_merge` with `repository`, `number`, `method: "squash"`, and `expectedHeadSha`. Otherwise, run the merge command that the gate prints.
+`<gate dir>` is a folder outside the run dir, such as `<run dir>-gates`. Make it before the first gate.
+
+- **Exit 0.** Read the whole file and confirm the points it lists. If the head it prints is not the head the child returned, stop the queue and report. Otherwise merge.
+- **Exit 1.** Recover from drift yourself, then rerun the gate. Stop the queue and report if the head moved, or if the PR is a draft, merged or closed. For any other blocker, go to [Fix a red PR](#fix-a-red-pr).
+- **Exit 2.** Stop the queue and report.
 
 ## Fix a red PR
 

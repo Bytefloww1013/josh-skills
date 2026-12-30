@@ -1,6 +1,6 @@
 ---
 name: byte-handoff
-description: Write a short, bullet-only handoff of the current work to ./handoff/handoff-<timestamp>.md at the repo root and commit it (unless handoff/ is gitignored), so the context after the autocompact can pick up from it. Use when a HANDOFF REQUIRED notice appears, when context is nearly full, or when the user asks for a handoff.
+description: Write a short, bullet-only handoff to ./handoff/handoff-<timestamp>.md and commit it unless gitignored. Use when you pause a coding session before a break, when a HANDOFF REQUIRED notice appears, when context is nearly full, or when asked for a handoff. Not for resuming earlier work (use session-pickup).
 ---
 
 # byte-handoff

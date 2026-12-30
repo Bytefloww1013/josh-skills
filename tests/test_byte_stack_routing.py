@@ -70,7 +70,6 @@ BMODE_UNREFERENCED_ALLOWLIST: dict[str, str] = {
     "catch-up": "Only the user starts /catch-up to resume or drop an old thread.",
     "bro": "Standalone user-only jargon translator (/bro) invoked directly by the user.",
     "correct": "Standalone user-only mistake-hardening workflow (/correct) invoked directly by the user.",
-    "council-review": "Standalone user-only multi-model council review (/council-review) invoked directly by the user.",
     "init": "Standalone user-only repository initializer (/init) invoked directly by the user.",
     "issue-queue": "Standalone user-only issue-queue coordinator (/issue-queue) invoked directly by the user.",
     "typescript-best-practices": "Path-scoped TypeScript rules (paths glob) loaded automatically by the host on .ts/.tsx work.",
@@ -162,8 +161,23 @@ GOLDEN_POSITIVE_FIXTURES = (
         max_rank=1,
     ),
     PositiveFixture(
+        query="review this existing pull request for bugs and risk",
+        expected_owner="playbook:code-review.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="land an approved stack of dependent PRs",
+        expected_owner="playbook:shipping.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
+        query="diagnose why a systemd service keeps failing from its journalctl log",
+        expected_owner="playbook:runtime-forensics.md",
+        max_rank=1,
+    ),
+    PositiveFixture(
         query="monitor the PR until required checks finish",
-        expected_owner="playbook:babysit.md",
+        expected_owner="playbook:shipping.md",
         max_rank=1,
     ),
     PositiveFixture(
@@ -183,7 +197,7 @@ GOLDEN_POSITIVE_FIXTURES = (
     ),
     PositiveFixture(
         query="pause this coding session cleanly when a handoff notice fires",
-        expected_owner="playbook:pause-safely.md",
+        expected_owner="skill:byte-handoff",
         max_rank=1,
     ),
     PositiveFixture(
@@ -284,11 +298,11 @@ GOLDEN_NEGATIVE_FIXTURES = (
     NegativeNearMissFixture(
         query="stop work and write a pause handoff before context runs out or a break",
         forbidden_owner="playbook:session-pickup.md",
-        expected_owner="playbook:pause-safely.md",
+        expected_owner="skill:byte-handoff",
     ),
     NegativeNearMissFixture(
         query="pick up unfinished work after a break using the latest handoff notes",
-        forbidden_owner="playbook:pause-safely.md",
+        forbidden_owner="skill:byte-handoff",
         expected_owner="playbook:session-pickup.md",
     ),
     NegativeNearMissFixture(
@@ -828,8 +842,8 @@ class Tier1StructuralTests(unittest.TestCase):
         expected_exclusions = {
             "skill:how": ("investigation",),
             "playbook:investigation.md": ("how",),
-            "playbook:pause-safely.md": ("session-pickup",),
-            "playbook:session-pickup.md": ("pause-safely",),
+            "playbook:session-pickup.md": ("byte-handoff",),
+            "skill:byte-handoff": ("session-pickup",),
             "playbook:authoring-a-skill.md": ("eval", "sharpen"),
             "playbook:eval.md": ("authoring-a-skill", "sharpen"),
             "skill:sharpen": ("authoring-a-skill", "eval"),
@@ -1615,6 +1629,22 @@ class PlaybookMetadataTests(unittest.TestCase):
                     self.assertIn(section, ("skills", "principles", "optional-companions"))
                     self.assertEqual(status, "installed", row_line)
                     self.assertTrue(Path(skill_path).is_file(), f"missing SKILL.md for {ref}: {skill_path}")
+
+    def test_verification_baseline_is_stated_once_in_bmode(self):
+        self.assertIn("`byte-stack:principle-prove-it-works` says", BMODE_SKILL.read_text(encoding="utf-8"))
+        for playbook in sorted((BYTE_STACK_SKILLS / "bmode/playbooks").glob("*.md")):
+            head = playbook.read_text(encoding="utf-8").split("---\n")[1]
+            self.assertNotIn("principle-prove-it-works", head, playbook.name)
+
+    def test_every_named_workflow_is_bundled(self):
+        named = set()
+        for path in BYTE_STACK_SKILLS.rglob("*.md"):
+            named.update(re.findall(r"`(?:<bmode directory>/)?workflows/([a-z0-9-]+\.md)`", path.read_text(encoding="utf-8")))
+        self.assertLessEqual({"merge-gate.md", "manifest-drift.md"}, named)
+        for key in sorted(named):
+            with self.subTest(workflow=key):
+                proc = run_assets(LAUNCH, "resolve", "workflows", key)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_bmode_skill_wires_step2_to_expand_within_line_cap(self):
         text = BMODE_SKILL.read_text(encoding="utf-8")

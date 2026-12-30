@@ -1,24 +1,26 @@
 ---
-skills: technical-writing, unslop
-principles: principle-separate-before-serializing-shared-state, principle-guard-the-context-window, principle-prove-it-works
+principles: principle-separate-before-serializing-shared-state, principle-guard-the-context-window, principle-sequence-verifiable-units, principle-never-block-on-the-human
+optional-companions: byte-handoff
 ---
 
 # Autopilot full
 
-Use when: Complete a queue of independent issues through review and authorized landing.
+Use when: Complete a queue of independent issues, or carry one authorized task to its exit condition, through review and authorized landing.
 
-1. Order the queue by dependency. At run start, run `byte-stack assets record --out <manifest> [--watch <rule file> ...]` at the run root. From another worktree, add `--project <session project dir>` to `record`, `check` and the merge gate. If `record` exits 1 with `superseded by:`, switch to the named root for every later `record`, `resolve`, `check` and merge gate, re-read each listed changed or added file from that root, apply any new gate, report the version change and rerun `record` there. If `record` exits 2, stop and report the error. Continue when `record` exits 0 and the manifest exists.
-2. Before each issue, run `byte-stack assets check --manifest <manifest>`. Continue only on exit 0.
-   - On exit 1, stop. If `check` reports `orphaned:`, switch to the named root for every later `record`, `resolve`, `check` and merge gate. Fix any pinned path. Re-read each changed or added file from the new root and each changed watched file. Apply any new gate, repeat step 1's `record` (with its `superseded by:` handling), report the version change and retry `check`.
-   - On exit 2, stop and report the error.
+1. Record the acceptance condition and the branch and authorization limits. Order a queue by dependency. At run start, run `byte-stack assets record --out <manifest> [--watch <rule file> ...]` at the run root, and handle its exit code as `workflows/manifest-drift.md` says. A short single task with at most one merge needs no manifest.
+2. Before each issue, run `byte-stack assets check --manifest <manifest>`. Continue only on exit 0. Otherwise stop and follow `workflows/manifest-drift.md`.
 3. Start each independent issue in its own checkout. Confirm its starting head matches the target base.
-4. At any step, before any `gh` post (issue, PR body or comment), write the body with technical-writing, then run unslop. Save the body and `<file>.claims` per `references/claims.md`. Send each `JUDGEMENT` claim to a claims refuter first. Post only after `byte-stack check-claims` passes on the file.
-5. Build, verify and review each change separately. Record the results for that issue.
-6. Before landing, record a disposition for every finding in each `PASS_WITH_CHANGES` review: `fixed` with the commit, `answered` with evidence that no change is needed, or `moved` with a link to the filed issue. A moved finding stays unfixed in this PR, so step 7 applies unless the user already approved the deferral.
-7. If a fix pass abandons a fix, leaves a finding unfixed, defers a finding to a follow-up issue without the user's approval, accepts a behavioral regression, turns a finding into a documented limit or test expectation, or narrows a contract, stop. Open the PR if authorized or leave it open. Queue merge authorization does not cover these decisions. Ask the user and record the pending decision as a merge blocker.
-8. If a fix pass changes runtime behavior or changes test expectations to accept a limit, get a fresh independent review of the new head before landing, from a reviewer session separate from the implementor and from earlier reviews. Record its verdict. Continue only on `PASS`, or on `PASS_WITH_CHANGES` once every finding clears steps 6 through 8. On `BLOCKING` or `NEEDS_INVESTIGATION`, stop and report.
-9. Open or merge PRs only as the queue authorizes. Right before each merge, run the merge gate: `sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <manifest>`. Read every review and comment it prints. Apply steps 6 through 8 to every review and fix pass. On exit 1, do the steps it prints. On exit 2, stop and report the error.
+4. At any step, before any `gh` post (issue, PR body or comment), write the body with `technical-writing`, then run `unslop`. Save the body and `<file>.claims` per `references/claims.md`. Send each `JUDGEMENT` claim to a claims refuter first. Post only after `byte-stack check-claims` passes on the file. This also covers text that a delegate drafted.
+5. Build, verify and review each change separately, in slices that you can check one at a time. Record the results for that issue.
+6. Before landing, record an outcome for every review finding: `fixed`, `answered` or `moved`, as "Settle each finding" in `workflows/merge-gate.md` defines them.
+7. If a fix pass meets an escalation stop in that section, stop and ask the user. Queue merge authorization does not cover these decisions.
+8. If a fix pass changes runtime behavior or changes test expectations to accept a limit, get the fresh independent review that the section describes before landing. Continue only on the verdicts it allows.
+9. Open or merge PRs only as the queue authorizes. Right before each merge, run `sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <manifest>` and handle its exit code as `workflows/merge-gate.md` says. Apply steps 6 through 8 to every review and fix pass.
 10. Merge only the reviewed head, immediately after the merge gate exits 0 on it.
 11. For each issue, record the head, checks and remaining blockers.
 
 Keep the coordinator to the queue and one result line per issue. Run each issue in a fresh child and read its report with `byte-stack check-report --summary`.
+
+**One task.** Skip the queue and child steps. Work in verifiable slices, rerun the checks after each, and track changed assumptions. Stop at the exit condition, or at a concrete dependency that needs the user. If interrupted, write a handoff with `byte-handoff`.
+
+**Parallel writers.** Map ownership, dependencies and acceptance tests first. Give each writer an isolated checkout, a bounded brief and an absolute target worktree. Check the actual patch and rerun the reported checks before you integrate dependent work. For parallel fan-out or races that return one report, the user starts `/swarm` instead.

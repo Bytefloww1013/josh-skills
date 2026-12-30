@@ -1,5 +1,4 @@
 ---
-principles: principle-prove-it-works
 ---
 
 # Worktree cleanup

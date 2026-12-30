@@ -115,7 +115,7 @@ class ToolTests(CliCase):
         self.assertEqual(self.rust("assets", "list", "scripts").stdout, "")
         playbook, *skills = self.rust("assets", "expand", "playbooks", "feature").stdout.splitlines()
         self.assertEqual(playbook, f"bundled\t{self.skills / 'bmode/playbooks/feature.md'}")
-        self.assertIn(f"skills\tunslop\tinstalled\t{self.skills / 'unslop/SKILL.md'}", skills)
+        self.assertIn(f"skills\tin-your-own-words\tinstalled\t{self.skills / 'in-your-own-words/SKILL.md'}", skills)
         own = self.repo / ".byte-stack/playbooks/own.md"
         self.assertEqual(self.rust("assets", "resolve", "playbooks", "own").stdout, f"repo\t{own}\n")
         manifest = self.tmp / "manifest.json"

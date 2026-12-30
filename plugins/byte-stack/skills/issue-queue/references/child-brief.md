@@ -53,7 +53,7 @@ On a fix attempt, skip steps 1 to 3 and do these steps in order:
 
 ## Check for a stop
 
-Do this check after each fix pass and before you return, per steps 6 through 8 of `<bmode directory>/playbooks/autopilot-full.md`.
+Do this check after each fix pass and before you return, per steps 6 through 8 of `<bmode directory>/playbooks/autopilot-full.md` and "Settle each finding" in `<bmode directory>/workflows/merge-gate.md`.
 
 - **Escalation stop.** Stop if you abandoned a fix, left a finding `open`, deferred a finding without the user's approval, accepted a behavioral regression, turned a finding into a documented limit or test expectation, or narrowed a contract.
 - **Fresh review.** If a fix pass changed runtime behavior or changed test expectations to accept a limit, the new head needs a review from a new reviewer subagent. On a fix attempt, the review in step 6 is that review. Go on when its verdict is `PASS`, or `PASS_WITH_CHANGES` and you can clear every finding without changing behavior or test expectations again. Stop on any other result.

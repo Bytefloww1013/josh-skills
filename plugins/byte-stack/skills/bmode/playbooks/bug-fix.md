@@ -1,6 +1,6 @@
 ---
-skills: how, blast-radius, unslop
-principles: principle-fix-root-causes, principle-attack-the-premise, principle-test-behavior-not-implementation, principle-prove-it-works
+skills: how, blast-radius
+principles: principle-fix-root-causes, principle-attack-the-premise, principle-test-behavior-not-implementation
 optional-companions: arch-skills:state-machine-audit
 ---
 

@@ -1,6 +1,6 @@
 ---
 skills: blast-radius
-principles: principle-make-operations-idempotent, principle-sequence-verifiable-units, principle-outcome-oriented-execution, principle-prove-it-works
+principles: principle-make-operations-idempotent, principle-sequence-verifiable-units, principle-outcome-oriented-execution
 optional-companions: arch-skills:architecture-decision-review
 ---
 
