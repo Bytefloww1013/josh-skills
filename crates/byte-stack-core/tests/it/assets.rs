@@ -663,6 +663,7 @@ fn a_bad_payload_is_refused_without_an_echo() {
     let long = MARKER.repeat(500);
     for (changes, expected) in [
         (json!({"steps": null}), "missing required field: steps"),
+        (json!({MARKER: "x"}), "unknown payload field"),
         (
             json!({format!("{MARKER} `x`"): "x"}),
             "unknown payload field",
@@ -768,4 +769,23 @@ fn long_text_takes_linear_time() {
     is_fast("frontmatter", || {
         parse_frontmatter(&format!("---\n{}", "a: b\n".repeat(20_000))).unwrap_err()
     });
+}
+
+#[test]
+fn a_frontmatter_key_is_never_repeated() {
+    let marker = MARKER.to_lowercase();
+    let golden = render_playbook(&payload(&json!({}))).unwrap();
+    for name in [marker.clone(), format!("{marker}-key")] {
+        let text = golden.replacen("---\n", &format!("---\n{name}: 1\n"), 1);
+        let problems = validate_playbook_text(&text, None, None);
+        let lines: Vec<&str> = problems.iter().map(FixedError::message).collect();
+        assert!(lines.contains(&"unknown frontmatter key"), "{lines:?}");
+        assert!(!lines.join(" ").contains(&marker), "{lines:?}");
+
+        let twice = format!("---\n{name}: 1\n{name}: 2\n---\nbody\n");
+        let error = parse_frontmatter(&twice).unwrap_err();
+        assert_eq!(error.message(), "duplicate frontmatter key");
+        let problems = validate_playbook_text(&twice, None, None);
+        assert!(!format!("{problems:?}").contains(&marker), "{problems:?}");
+    }
 }

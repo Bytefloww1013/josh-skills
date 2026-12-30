@@ -4,11 +4,13 @@
 //! together, and [`render`] writes the one answer. A denial wins over everything else.
 
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use crate::json::{Layout, Style, dumps};
+use crate::launcher::PLUGIN_ROOT_VAR;
 use crate::proc::EnvMap;
 
 /// A JSON object. Unknown keys stay, in their order.
@@ -151,6 +153,12 @@ impl HookInput {
             None => (text("tool_name"), object_at(&data, "tool_input")),
         };
         let path = |name: &str| usable_path(&text(name)?);
+        // Claude Code names the plugin's folder itself. For the other hosts, `launch.sh` does.
+        let root = |name: &str| {
+            env.get(OsStr::new(name))
+                .filter(|root| !root.is_empty() && !root.as_bytes().contains(&0))
+                .map(PathBuf::from)
+        };
         Some(Self {
             host: if is_antigravity {
                 Host::Antigravity
@@ -166,10 +174,7 @@ impl HookInput {
             tool_response: object_at(&data, "tool_response"),
             agent_id: text("agent_id"),
             workspace_paths,
-            plugin_root: env
-                .get(OsStr::new("CLAUDE_PLUGIN_ROOT"))
-                .filter(|root| !root.is_empty())
-                .map(PathBuf::from),
+            plugin_root: root("CLAUDE_PLUGIN_ROOT").or_else(|| root(PLUGIN_ROOT_VAR)),
         })
     }
 

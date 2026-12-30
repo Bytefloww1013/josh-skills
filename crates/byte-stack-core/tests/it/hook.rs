@@ -198,3 +198,30 @@ fn a_failed_write_changes_the_exit_code() {
     assert_eq!(err, b"can't write the output\n");
     assert_eq!(finish(&mut Broken, &mut Broken, b"PASS", 0), 2);
 }
+
+#[test]
+fn the_plugin_folder_comes_from_the_host_or_the_launcher() {
+    let antigravity =
+        br#"{"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{}}}"#;
+    let claude = br#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+    let host = "CLAUDE_PLUGIN_ROOT";
+    let launcher = "BYTE_STACK_PLUGIN_ROOT";
+    for (vars, expected) in [
+        (&[][..], None),
+        (&[(launcher, "/b")][..], Some("/b")),
+        (&[(host, "/a"), (launcher, "/b")], Some("/a")),
+        (&[(host, ""), (launcher, "/b")], Some("/b")),
+        (&[(host, "/a\0"), (launcher, "/b")], Some("/b")),
+        (&[(launcher, "")], None),
+        (&[(launcher, "/b\0")], None),
+    ] {
+        let env = vars
+            .iter()
+            .map(|&(name, value)| (name.into(), value.into()))
+            .collect();
+        for input in [&antigravity[..], &claude[..]] {
+            let input = HookInput::parse(input, &env).expect("an object");
+            assert_eq!(input.plugin_root, expected.map(Into::into), "{vars:?}");
+        }
+    }
+}

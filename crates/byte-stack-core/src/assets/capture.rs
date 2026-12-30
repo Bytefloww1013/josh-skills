@@ -108,13 +108,6 @@ impl Problems {
         self.0.push(message.joined(&FixedError::new(field)));
     }
 
-    fn unknown(&mut self, what: &'static str, name: &str) {
-        let name = SafeLabel::new(name).map_or(FixedError::new(""), |label| {
-            FixedError::labelled(": ", &label, "")
-        });
-        self.0.push(FixedError::new(what).joined(&name));
-    }
-
     /// Adds `<label><before><min>..<max><after>`, where `limits` ends one past the largest number.
     fn range(
         &mut self,
@@ -176,11 +169,11 @@ pub fn validate_payload(data: &Value) -> Vec<FixedError> {
         return problems.0;
     };
     let rules = PayloadRules::new();
-    for name in data
+    if data
         .keys()
-        .filter(|name| !rules.allowed.contains(&name.as_str()))
+        .any(|name| !rules.allowed.contains(&name.as_str()))
     {
-        problems.unknown("unknown payload field", name);
+        problems.add("unknown payload field");
     }
     for field in rules
         .required
@@ -425,12 +418,12 @@ fn check_meta(
         "managed-by",
         "content-sha256",
     ];
-    for name in front
+    if front
         .meta
         .keys()
-        .filter(|name| !KNOWN.contains(&name.as_str()))
+        .any(|name| !KNOWN.contains(&name.as_str()))
     {
-        problems.unknown("unknown frontmatter key", name);
+        problems.add("unknown frontmatter key");
     }
     if front.get("schema-version") != Some("1") {
         problems.add("frontmatter schema-version must be '1'");

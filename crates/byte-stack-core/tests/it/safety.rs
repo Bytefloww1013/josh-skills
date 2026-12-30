@@ -217,3 +217,97 @@ fn long_lines_take_linear_time() {
         is_fast(piece, || clean.clean(&text));
     }
 }
+
+/// Asserts that every guard sees the home path, and that it does not survive a redaction.
+fn is_home_path(text: &str) {
+    for allow_relative in [true, false] {
+        assert!(has_local_path(text, allow_relative), "{text}");
+    }
+    let out = redact_local_paths(text);
+    assert!(!out.contains("someone") && !out.contains("ünï"), "{out}");
+}
+
+#[test]
+fn a_web_address_hides_no_home_path() {
+    for separator in ["|", ";", "&&", "||", ">", ":", "%7C", "%3B", "%26%26"] {
+        is_home_path(&format!(
+            "curl https://example.test/health{separator}{HOME}/x"
+        ));
+        is_home_path(&format!("curl https://example.test{separator}{MAC}/x"));
+    }
+    for text in [
+        format!("curl https://example.test/health$(cat {HOME}/x)"),
+        format!("curl https://example.test/health`cat {HOME}/x`"),
+        // No host, or one that is not valid.
+        format!("https://{HOME}/x"),
+        format!("https://?next={HOME}/x"),
+        format!("https://[:]{HOME}/x"),
+        format!("https://[::1{HOME}/x"),
+        format!("https://[1:2]{HOME}/x"),
+        format!("https://-bad{HOME}/x"),
+        format!("https://example.test:99999{HOME}/x"),
+        format!("https://example.test:0{HOME}/x"),
+        format!("https://example.test:{HOME}/x"),
+        format!("https://user@example.test{HOME}/x"),
+        format!("https://user:pass@example.test{HOME}/x"),
+        // The path is data in the address.
+        format!("https://example.test/docs?next={HOME}/x"),
+        format!("https://example.test/docs#{HOME}/x"),
+        // Another scheme names a file on some machine.
+        format!("file://{HOME}/x"),
+        format!("ssh://example.test{HOME}/x"),
+        format!("xhttps://example.test{HOME}/x"),
+        concat!("https://example.test|/ho", "me/ünï/x").to_owned(),
+        concat!("see /Us", "ers/ünï/x").to_owned(),
+    ] {
+        is_home_path(&text);
+    }
+}
+
+#[test]
+fn a_valid_web_address_stays() {
+    for text in [
+        format!("https://example.com{HOME}/x"),
+        format!("http://[::1]:8080{MAC}/guide"),
+        format!("HTTPS://docs.example.com:65535{HOME}"),
+        format!("(see https://example.com{HOME}/x)"),
+    ] {
+        assert!(!has_local_path(&text, true), "{text}");
+        assert!(!has_local_path(&text, false), "{text}");
+        assert_eq!(redact_local_paths(&text), text);
+    }
+}
+
+#[test]
+fn a_web_address_hides_no_secret() {
+    let clean = Sanitizer::new(None, None, &[]);
+    for secret in secrets() {
+        for text in [
+            format!("https://example.com/a/{secret}"),
+            format!("https://example.com/a?token={secret}"),
+            format!("https://{secret}@example.com/a"),
+        ] {
+            assert!(has_secret(&text), "{text}");
+            assert!(!clean.clean(&text).contains(&secret), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_with_a_backslash_is_plain_text() {
+    // Each letter after the backslash means something in a pattern.
+    for letter in ["b", "s", "S", "w", "d", "Q", "K", "1", "("] {
+        let folder = format!("/srv/a\\{letter}dir");
+        let clean = Sanitizer::new(Some(Path::new(&folder)), None, &[]);
+        assert_eq!(clean.clean(&format!("{folder}/x")), "<repo>/x", "{folder}");
+        assert!(clean.is_sensitive(&folder), "{folder}");
+        for other in [
+            format!("{folder}ectory"),
+            format!("{folder}-old/x"),
+            "/srv/a dir/x".to_owned(),
+            "/srv/adir/x".to_owned(),
+        ] {
+            assert_eq!(clean.clean(&other), other, "{folder}");
+        }
+    }
+}

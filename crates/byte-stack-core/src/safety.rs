@@ -273,8 +273,8 @@ impl Sanitizer {
                     continue;
                 }
                 seen.push(clean.to_owned());
-                let pattern = format!(r"(?<![\w.-]){}(?![\w-]|\.\w)", fancy_regex::escape(clean));
-                roots.push((clean.chars().count(), Rx::new(&pattern), token));
+                let rx = Rx::around(r"(?<![\w.-])", clean, r"(?![\w-]|\.\w)");
+                roots.push((clean.chars().count(), rx, token));
             }
         }
         // A stable sort keeps the order above for paths of one length.

@@ -8,17 +8,37 @@ use fancy_regex::{Regex, RegexBuilder};
 #[derive(Debug)]
 pub(crate) struct Rx(Regex);
 
+/// Writes Python's character classes out.
+///
+/// Python's classes differ: U+001C to U+001F are spaces, and only letters, numbers and `_` are word characters.
+/// The pattern must be source text without an escaped backslash before one of these letters.
+fn python_classes(pattern: &str) -> String {
+    pattern
+        .replace(r"\s", r"[\s\x1c-\x1f]")
+        .replace(r"\S", r"[^\s\x1c-\x1f]")
+        .replace(r"\b", r"(?:(?<=\w)(?!\w)|(?<!\w)(?=\w))")
+        .replace(r"\w", r"[\p{L}\p{N}_]")
+}
+
 impl Rx {
     pub(crate) fn new(pattern: &str) -> Self {
-        // Python's classes differ: U+001C to U+001F are spaces, and only letters, numbers and `_` are word characters.
-        // No pattern here has an escaped backslash before one of these letters.
-        let pattern = pattern
-            .replace(r"\s", r"[\s\x1c-\x1f]")
-            .replace(r"\S", r"[^\s\x1c-\x1f]")
-            .replace(r"\b", r"(?:(?<=\w)(?!\w)|(?<!\w)(?=\w))")
-            .replace(r"\w", r"[\p{L}\p{N}_]");
+        Self::build(&python_classes(pattern))
+    }
+
+    /// Compiles a pattern with a literal text, such as a path, between its two parts.
+    pub(crate) fn around(before: &str, literal: &str, after: &str) -> Self {
+        // The escaped text can hold `\b` or `\s`, so the classes are changed only in the two parts.
+        Self::build(&format!(
+            "{}{}{}",
+            python_classes(before),
+            fancy_regex::escape(literal),
+            python_classes(after)
+        ))
+    }
+
+    fn build(pattern: &str) -> Self {
         // The default limit turns a long input into an error, and Python has no such limit.
-        let built = RegexBuilder::new(&pattern)
+        let built = RegexBuilder::new(pattern)
             .backtrack_limit(usize::MAX)
             .build();
         Self(built.expect("a pattern in this crate is valid"))

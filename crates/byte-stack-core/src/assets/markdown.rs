@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::rx::{is_printable, lines, strip};
-use crate::safety::{FixedError, SafeLabel};
+use crate::safety::FixedError;
 
 /// A folder of assets in a skill or a repo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,10 +145,7 @@ pub fn parse_frontmatter(content: &str) -> Result<Frontmatter, FixedError> {
         }
         let value = scalar(strip(value)).ok_or(FixedError::new("invalid frontmatter string"))?;
         if meta.insert(key.to_owned(), value).is_some() {
-            return Err(SafeLabel::new(key)
-                .map_or(FixedError::new("duplicate frontmatter key"), |label| {
-                    FixedError::labelled("duplicate frontmatter key '", &label, "'")
-                }));
+            return Err(FixedError::new("duplicate frontmatter key"));
         }
     }
     Ok(Frontmatter {

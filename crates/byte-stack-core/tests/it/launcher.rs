@@ -308,3 +308,31 @@ fn a_running_program_finds_its_skill() {
         assert_eq!(passed(bad), None);
     }
 }
+
+#[test]
+fn a_symlink_without_a_folder_leads_to_the_real_skill() {
+    let repo = checkout();
+    for skill in [BMODE, OTHER] {
+        let expected = program(
+            &repo,
+            &format!("{BMODE}/bin/{}/byte-stack", platform().unwrap()),
+        );
+        let cwd = repo.path().join(format!("cwd-{}", skill.len()));
+        fs::create_dir(&cwd).unwrap();
+        symlink(format!("../{skill}/bin/launch.sh"), cwd.join("run")).unwrap();
+        symlink("run", cwd.join("again")).unwrap();
+        symlink(
+            repo.path().join(skill).join("bin/launch.sh"),
+            cwd.join("whole"),
+        )
+        .unwrap();
+        for script in ["run", "again", "whole", "./run"] {
+            let output = launch(Path::new(script), &cwd, &["byte-stack"], &env(&repo, &[]));
+            assert_eq!(
+                lines(&output)[0],
+                expected.display().to_string(),
+                "{script}"
+            );
+        }
+    }
+}
