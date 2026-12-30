@@ -1,6 +1,5 @@
 ---
 principles: principle-experience-first, principle-prove-it-works
-optional-companions: arch-skills:user-flow-mapper
 ---
 
 # Visual parity
