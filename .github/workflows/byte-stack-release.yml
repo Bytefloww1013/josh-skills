@@ -67,6 +67,12 @@ jobs:
           git checkout --quiet --detach "$release_sha"
           echo "RELEASE_SHA=$release_sha" >> "$GITHUB_ENV"
 
+      # The oldest Rust that Cargo.toml allows, as in verify.yml. The release script builds the changelog updater with it.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.89 --profile minimal --component rustfmt,clippy
+          rustup default 1.89
+
       - name: Repair or bootstrap the release tag
         id: tag
         run: python3 .github/scripts/byte_stack_release.py tag-repair --head "$RELEASE_SHA" --push
@@ -78,13 +84,6 @@ jobs:
       - name: Install ripgrep
         if: steps.prepare.outputs.release == 'true'
         run: command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
-
-      # The oldest Rust that Cargo.toml allows, as in verify.yml.
-      - name: Install Rust
-        if: steps.prepare.outputs.release == 'true'
-        run: |
-          rustup toolchain install 1.89 --profile minimal --component rustfmt,clippy
-          rustup default 1.89
 
       # The base is origin/main, which the fetch step set to RELEASE_SHA.
       - name: Run the checks on the bump branch

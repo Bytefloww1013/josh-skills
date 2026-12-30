@@ -1059,6 +1059,16 @@ class WorkflowTests(unittest.TestCase):
     def test_prepare_runs_after_a_tag_repair(self):
         self.assertNotRegex(self.steps[self.step_index("prepare")], r"(?m)^\s+if:")
 
+    def test_the_pinned_rust_is_installed_before_the_release_script_builds_with_it(self):
+        # tag-repair and prepare build the changelog updater with cargo.
+        installs = [i for i, step in enumerate(self.steps) if "rustup default" in step]
+        self.assertEqual(len(installs), 1)
+        first_use = min(i for i, step in enumerate(self.steps) if "byte_stack_release.py" in step)
+        self.assertLess(installs[0], first_use)
+        self.assertNotRegex(self.steps[installs[0]], r"(?m)^\s+if:")
+        pin = re.search(r"(?m)^rust-version = \"([^\"]+)\"$", (ROOT / "Cargo.toml").read_text(encoding="utf-8")).group(1)
+        self.assertRegex(self.steps[installs[0]], rf"(?m)^\s+rustup default {re.escape(pin)}$")
+
     def test_the_checks_come_from_the_verify_script_alone(self):
         # tests/test_verify_script.py checks that the script runs every test module.
         self.assertIn("run: bash scripts/verify.sh --ci\n", self.text)
