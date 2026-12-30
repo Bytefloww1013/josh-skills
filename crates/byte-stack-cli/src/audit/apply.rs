@@ -1,4 +1,5 @@
-//! `apply` deletes the approved files. `settle` runs the tests again, and puts everything back when a test newly fails.
+//! `tests` runs the tests before a change. `apply` deletes the approved files. `settle` runs the tests again, and puts
+//! everything back when a test newly fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -24,8 +25,11 @@ use crate::context::Context;
 /// The time limit of one test module. The slowest one takes about a minute, and a module that hangs has to end.
 const TEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// The most test modules that run at the same time.
-const MAX_TEST_JOBS: usize = 8;
+/// The most test modules that run at the same time, and never more than there are cores.
+///
+/// Each module starts Git and Python processes of its own, so more jobs than this only add load. `MAX_JOBS` in
+/// `scripts/verify.sh` is the same limit for the same modules.
+const MAX_TEST_JOBS: usize = 12;
 
 /// The exit code that a log shows for a module that did not end by itself, as `timeout` reports it.
 const TIMED_OUT: i32 = 124;
@@ -49,17 +53,9 @@ impl<'a> Audit<'a> {
         args: &[String],
         (command, verb): (&str, &str),
     ) -> Done<Self> {
-        let [raw] = args else {
-            return Err(format!("usage error: {command} takes one RUN_DIR").into());
-        };
-        if raw.starts_with('-') {
-            return Err(format!("usage error: {command} takes one RUN_DIR").into());
-        }
-        let folder = run_dir(context, raw)?;
-        let plan = require(&folder, "plan.json", Plan::parse)?;
+        let (folder, plan) = planned(context, args, command)?;
         let findings = require(&folder, "findings.json", report_findings)?;
-        let repo = plugin.checkout(context).filter(|_| plan.is_source);
-        let repo = repo.ok_or(format!("nothing {verb}: the installed copy is read-only"))?;
+        let repo = source_repo(context, plugin, &plan, verb)?;
         Ok(Self {
             context,
             plugin,
@@ -176,11 +172,47 @@ impl<'a> Audit<'a> {
     }
 }
 
+/// Reads the folder of an audit from the only argument of a command, and the plan in it.
+fn planned(context: &Context, args: &[String], command: &str) -> Done<(PathBuf, Plan)> {
+    let raw = match args {
+        [raw] if !raw.starts_with('-') => raw,
+        _ => return Err(format!("usage error: {command} takes one RUN_DIR").into()),
+    };
+    let folder = run_dir(context, raw)?;
+    let plan = require(&folder, "plan.json", Plan::parse)?;
+    Ok((folder, plan))
+}
+
+/// Finds the source checkout that the plan is about. `verb` names the step in a message.
+fn source_repo(context: &Context, plugin: &Plugin, plan: &Plan, verb: &str) -> Done<PathBuf> {
+    let repo = plugin.checkout(context).filter(|_| plan.is_source);
+    Ok(repo.ok_or(format!("nothing {verb}: the installed copy is read-only"))?)
+}
+
 fn verdict(label: &str, reason: impl Into<String>) -> Verdict {
     Verdict {
         label: label.to_owned(),
         reason: reason.into(),
     }
+}
+
+/// Runs the test modules before a change, and writes the log that `apply` and `settle` read.
+pub(super) fn tests(context: &Context, plugin: &Plugin, args: &[String]) -> Done {
+    let (folder, plan) = planned(context, args, "tests")?;
+    let repo = source_repo(context, plugin, &plan, "tested")?;
+    // A log of the changed plugin would hide a module that the change broke.
+    if folder.join("apply.json").symlink_metadata().is_ok() {
+        return Err("apply already ran for this RUN_DIR".into());
+    }
+    let modules = test_modules(context, &repo)
+        .filter(|modules| !modules.is_empty())
+        .ok_or(NO_TESTS)?;
+    let results = run_modules(context, &repo, &modules, &[]);
+    write_log(&folder.join("tests-before.log"), &results)?;
+    if results.iter().any(|run| run.exit.is_none()) {
+        return Err(format!("tests could not run: {NO_RUNNER}").into());
+    }
+    Ok(())
 }
 
 pub(super) fn apply(context: &Context, plugin: &Plugin, args: &[String]) -> Done {
@@ -336,9 +368,9 @@ fn compare(audit: &Audit<'_>, before: &TestLog, log: &Path) -> Done<Compared> {
         write_text(log, &format!("tests could not run: {why}\n"))?;
         return Ok(Compared::CouldNotRun(why));
     }
-    let results = run_modules(audit, &modules.unwrap_or_default(), &before.failed);
-    let text: String = results.iter().map(ModuleRun::log).collect();
-    write_text(log, &text)?;
+    let modules = modules.unwrap_or_default();
+    let results = run_modules(audit.context, &audit.repo, &modules, &before.failed);
+    write_log(log, &results)?;
     if results.iter().any(|run| run.exit.is_none()) {
         return Ok(Compared::CouldNotRun(NO_RUNNER));
     }
@@ -381,12 +413,22 @@ impl ModuleRun {
     }
 }
 
+fn write_log(path: &Path, results: &[ModuleRun]) -> Done {
+    let text: String = results.iter().map(ModuleRun::log).collect();
+    write_text(path, &text)
+}
+
 /// Runs the modules at the same time, and returns their results in the order of `modules`.
 ///
 /// Modules can disturb each other, for example by their load. So one that newly fails runs again alone, and that
 /// result counts.
-fn run_modules(audit: &Audit<'_>, modules: &[String], known: &[String]) -> Vec<ModuleRun> {
-    let mut env = clean_git_env(&audit.context.env);
+fn run_modules(
+    context: &Context,
+    repo: &Path,
+    modules: &[String],
+    known: &[String],
+) -> Vec<ModuleRun> {
+    let mut env = clean_git_env(&context.env);
     env.insert("PYTHONPATH".into(), "tests".into());
     let jobs = thread::available_parallelism().map_or(1, NonZero::get);
     let (next, results) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
@@ -398,7 +440,7 @@ fn run_modules(audit: &Audit<'_>, modules: &[String], known: &[String]) -> Vec<M
                     let Some(module) = modules.get(at) else {
                         break;
                     };
-                    let run = run_module(audit, module, &env);
+                    let run = run_module(context, repo, module, &env);
                     results
                         .lock()
                         .expect("no thread panics while it holds the lock")
@@ -415,7 +457,7 @@ fn run_modules(audit: &Audit<'_>, modules: &[String], known: &[String]) -> Vec<M
         .map(|run| {
             let is_new = run.exit.is_some_and(|code| code != 0) && !known.contains(&run.module);
             if is_new && modules.len() > 1 {
-                run_module(audit, &run.module, &env)
+                run_module(context, repo, &run.module, &env)
             } else {
                 run
             }
@@ -423,10 +465,10 @@ fn run_modules(audit: &Audit<'_>, modules: &[String], known: &[String]) -> Vec<M
         .collect()
 }
 
-fn run_module(audit: &Audit<'_>, module: &str, env: &EnvMap) -> ModuleRun {
+fn run_module(context: &Context, repo: &Path, module: &str, env: &EnvMap) -> ModuleRun {
     let args = ["-m", "unittest", module];
-    let call = Call::new("python3", args, env.clone(), TEST_TIMEOUT).cwd(&audit.repo);
-    let (exit, output) = match audit.context.runner.run(&call) {
+    let call = Call::new("python3", args, env.clone(), TEST_TIMEOUT).cwd(repo);
+    let (exit, output) = match context.runner.run(&call) {
         Ok(output) => (
             Some(output.code),
             output.stdout_text() + &output.stderr_text(),

@@ -91,16 +91,17 @@ fn dispatch(context: &Context, args: &[String]) -> Done {
     let plugin = Plugin::locate(context)?;
     match args.split_first() {
         None => Err(format!(
-            "usage error: pass plan, report, apply, or settle\nValid skills: {}",
+            "usage error: pass plan, tests, report, apply, or settle\nValid skills: {}",
             shown(&list_skills(&plugin.root))
         )
         .into()),
         Some((command, rest)) => match command.as_str() {
             "plan" => plan::run(context, &plugin, rest),
+            "tests" => apply::tests(context, &plugin, rest),
             "report" => report::run(context, &plugin, rest),
             "apply" => apply::apply(context, &plugin, rest),
             "settle" => apply::settle(context, &plugin, rest),
-            _ => Err("unknown subcommand; expected plan, report, apply, or settle".into()),
+            _ => Err("unknown subcommand; expected plan, tests, report, apply, or settle".into()),
         },
     }
 }
@@ -208,7 +209,7 @@ fn check_folder_text(raw: &str, refusal: &str) -> Done {
     Ok(())
 }
 
-/// Reads the only argument of `report`, `apply` and `settle`: the folder of an audit.
+/// Reads the only argument of `tests`, `report`, `apply` and `settle`: the folder of an audit.
 fn run_dir(context: &Context, raw: &str) -> Done<PathBuf> {
     check_folder_text(raw, "invalid RUN_DIR argument")?;
     let path = context.path(raw);
