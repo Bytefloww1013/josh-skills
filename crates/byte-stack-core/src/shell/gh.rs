@@ -128,27 +128,27 @@ fn is_on(value: &str) -> bool {
 /// ```
 #[must_use]
 pub fn parse_gh_post(args: &[Arg]) -> Option<GhPost> {
-    let (command, repo, rest, splits) = command_words(args);
+    let head = command_words(args);
     let &(_, _, command) = POSTS
         .iter()
-        .find(|&&(group, verb, _)| command == [group, verb])?;
+        .find(|&&(group, verb, _)| head.command == [group, verb])?;
     let mut post = GhPost {
         command,
         title: None,
         body: None,
         body_file: None,
         base: None,
-        repo,
+        repo: head.repo,
         head: None,
-        help: false,
+        help: head.help,
         dry_run: false,
         computed_target: None,
-        unsure: splits,
+        unsure: head.unsure,
     };
     let creates = command == "pr create";
     let mut targets: Vec<&Arg> = Vec::new();
-    let mut has_unknown = false;
-    let mut words = rest.iter().copied();
+    let mut has_unknown = head.has_unknown;
+    let mut words = head.rest.into_iter();
     while let Some(word) = words.next() {
         let text = word.text.as_str();
         let is_flag = text.starts_with('-') && text != "-";
@@ -265,27 +265,57 @@ fn takes_value(command: &str, option: &str) -> bool {
     own.contains(&option)
 }
 
-/// Splits the first two plain words, and a `--repo` value before the second one, from the rest. The last part tells
-/// whether a word before them can hold more flags.
-fn command_words(args: &[Arg]) -> (Vec<&str>, Option<Arg>, Vec<&Arg>, bool) {
+struct CommandHead<'a> {
+    command: Vec<&'a str>,
+    repo: Option<Arg>,
+    rest: Vec<&'a Arg>,
+    help: bool,
+    unsure: bool,
+    has_unknown: bool,
+}
+
+/// Splits the first two plain words, and any `--repo` or `--help` flags before the second one, from the rest.
+fn command_words(args: &[Arg]) -> CommandHead<'_> {
     let mut command = Vec::new();
     let mut repo = None;
-    let mut splits = false;
+    let mut help = false;
+    let mut unsure = false;
+    let mut has_unknown = false;
     let mut words = args.iter();
     while command.len() < 2
         && let Some(word) = words.next()
     {
-        splits |= word.splits;
+        unsure |= word.splits;
+        if word.text == "--" {
+            break;
+        }
         if REPO.contains(&word.text.as_str()) {
             repo = words.next().cloned();
-            splits |= repo.as_ref().is_some_and(|value| value.splits);
+            unsure |= repo.as_ref().is_some_and(|value| value.splits);
         } else if let Some(value) = attached_repo(&word.text) {
             repo = Some(word.after(word.text.len() - value.len()));
-        } else if !word.text.starts_with('-') {
+        } else if word.text.starts_with('-') && word.text != "-" {
+            if word.kind != ArgKind::Literal {
+                unsure = true;
+            } else if let Some(value) = word.text.strip_prefix("--help") {
+                help = is_on(value);
+            } else if word.text == "-h" {
+                help = true;
+            } else {
+                has_unknown = true;
+            }
+        } else {
             command.push(word.known().unwrap_or_default());
         }
     }
-    (command, repo, words.collect(), splits)
+    CommandHead {
+        command,
+        repo,
+        rest: words.collect(),
+        help,
+        unsure,
+        has_unknown,
+    }
 }
 
 /// Returns the value in `--repo=o/r`, `-R=o/r` or `-Ro/r`.
@@ -465,9 +495,23 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
     if args[at].known() != Some("api") {
         return None;
     }
+    let mut help = false;
+    let mut unsure = false;
+    for word in &args[..at] {
+        if word.known().is_none() {
+            // A computed flag before `api` can hold anything.
+            unsure = true;
+        } else if let Some(value) = word.text.strip_prefix("--help") {
+            help = is_on(value);
+        } else if word.text == "-h" {
+            help = true;
+        } else {
+            unsure = true;
+        }
+    }
     let mut call = GhApiCommand {
-        // A computed flag before `api` can hold anything.
-        unsure: args[..at].iter().any(|word| word.known().is_none()),
+        help,
+        unsure,
         ..GhApiCommand::default()
     };
     let mut words = args[at + 1..].iter();

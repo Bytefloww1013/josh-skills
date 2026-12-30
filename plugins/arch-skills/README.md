@@ -73,7 +73,7 @@ The hook compares the branch with the PR's own `--base`, or with the default bra
 
 ### Known gaps
 
-- A script with another name (`create-pr.sh`), a shell alias or a function gets no reminder. Name the script `*pr-create.sh`, or have its docs ask for `pr-erosion-check`.
+- A script with another name (`create-pr.sh`), a shell alias, or a call to a function defined earlier in the session gets no reminder. An inline function body in the same command is scanned even if it is not called. Name the script `*pr-create.sh`, or have its docs ask for `pr-erosion-check`.
 - A PR opened with `gh api graphql` gets no reminder.
 - The hook does not see a `GH_REPO` or `GH_HOST` that an earlier `export` set. It then judges the branch in the folder.
 - A command line that the shell reader can't read, such as one with `env --ch DIR` for `env --chdir DIR`, gets no reminder. Neither does a command that is computed when it runs.

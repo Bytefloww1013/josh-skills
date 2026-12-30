@@ -293,14 +293,19 @@ class PrePrReminderTest(unittest.TestCase):
         repo = self.root / "repo"
         make_branch(repo, ["src/app.py"])
         api = "gh api -X POST repos/o/r/pulls -f title=t"
-        for command in ("gh pr create --help", "gh pr create -h", "gh pr new --help", "gh pr new -h",
-                        "gh pr create --dry-run -h", f"{api} --help", f"{api} -h"):
+        for command in ("gh pr create --help", "gh pr create -h", "gh --help pr create", "gh -h pr create",
+                        "gh pr --help create", "gh pr new --help", "gh pr new -h",
+                        "gh pr create --dry-run -h", f"{api} --help", f"{api} -h",
+                        "gh --help api -X POST repos/o/r/pulls -f title=t"):
             for harness, raw in self.run_for_both(command, repo):
                 with self.subTest(command=command, harness=harness):
                     self.assert_skipped(harness, raw)
         for command in ("gh pr create --title --help", "gh pr create --body -h", "gh pr create -- --help",
-                        "gh pr create $FLAGS --help", "gh pr create --help=false", f"{api} -f --help",
-                        f"{api} -- --help", f"{api} $FLAGS --help"):
+                        "gh pr create $FLAGS --help", "gh pr create --help=false", "gh --help=false pr create",
+                        "gh --help pr create --help=false", "gh -z --help pr create", "gh --$X --help pr create",
+                        "gh --help pr create $FLAGS", f"{api} -f --help", f"{api} -- --help", f"{api} $FLAGS --help",
+                        "gh --help=false api -X POST repos/o/r/pulls -f title=t",
+                        "gh --$X --help api -X POST repos/o/r/pulls -f title=t"):
             for harness, raw in self.run_for_both(command, repo):
                 with self.subTest(command=command, harness=harness):
                     self.assert_reminded(harness, raw)

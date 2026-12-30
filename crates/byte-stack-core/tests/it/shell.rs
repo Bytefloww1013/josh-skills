@@ -522,6 +522,11 @@ fn a_gh_call_for_help_posts_nothing() {
     for cmd in [
         "gh pr create --help",
         "gh pr create -h",
+        "gh --help pr create",
+        "gh -h pr create",
+        "gh pr --help create",
+        "gh pr -h create",
+        "gh --help=true pr create",
         "gh pr new --help",
         "gh pr new -dh",
         "gh pr create --dry-run -h",
@@ -529,6 +534,8 @@ fn a_gh_call_for_help_posts_nothing() {
         "gh issue comment 1 -h",
         "gh api repos/o/r/pulls -f title=t --help",
         "gh api -X POST repos/o/r/pulls -h",
+        "gh --help api repos/o/r/pulls -f title=t",
+        "gh -h api -X POST repos/o/r/pulls",
     ] {
         assert!(!posts(cmd), "{cmd}");
     }
@@ -542,6 +549,13 @@ fn a_gh_call_for_help_posts_nothing() {
         "gh pr create $FLAGS --help",
         "gh pr create --help=false",
         "gh pr create --help --help=false",
+        "gh --help=false pr create",
+        "gh --help pr create --help=false",
+        "gh -z --help pr create",
+        "gh -h=false pr create",
+        "gh --help pr create $FLAGS",
+        "gh --$X --help pr create",
+        "gh --repo $R --help pr create",
         "gh pr create -h=false",
         "gh pr comment 1 -h=false -b B",
         "gh api repos/o/r/pulls -f --help",
@@ -549,6 +563,11 @@ fn a_gh_call_for_help_posts_nothing() {
         "gh api repos/o/r/pulls -f title=t --help=false",
         "gh api repos/o/r/pulls -f title=t -h=false",
         "gh api repos/o/r/pulls -f title=t $FLAGS -h",
+        "gh --help=false api repos/o/r/pulls -f title=t",
+        "gh --help api repos/o/r/pulls -f title=t --help=false",
+        "gh -z --help api repos/o/r/pulls -f title=t",
+        "gh --$X --help api repos/o/r/pulls -f title=t",
+        "gh --help api repos/o/r/pulls -f title=t $FLAGS",
     ] {
         assert!(posts(cmd), "{cmd}");
     }
