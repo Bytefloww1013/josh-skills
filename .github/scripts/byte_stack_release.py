@@ -36,7 +36,7 @@ PR stays open, after it the version stays untagged until tag-repair accepts
 it), 2 invalid arguments.
 """
 import argparse
-import importlib.util
+import functools
 import json
 import os
 from pathlib import Path
@@ -52,7 +52,9 @@ MANIFESTS = (
     "plugins/byte-stack/.antigravity-plugin/plugin.json",
 )
 CHANGELOG = "plugins/byte-stack/CHANGELOG.md"
-UPDATER = "plugins/byte-stack/scripts/update_changelog.py"
+SOURCE = Path(__file__).resolve().parents[2]
+UPDATER = "byte-stack-release"  # the crate in SOURCE that builds byte-stack-changelog
+MAX_BULLETS = 10  # the most that byte-stack-changelog accepts for one version
 TAG_PREFIX = "byte-stack-v"
 RELEASE_BRANCH = "release/byte-stack"
 BOT_LOGIN = "app/github-actions"  # how gh pr list and gh pr view print the GITHUB_TOKEN author
@@ -250,10 +252,9 @@ def check_untagged_release(repo, version, sha):
     as it would before the merge step tags it. Every plugin PR since the previous tag must be recorded, except
     the commits that landed while a release squash merged. The next release covers those.
     """
-    updater = load_updater(repo)
     data = read_bytes(repo, CHANGELOG, sha)
-    sections = parse_changelog_bytes(updater, data, sha)[1] if data is not None else []
-    if not sections or sections[0][0] != version:
+    sections = parse_changelog(data, sha) if data is not None else []
+    if not sections or sections[0]["version"] != version:
         raise ReleaseError(
             f"commit {sha} sets version {version} but has no {version} entry at the top of {CHANGELOG}. "
             f"Tag repair leaves {version} untagged. Check the commit, then tag {sha} as {TAG_PREFIX}{version} by hand"
@@ -275,7 +276,7 @@ def check_untagged_release(repo, version, sha):
         )
     for entry in plan["commits"]:
         number = entry["pr"]
-        if updater.find_recorded_pr(sections, number) is None:
+        if not records(sections, number):
             raise ReleaseError(
                 f"the {version} changelog at {sha} does not record PR #{number}, which changed plugins/byte-stack/ "
                 f"after tag {previous[1]}. Tag repair leaves {version} untagged. "
@@ -365,23 +366,44 @@ def first_entry_offset(data):
 
 
 def entry_bytes(version, bullets):
-    """Return one changelog entry in the form update_changelog.py renders it, ending in a blank line."""
+    """Return one changelog entry in the form byte-stack-changelog renders it, ending in a blank line."""
     return f"## {version}\n\n{chr(10).join(bullets)}\n\n".encode("utf-8")
 
 
-def parse_changelog_bytes(updater, data, rev):
+@functools.cache
+def updater():
+    """Build byte-stack-changelog from the checkout that holds this script, and return its path."""
+    cmd = ["cargo", "build", "--locked", "--quiet", "--package", UPDATER, "--message-format=json"]
     try:
-        return updater.parse_changelog(data.decode("utf-8"))
-    except (UnicodeDecodeError, updater.InputError):
-        raise ReleaseError(f"{CHANGELOG} at {rev} is not a valid changelog") from None
+        result = subprocess.run(cmd, cwd=SOURCE, stdout=subprocess.PIPE, **TEXT)
+    except OSError:
+        raise ReleaseError("cargo did not start. It builds the changelog updater") from None
+    messages = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    built = [message["executable"] for message in messages if message.get("executable")]
+    if result.returncode != 0 or len(built) != 1:
+        raise ReleaseError(f"cargo did not build the changelog updater (exit {result.returncode})")
+    return built[0]
 
 
-def load_updater(repo):
-    spec = importlib.util.spec_from_file_location("byte_stack_update_changelog", Path(repo) / UPDATER)
-    module = importlib.util.module_from_spec(spec)
-    sys.dont_write_bytecode = True
-    spec.loader.exec_module(module)
-    return module
+def changelog_sections(data):
+    """Return the version sections of changelog bytes, newest first, or None when the changelog is not valid.
+
+    Each section has its version and bullets, and each bullet its line, its sentence and its prs as strings.
+    """
+    result = subprocess.run([updater(), "parse"], input=data, capture_output=True)
+    return json.loads(result.stdout)["sections"] if result.returncode == 0 else None
+
+
+def parse_changelog(data, rev):
+    sections = changelog_sections(data)
+    if sections is None:
+        raise ReleaseError(f"{CHANGELOG} at {rev} is not a valid changelog")
+    return sections
+
+
+def records(sections, number):
+    """True when a bullet in sections names PR number."""
+    return any(str(number) in bullet["prs"] for section in sections for bullet in section["bullets"])
 
 
 def changed_plugin_files(repo, sha):
@@ -396,8 +418,8 @@ def changed_plugin_files(repo, sha):
     return [os.fsdecode(path) for path in out.split(b"\0") if path.startswith(prefix)]
 
 
-def updater_sentence(repo, updater, version, entry, old):
-    """Return the sentence update_changelog.py writes for one PR, or None when it writes none.
+def updater_sentence(repo, version, entry, old):
+    """Return the sentence byte-stack-changelog writes for one PR, or None when it writes none.
 
     The updater gets the PR's original subject and runs on a scratch copy of the old changelog, so its exit
     code, its bullet cap and its output never touch the release branch.
@@ -405,23 +427,18 @@ def updater_sentence(repo, updater, version, entry, old):
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "CHANGELOG.md"
         path.write_bytes(old)
-        cmd = [sys.executable, str(Path(repo) / UPDATER), str(entry["pr"]), version, f"--title={entry['subject']}"]
+        cmd = [updater(), str(entry["pr"]), version, f"--title={entry['subject']}"]
         cmd += ["--changelog", str(path), "--files", *changed_plugin_files(repo, entry["sha"])]
         if subprocess.run(cmd, capture_output=True).returncode != 0:
             return None
-        try:
-            _, sections = updater.parse_changelog(path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, updater.InputError):
-            return None
-    if sections[0][0] != version or len(sections[0][1]) != 1:
+        sections = changelog_sections(path.read_bytes())
+    if not sections or sections[0]["version"] != version or len(sections[0]["bullets"]) != 1:
         return None
-    if updater.find_recorded_pr(sections[:1], entry["pr"]) is None:
-        return None
-    return updater.PR_MARKER_RE.sub("", sections[0][1][0])[2:]
+    return sections[0]["bullets"][0]["sentence"] if records(sections[:1], entry["pr"]) else None
 
 
-def checked_bullet(updater, version, sentence, numbers):
-    """Return the bullet for PRs numbers: sentence when update_changelog.py's parser accepts the bullet in a
+def checked_bullet(version, sentence, numbers):
+    """Return the bullet for PRs numbers: sentence when byte-stack-changelog accepts the bullet in a
     changelog, else a fixed sentence that names the PRs. sentence is None when the updater wrote none.
 
     This is the one fallback for every bullet, a PR's own or a shared one, so no title can stop a release.
@@ -429,14 +446,11 @@ def checked_bullet(updater, version, sentence, numbers):
     marker = " ".join(f"#{number}" for number in numbers)
     if sentence is not None:
         bullet = f"- {sentence} <!-- {marker} -->"
-        try:
-            sections = updater.parse_changelog(f"{updater.DEFAULT_HEADER}\n## {version}\n\n{bullet}\n")[1]
-        except updater.InputError:
-            sections = None
-        if sections == [(version, [bullet])]:
+        sections = changelog_sections(f"# Changelog\n\nIntro.\n\n## {version}\n\n{bullet}\n".encode("utf-8"))
+        if sections and [found["line"] for section in sections for found in section["bullets"]] == [bullet]:
             return bullet
     if len(numbers) == 1:
-        print(f"PR {marker}: update_changelog.py wrote no valid bullet for its title, so the bullet names the PR.")
+        print(f"PR {marker}: byte-stack-changelog wrote no valid bullet for its title, so the bullet names the PR.")
         return f"- See PR {marker} for this change. <!-- {marker} -->"
     print(f"PRs {marker}: their joined titles do not form a valid bullet, so the shared bullet names the PRs.")
     return f"- See PRs {', '.join(marker.split())} for these changes. <!-- {marker} -->"
@@ -452,42 +466,41 @@ def lower_first(text):
 def add_changelog_entries(repo, version, commits):
     """Add one entry for version holding a bullet per PR, and keep every byte of the old changelog.
 
-    update_changelog.py runs once for every pending PR, oldest first, and writes its sentence. The entry is
+    byte-stack-changelog runs once for every pending PR, oldest first, and writes its sentence. The entry is
     inserted into the old bytes before the first version heading. An entry holds at most MAX_BULLETS bullets.
     Past that, the newest PRs share the top bullet: their sentences joined with semicolons, and every PR number
     in its comment. Every bullet passes checked_bullet, which names the PRs when the updater wrote no sentence
     or the parser refuses the bullet.
     """
-    updater = load_updater(repo)
     path = Path(repo) / CHANGELOG
     old = path.read_bytes()
-    _, old_sections = parse_changelog_bytes(updater, old, "the bump base")
-    top = old_sections[0][0]
+    old_sections = parse_changelog(old, "the bump base")
+    top = old_sections[0]["version"]
     if top == version:
         raise ReleaseError(f"the changelog already has a {version} entry")
-    if updater.version_key(top) > updater.version_key(version):
+    if parse_semver(top) > parse_semver(version):
         raise ReleaseError(f"the changelog's newest entry {top} is above version {version}. Fix it on main and rerun")
     pending, seen = [], set()
     for entry in commits:
-        if entry["pr"] not in seen and updater.find_recorded_pr(old_sections, entry["pr"]) is None:
+        if entry["pr"] not in seen and not records(old_sections, entry["pr"]):
             seen.add(entry["pr"])
             pending.append(entry)
     if not pending:
         raise ReleaseError(f"the changelog has no {version} entry: every PR in the release was already recorded")
-    written = [(updater_sentence(repo, updater, version, entry, old), [entry["pr"]]) for entry in pending]
-    if len(written) > updater.MAX_BULLETS:
-        written, shared = written[:updater.MAX_BULLETS - 1], written[updater.MAX_BULLETS - 1:][::-1]
+    written = [(updater_sentence(repo, version, entry, old), [entry["pr"]]) for entry in pending]
+    if len(written) > MAX_BULLETS:
+        written, shared = written[:MAX_BULLETS - 1], written[MAX_BULLETS - 1:][::-1]
         sentences = [sentence for sentence, _ in shared]
         joined = None
         if None not in sentences:
             joined = "; ".join([sentences[0][:-1], *(lower_first(text[:-1]) for text in sentences[1:])]) + "."
         written.append((joined, [number for _, numbers in shared for number in numbers]))
-    bullets = [checked_bullet(updater, version, sentence, numbers) for sentence, numbers in reversed(written)]
+    bullets = [checked_bullet(version, sentence, numbers) for sentence, numbers in reversed(written)]
     cut = first_entry_offset(old)
     new = old[:cut] + entry_bytes(version, bullets) + old[cut:]
-    _, sections = parse_changelog_bytes(updater, new, "the release branch")
+    sections = parse_changelog(new, "the release branch")
     for entry in pending:
-        if updater.find_recorded_pr(sections[:1], entry["pr"]) is None:
+        if not records(sections[:1], entry["pr"]):
             raise ReleaseError(f"the {version} entry does not record PR #{entry['pr']}")
     path.write_bytes(new)
 
@@ -520,11 +533,11 @@ def guard_diff(repo, base, head, version):
             raise ReleaseError(f"{path} is not valid JSON at the bump head") from None
         if not isinstance(data, dict) or data.get("version") != version:
             raise ReleaseError(f"{path} does not carry version {version} at the bump head")
-    updater = load_updater(repo)
     old, new = read_bytes(repo, CHANGELOG, base), read_bytes(repo, CHANGELOG, head)
-    _, new_sections = parse_changelog_bytes(updater, new, "the bump head")
+    entry = parse_changelog(new, "the bump head")[0]
+    lines = [bullet["line"] for bullet in entry["bullets"]]
     cut = first_entry_offset(old)
-    if new_sections[0][0] != version or new != old[:cut] + entry_bytes(version, new_sections[0][1]) + old[cut:]:
+    if entry["version"] != version or new != old[:cut] + entry_bytes(version, lines) + old[cut:]:
         raise ReleaseError(f"the changelog diff must only add a {version} entry at the top")
 
 

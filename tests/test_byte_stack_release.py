@@ -21,7 +21,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
-UPDATER = ROOT / "plugins/byte-stack/scripts/update_changelog.py"
 GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -69,8 +68,6 @@ class RepoCase(unittest.TestCase):
         for path in release.MANIFESTS:
             self.write(path, manifest("1.0.0"))
         self.write(release.CHANGELOG, CHANGELOG_1_0_0)
-        (self.repo / release.UPDATER).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(UPDATER, self.repo / release.UPDATER)
         self.write("README.md", "repo\n")
         self.v1 = self.commit("feat(byte-stack): start at 1.0.0 (#1)")
 
@@ -585,14 +582,13 @@ class PrepareTests(RepoCase):
         self.assertEqual(code, 0, err)
         self.assertIn("version=1.1.0", out)  # the feat in the shared bullet still counts
         new = (self.repo / release.CHANGELOG).read_bytes()
-        updater = release.load_updater(self.repo)
-        _, sections = updater.parse_changelog(new.decode("utf-8"))
-        self.assertEqual(sections[0][0], "1.1.0")
-        self.assertEqual(len(sections[0][1]), 10)
+        sections = release.changelog_sections(new)
+        self.assertEqual(sections[0]["version"], "1.1.0")
+        self.assertEqual(len(sections[0]["bullets"]), 10)
         self.assertEqual(
-            sections[0][1][:2], ["- Add part 12; repair part 11. <!-- #12 #11 -->", "- Repair part 10. <!-- #10 -->"]
+            [bullet["line"] for bullet in sections[0]["bullets"][:2]], ["- Add part 12; repair part 11. <!-- #12 #11 -->", "- Repair part 10. <!-- #10 -->"]
         )
-        self.assertEqual([updater.find_recorded_pr(sections, number) for number in range(2, 13)], ["1.1.0"] * 11)
+        self.assertTrue(all(release.records(sections, number) for number in range(2, 13)))
         self.assertTrue(new.endswith(old[old.index(b"## 1.0.0"):]))
         release.guard_diff(self.repo, base, self.head(), "1.1.0")
 
@@ -602,9 +598,9 @@ class PrepareTests(RepoCase):
         code, out, err = self.run_cli("prepare", "--base", base)
         self.assertEqual(code, 0, err)
         self.assertIn("version=1.0.1", out)
-        updater = release.load_updater(self.repo)
-        _, sections = updater.parse_changelog((self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
-        self.assertEqual((sections[0][0], updater.find_recorded_pr(sections[:1], 2)), ("1.0.1", "1.0.1"))
+        sections = release.changelog_sections((self.repo / release.CHANGELOG).read_bytes())
+        self.assertEqual(sections[0]["version"], "1.0.1")
+        self.assertTrue(release.records(sections[:1], 2))
         release.guard_diff(self.repo, base, self.head(), "1.0.1")
 
     def test_shared_bullet_that_forms_a_link_falls_back_and_every_pr_runs_the_updater(self):
@@ -613,11 +609,12 @@ class PrepareTests(RepoCase):
         self.change("fix(parser): recognize the closing token ](url) (#11)")
         base = self.change("feat(parser): parse an unmatched [ in a label (#12)")
         calls = []
+        updater = release.updater()
         run = subprocess.run
 
         def track(cmd, *args, **kwargs):
-            if str(self.repo / release.UPDATER) in cmd:
-                calls.append(cmd[2])
+            if cmd[0] == updater and cmd[1] != "parse":
+                calls.append(cmd[1])
             return run(cmd, *args, **kwargs)
 
         with mock.patch.object(release.subprocess, "run", track):
@@ -625,20 +622,20 @@ class PrepareTests(RepoCase):
         self.assertEqual(code, 0, err)
         self.assertIn("version=1.1.0", out)
         self.assertEqual(calls, [str(number) for number in range(2, 13)])
-        updater = release.load_updater(self.repo)
-        _, sections = updater.parse_changelog((self.repo / release.CHANGELOG).read_text(encoding="utf-8"))
-        self.assertEqual(len(sections[0][1]), 10)
-        self.assertEqual(sections[0][1][0], "- See PRs #12, #11 for these changes. <!-- #12 #11 -->")
-        self.assertEqual([updater.find_recorded_pr(sections[:1], n) for n in range(2, 13)], ["1.1.0"] * 11)
+        sections = release.changelog_sections((self.repo / release.CHANGELOG).read_bytes())
+        self.assertEqual(len(sections[0]["bullets"]), 10)
+        self.assertEqual(sections[0]["bullets"][0]["line"], "- See PRs #12, #11 for these changes. <!-- #12 #11 -->")
+        self.assertTrue(all(release.records(sections[:1], number) for number in range(2, 13)))
         release.guard_diff(self.repo, base, self.head(), "1.1.0")
 
     def test_any_updater_failure_gives_a_bullet_that_names_the_pr(self):
         # Exit 2, exit 1, a crash, and exit 0 with no bullet all fall back. No title can stop a release.
         outcomes = iter([2, 1, 0, 3])
+        updater = release.updater()
         run = subprocess.run
 
         def stub(cmd, *args, **kwargs):
-            if str(self.repo / release.UPDATER) in cmd:
+            if cmd[0] == updater and cmd[1] != "parse":
                 return subprocess.CompletedProcess(cmd, next(outcomes), "", "")
             return run(cmd, *args, **kwargs)
 
