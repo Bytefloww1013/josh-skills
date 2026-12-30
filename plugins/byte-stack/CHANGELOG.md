@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.12
+
+- Fold principle skills into cards and enforce the listing budget (#245). <!-- #275 -->
+
 ## 1.10.11
 
 - Port pre-PR reminder hook to Rust with Antigravity deny-once. <!-- #273 -->
