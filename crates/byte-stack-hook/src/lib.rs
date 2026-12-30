@@ -192,6 +192,7 @@ fn named_project(env: &EnvMap) -> Option<PathBuf> {
 /// Runs the program: reads the event from standard input and writes the answer.
 ///
 /// Every fault of the program itself ends with exit code 0 and no answer, so that the host goes on.
+#[must_use = "return the process exit code from main"]
 pub fn main() -> ExitCode {
     let mut hook = Hook::new(Runner::native(), current_env());
     let args: Vec<String> = env::args().skip(1).collect();
