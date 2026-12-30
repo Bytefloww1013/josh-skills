@@ -47,7 +47,7 @@ Ask bmode to run `release-notes.md`, or describe the task. Add `.byte-stack/play
 
 Lookup uses the current worktree root, including in a subdirectory or linked worktree. Lookup ignores the environment variables `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`. A missing local key falls through to the installed skill. Without a Git checkout, lookup uses the bundle. An invalid local override produces a diagnostic. Asset discovery reads filenames and Markdown descriptions; selecting a script never runs it. Only use scripts from a trusted checkout and apply the normal host permissions.
 
-From the target checkout, inspect requests with the launcher in the **installed** bmode skill. It finds the program and runs it. `byte-stack <tool> --help` prints a tool's arguments and exit codes, and in these docs a bare `byte-stack <tool>` stands for the launcher call:
+From the target checkout, inspect requests with the launcher in the **installed** bmode skill. It finds the program and runs it. `byte-stack <tool> --help` prints a tool's usage, and in these docs a bare `byte-stack <tool>` stands for the launcher call:
 
 ```sh
 sh "<bmode directory>/bin/launch.sh" byte-stack assets list-playbooks

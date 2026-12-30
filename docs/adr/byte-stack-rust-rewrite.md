@@ -10,7 +10,7 @@
 
 ## Context and forces
 
-`plugins/byte-stack/` holds 20 Python files. Several of them carry their own copy of the Git environment cleanup, the shell reader, the report summary reader, the fixed error texts and the subprocess timeouts. On Claude Code, each Bash call starts three Python processes before the command runs. Issue #235 measured a median of about 72 ms for calls that need no action.
+Before this rewrite, `plugins/byte-stack/` held 20 Python files. Several of them carried their own copy of the Git environment cleanup, the shell reader, the report summary reader, the fixed error texts and the subprocess timeouts. On Claude Code, each Bash call started three Python processes before the command ran. Issue #235 measured a median of about 72 ms for calls that need no action.
 
 Four facts limit the answer:
 
