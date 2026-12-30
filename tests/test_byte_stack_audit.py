@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from test_byte_stack_routing import host_program
 
@@ -63,7 +64,7 @@ def run_audit(launch: Path, *args: str, path: Path | None = None) -> subprocess.
 
 def git_cmd(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
         env.pop(key, None)
     env.setdefault("GIT_AUTHOR_NAME", "Test")
     env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -249,6 +250,24 @@ class AuditContractTests(unittest.TestCase):
                 self.assertEqual(other.returncode, 0)
                 self.assertEqual(other.stdout, help_text)
                 self.assertEqual(other.stderr, "")
+
+
+class GitHelperTests(unittest.TestCase):
+    def test_git_cmd_writes_to_the_folder_and_not_to_the_repository_of_the_variables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, other = Path(tmp) / "repo", Path(tmp) / "other"
+            for folder in (repo, other):
+                folder.mkdir()
+                self.assertEqual(git_cmd(folder, "init", "-q").returncode, 0)
+            (repo / "a.txt").write_text("a\n", encoding="utf-8")
+            before = sorted(other.rglob("*"))
+            redirects = {"GIT_DIR": other / ".git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": other / ".git/index",
+                         "GIT_COMMON_DIR": other / ".git", "GIT_OBJECT_DIRECTORY": other / ".git/objects"}
+            with mock.patch.dict(os.environ, {name: str(path) for name, path in redirects.items()}):
+                self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+                self.assertEqual(git_cmd(repo, "commit", "-qm", "init").returncode, 0)
+            self.assertEqual(git_cmd(repo, "ls-tree", "--name-only", "HEAD").stdout, "a.txt\n")
+            self.assertEqual(sorted(other.rglob("*")), before)
 
 
 class AuditBriefTemplateTests(unittest.TestCase):
