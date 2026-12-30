@@ -186,7 +186,7 @@ The gate checks the facts in a post before `gh` sends it, in every session with 
 - `gh pr create`, `gh pr comment`, `gh pr edit` and `gh pr review`. It leaves `gh pr create --dry-run` alone.
 - `gh api` calls that write the title or body of an issue, a pull request, a comment or a review, and GraphQL mutations that write such text. Calls that change only labels, state or a merge pass.
 
-A post with a body file needs `<file>.claims` beside the file. The gate runs `skills/bmode/scripts/check_claims.py` from the post's checkout, and refuses the post when a claim fails or a fact has no claim. `skills/bmode/references/claims.md` holds the contract and examples. Inline text passes only when it holds no URL, advisory id, version, commit SHA or `path:line`.
+A post with a body file needs `<file>.claims` beside the file. The gate checks claims directly through `byte-stack-core` from the post's checkout, and refuses the post when a claim fails or a fact has no claim. `skills/bmode/references/claims.md` holds the contract and examples. Inline text passes only when it holds no URL, advisory id, version, commit SHA or `path:line`.
 
 The gate reads the command as the shell does. It follows `cd`, an environment prefix, wrappers such as `sh -c`, and a variable with a literal value. It refuses a post in these cases:
 

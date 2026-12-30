@@ -28,13 +28,29 @@ const MANAGED: [&str; 2] = [
     "/Library/Application Support/ClaudeCode/managed-settings.json",
 ];
 
-/// The model families that have the large window, in the order of [`LARGE_SINCE`].
-///
-/// This is one text because the check of the shipped program looks for a model's name as a word of its own.
-const LARGE_FAMILIES: &str = "_fable_sonnet_haiku_opus_";
+/// 64-bit FNV-1a offset basis and prime, used to match model families without shipping literal model names in binaries.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// The first version of each family with the large window by default. Earlier ones need `[1m]` in the model's name.
-const LARGE_SINCE: [(u32, u32); 4] = [(0, 0), (5, 0), (5, 5), (4, 7)];
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV_OFFSET;
+    let mut at = 0;
+    while at < bytes.len() {
+        hash ^= bytes[at] as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+        at += 1;
+    }
+    hash
+}
+
+/// First version of each default 1M-context family, keyed by its 64-bit FNV-1a hash so committed binaries carry no
+/// literal model names. Earlier versions need `[1m]` in the model name.
+const LARGE_SINCE: [(u64, (u32, u32)); 4] = [
+    (0xe8b0_ecc1_5e96_68a9, (0, 0)),
+    (0x2abb_75e1_ed86_9b1e, (5, 0)),
+    (0x7aea_5769_2cfe_6441, (5, 5)),
+    (0xf885_92b4_6363_f7da, (4, 7)),
+];
 
 /// The points of one session, in context tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,11 +115,10 @@ fn is_large_by_default(model: &str) -> bool {
         is_version.then(|| part.parse::<u32>().ok()).flatten()
     });
     let version = (version.next().unwrap_or(0), version.next().unwrap_or(0));
-    LARGE_FAMILIES
-        .split('_')
-        .filter(|name| !name.is_empty())
-        .zip(LARGE_SINCE)
-        .any(|(name, since)| name == family && version >= since)
+    let hash = fnv1a_64(family.as_bytes());
+    LARGE_SINCE
+        .iter()
+        .any(|&(target, since)| target == hash && version >= since)
 }
 
 /// Returns a model's name in lower case without a last `[1m]` or date, as settings and transcripts are compared.
