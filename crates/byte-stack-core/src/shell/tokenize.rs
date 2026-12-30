@@ -603,7 +603,7 @@ impl<'a> Lexer<'a> {
                 process: false,
             }
         } else if self.eat("{") {
-            let inner = self.until_brace(quoted)?;
+            let inner = self.until_brace(quoted, depth + 1)?;
             if is_name(inner) {
                 Piece::Var {
                     name: inner.to_owned(),
@@ -664,22 +664,45 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Takes the text of a `${...}`, and its `}`. Quotes and braces inside it are balanced.
-    fn until_brace(&mut self, in_quotes: bool) -> Result<&'a str, ShellError> {
+    /// Takes the text of a `${...}`, and its `}`.
+    ///
+    /// A `}` in quotes or in a nested expansion does not end it. A plain `{` opens nothing, as in Bash.
+    fn until_brace(&mut self, in_quotes: bool, depth: usize) -> Result<&'a str, ShellError> {
+        if depth > MAX_NESTING {
+            return Err(ShellError::TooDeep);
+        }
         let start = self.at;
-        let mut open = 1_usize;
+        // Only the end of each nested part counts here, so its pieces are dropped.
+        let mut nested = Draft::default();
         loop {
+            if !in_quotes && self.at_process_substitution() {
+                self.at += 2;
+                self.tokens(true, depth + 1)?;
+                continue;
+            }
+            let at = self.at;
             let ch = self.peek().ok_or(ShellError::Unbalanced)?;
             self.at += ch.len_utf8();
             match ch {
-                '{' => open += 1,
-                '}' if open == 1 => return Ok(&self.src[start..self.at - 1]),
-                '}' => open -= 1,
+                '}' => return Ok(&self.src[start..at]),
                 '\\' => self.at += self.peek().map_or(0, char::len_utf8),
-                // In double quotes a single quote is plain text.
-                '\'' if !in_quotes => {
-                    self.until('\'')?;
+                '"' => self.double_quoted(&mut nested, at, depth)?,
+                '\'' => {
+                    let text = self.until('\'')?;
+                    // In double quotes, Bash reads a quoted text here, and `sh` reads a plain `'`. When the two
+                    // would end the expansion at different places, neither answer is safe.
+                    if in_quotes
+                        && (text.contains(['}', '"', '`'])
+                            || text.contains("$(")
+                            || text.contains("${"))
+                    {
+                        return Err(ShellError::Unbalanced);
+                    }
                 }
+                '$' if !in_quotes && self.eat("'") => {
+                    self.ansi_quoted()?;
+                }
+                '$' | '`' => self.expansion(&mut nested, at, ch, in_quotes, depth)?,
                 _ => {}
             }
         }

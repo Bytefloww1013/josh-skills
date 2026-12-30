@@ -918,6 +918,10 @@ impl ClaimsChecker {
                 let seconds = i64::try_from(limit.as_millis().div_ceil(1000)).unwrap_or(i64::MAX);
                 Some(FixedError::counted("timed out after ", seconds, "s"))
             }
+            Err(error) if error.is_missing() => Some(
+                FixedError::new(check.name())
+                    .joined(&FixedError::new(" is not installed on the system PATH")),
+            ),
             Err(_) => Some(FixedError::new("could not start")),
         }
     }

@@ -5,8 +5,8 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use crate::fs_safe::resolve_lenient;
-use crate::proc::{EnvMap, SAFE_PATH, find_program};
-use crate::safety::{FixedError, SafeLabel};
+use crate::proc::{EnvMap, SAFE_PATH};
+use crate::safety::FixedError;
 
 const NOT_ALLOWED: FixedError = FixedError::new(
     "not an allowed CHECK form: use a form from the table in references/claims.md, a QUOTE, or a JUDGEMENT line with \
@@ -216,7 +216,6 @@ fn is_rest_path(text: &str) -> bool {
 /// A CHECK that may run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckArgv {
-    program: PathBuf,
     args: Vec<String>,
     name: &'static str,
     form: &'static [&'static str],
@@ -228,12 +227,6 @@ impl CheckArgv {
     #[must_use]
     pub fn form(&self) -> String {
         self.form.join(" ")
-    }
-
-    /// Returns the full path of the program.
-    #[must_use]
-    pub fn program(&self) -> &Path {
-        &self.program
     }
 
     /// Returns the arguments, with the words that turn off pagers and config files.
@@ -384,7 +377,8 @@ fn split(command: &str) -> Option<(Vec<String>, bool)> {
 
 /// Reads a CHECK that is one of [`CHECK_FORMS`].
 ///
-/// The program comes from [`SAFE_PATH`], so a program in the repository can't stand in for it.
+/// This reads only the text. Run the CHECK with [`Call::safe_lookup`](crate::proc::Call::safe_lookup), so that a
+/// program in the repository can't stand in for the one in [`SAFE_PATH`].
 ///
 /// # Errors
 ///
@@ -416,11 +410,6 @@ pub fn check_argv(command: &str) -> Result<CheckArgv, FixedError> {
         return Err(SAME_REFS);
     }
     let name = form.lead[0];
-    let program = find_program(name, OsStr::new(SAFE_PATH)).ok_or_else(|| {
-        SafeLabel::new(name).map_or(NOT_ALLOWED, |name| {
-            FixedError::labelled("", &name, " is not installed on the system PATH")
-        })
-    })?;
     let config: &[&str] = match name {
         "git" => &["--no-pager", "-c", "core.fsmonitor=false"],
         "rg" => &["--no-config"],
@@ -434,7 +423,6 @@ pub fn check_argv(command: &str) -> Result<CheckArgv, FixedError> {
     let lead = argv.len();
     argv.extend(rest.iter().cloned());
     Ok(CheckArgv {
-        program,
         args: argv,
         name,
         form: form.lead,

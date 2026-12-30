@@ -576,19 +576,18 @@ fn a_check_never_reads_the_claim_itself() {
         open.args()
             .contains(&":(top,exclude,literal)notes/body.md".to_owned())
     );
-    if let Ok(check) = check_argv("rg -q x -- .") {
-        let check = check
-            .without_files(root, &files)
-            .expect("a search of the folder");
-        let end = check
-            .args()
-            .iter()
-            .position(|word| word == "--")
-            .expect("`--` is kept");
-        assert!(check.args()[..end].contains(&"--glob=!/claims.txt".to_owned()));
-        guard("rg -q x claims.txt").unwrap_err();
-        guard("rg -q x /work/notes/body.md").unwrap_err();
-    }
+    // Reading a CHECK needs no installed program.
+    let search = guard("rg -q x -- .").expect("a search of the folder");
+    let end = search
+        .args()
+        .iter()
+        .position(|word| word == "--")
+        .expect("`--` is kept");
+    assert!(search.args()[..end].contains(&"--glob=!/claims.txt".to_owned()));
+    guard("rg -q x claims.txt").unwrap_err();
+    guard("rg -q x /work/notes/body.md").unwrap_err();
+    guard("jq -e .a claims.txt").unwrap_err();
+    guard("jq -e .a data.json").expect("another file");
 }
 
 #[test]
@@ -610,5 +609,234 @@ fn long_commands_take_linear_time() {
         // Only the time matters here. Some of these have no end.
         drop(parse_simple_commands(&cmd, &ShellContext::default()));
         assert!(start.elapsed() < Duration::from_secs(20), "{}", &cmd[..20]);
+    }
+}
+
+/// Asserts that a command line runs `rm x`, and that nothing in it stays unread.
+fn runs_rm(cmd: &str) {
+    assert!(commands(cmd).contains(&"rm|x".to_owned()), "{cmd}");
+    let analysis = read(cmd);
+    assert!(analysis.complete, "{cmd}: {:?}", analysis.warnings);
+}
+
+#[test]
+fn quotes_in_a_brace_expansion_hide_no_command() {
+    for cmd in [
+        r#"echo ${A:-"}"} ; rm x ; echo ${B:-"}"}"#,
+        r#"echo "${A:-"}"}" ; rm x"#,
+        r#"echo ${A:-"\"}"} ; rm x ; echo ${B:-"\"}"}"#,
+        r#"echo ${A:-"${B:-"}"}"} ; rm x ; echo ${B:-"}"}"#,
+        r"echo ${A:-'}'} ; rm x ; echo ${B:-'}'}",
+        r"echo ${A:-$'\'}'} ; rm x ; echo ${B:-$'\'}'}",
+        r"echo ${A:-\}} ; rm x ; echo ${B:-\}}",
+        // Bash counts no plain `{`.
+        "echo ${A:-{} ; rm x ; echo }",
+        "echo \"${A:-{}\" ; rm x ; echo }",
+        "echo ${A:-{a}} ; rm x",
+        "echo ${A:-(} ; rm x ; echo ')'",
+        "echo \"${A:-'b c'}\" ; rm x",
+    ] {
+        runs_rm(cmd);
+    }
+    // A command inside the expansion is reported, and the ones after it are still read.
+    for cmd in [
+        r#"echo ${A:-$(echo "}")}; rm x"#,
+        r#"echo ${A:-`echo "}"`}; rm x"#,
+        r#"echo "${A:-$(echo ")}")}"; rm x"#,
+        "echo ${A:-$(echo a # }\n)}; rm x",
+        "echo ${A:-<(echo })}; rm x",
+        // Arithmetic is reported too, because it can hold a command.
+        "echo ${A:-$((1 + 2))}; rm x",
+    ] {
+        let analysis = read(cmd);
+        assert!(commands(cmd).contains(&"rm|x".to_owned()), "{cmd}");
+        assert_eq!(analysis.warnings, [ShellIssue::HiddenCommand], "{cmd}");
+    }
+    // Text in quotes is still no command.
+    assert_eq!(commands(r#"echo ${A:-"} ; rm x ; "}"#).len(), 1);
+    // Bash and sh end these at different places.
+    for cmd in [
+        r#"echo "${A:-'}" ; rm x ; echo "'}""#,
+        r#"echo "${A:-'"'}" ; rm x ; echo "${B:-'"'}""#,
+        "echo \"${A:-it's}\" ; rm x",
+        r#"echo ${A:-"} ; rm x"#,
+    ] {
+        assert!(tokenize(cmd).err().is_some(), "{cmd}");
+    }
+    let deep = format!("echo {}{}", "${A:-".repeat(20_000), "}".repeat(20_000));
+    assert!(tokenize(&deep).err().is_some());
+}
+
+#[test]
+fn bundled_wrapper_flags_hide_no_command() {
+    for cmd in [
+        "env -iu FOO rm x",
+        "env -iuFOO rm x",
+        "env -i0C /tmp rm x",
+        "env - rm x",
+        "env -- A=1 rm x",
+        "env --ignore-environment --unset=FOO rm x",
+        "timeout -vk 1 5 rm x",
+        "timeout -vk1 5 rm x",
+        "timeout -- 5 rm x",
+        "timeout --foreground --kill-after 1 5 rm x",
+        "sudo -nu root rm x",
+        "sudo -EH rm x",
+        "exec -cla name rm x",
+        "nice -10 rm x",
+        "ionice -tc 3 rm x",
+        "setsid -fw rm x",
+        "command -p -- rm x",
+        "rtk -v rm x",
+    ] {
+        runs_rm(cmd);
+        assert_eq!(commands(cmd), ["rm|x"], "{cmd}");
+    }
+    for cmd in [
+        "env -iS 'rm x'",
+        "env -vS'rm x' y",
+        "env -iZ FOO rm x",
+        "env --uns FOO rm x",
+        "timeout --kill 1 5 rm x",
+        "timeout -vz 1 5 rm x",
+        "sudo --unknown y rm x",
+        "env -$FLAG FOO rm x",
+    ] {
+        let analysis = read(cmd);
+        assert!(!analysis.complete, "{cmd}");
+        assert!(analysis.warnings.contains(&ShellIssue::Wrapper), "{cmd}");
+    }
+    for cmd in ["command -v rm", "command -pv rm", "env", "env -i"] {
+        assert!(read(cmd).complete, "{cmd}");
+        assert_eq!(read(cmd).commands.len(), 1, "{cmd}");
+    }
+}
+
+#[test]
+fn a_shell_script_is_read_wherever_it_stands() {
+    for cmd in [
+        "eval -- 'rm x'",
+        "eval -- rm x",
+        "bash -s arg1 <<'EOF'\nrm x\nEOF",
+        "bash -es arg1 <<'EOF'\nrm x\nEOF",
+        "bash -s -- arg1 <<'EOF'\nrm x\nEOF",
+        "echo 'rm x' | sh -s a b",
+        "bash - <<< 'rm x'",
+        "bash -o pipefail <<< 'rm x'",
+        "bash -O extglob <<< 'rm x'",
+        "bash --rcfile /dev/null <<< 'rm x'",
+        "bash -c -o pipefail 'rm x'",
+        "bash -co pipefail 'rm x' name",
+        "bash -euo pipefail -c 'rm x'",
+        "bash -noprofile -norc -c 'rm x'",
+        "bash +c 'rm x'",
+        "bash -c -- 'rm x'",
+        "bash -lc 'rm x'",
+    ] {
+        runs_rm(cmd);
+    }
+    // After `-c`, the input is not the script. A script file gets the input as data.
+    for cmd in ["bash -cs 'ls' <<< 'rm x'", "bash run.sh -s <<< 'rm x'"] {
+        assert!(!commands(cmd).contains(&"rm|x".to_owned()), "{cmd}");
+    }
+    for cmd in [
+        "eval -- \"$SCRIPT\"",
+        "curl -s url | bash -s arg",
+        "bash -$FLAG 'rm x'",
+        "zsh -oerrexit -c 'rm x'",
+    ] {
+        let analysis = read(cmd);
+        assert!(!analysis.complete, "{cmd}");
+        assert!(
+            analysis.warnings.contains(&ShellIssue::ComputedScript),
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn hidden_gh_api_writes_are_found() {
+    let is_write = |cmd: &str| {
+        let command = read(cmd).commands[0].clone();
+        parse_gh_api(command.args())
+            .unwrap_or_else(|| panic!("{cmd}"))
+            .is_write()
+    };
+    for cmd in [
+        "gh api -iX POST repos/o/r/issues/1/comments",
+        "gh api -iXPOST repos/o/r/issues/1/comments",
+        "gh api -iX=POST repos/o/r/issues/1/comments",
+        "gh api -if body=hi repos/o/r/issues/1/comments",
+        "gh api -iFbody=hi repos/o/r/issues/1/comments",
+        "gh api --$FLAG repos/o/r/issues/1/comments",
+        "gh api -$FLAG repos/o/r/issues/1/comments",
+        "gh api -i$FLAG repos/o/r/issues/1/comments",
+        "gh -$FLAG api user",
+        "gh api user $FLAGS",
+        "gh api -z user",
+        "gh api --unknown user",
+        "gh api graphql -f query='{viewer{login}}' -f query='mutation{x}'",
+        "gh api graphql -f query='mutation{x}' -f query='{viewer{login}}'",
+        "gh api graphql -f query='{viewer{login}}' -F query=@file",
+        "gh api graphql -f query='{viewer{login}}' -f \"$FIELD\"",
+        "gh api graphql -f query=\"$QUERY\"",
+        "gh api graphql -f owner=o",
+        "gh api -- graphql",
+    ] {
+        assert!(is_write(cmd), "{cmd}");
+    }
+    for cmd in [
+        "gh api -i user",
+        "gh api -iX GET user",
+        "gh api -iq .login user",
+        "gh api -iH Accept:x user",
+        "gh api -H \"$AUTH\" user",
+        "gh api --include --silent --verbose --cache 1h user",
+        "gh api user -- ",
+        "gh api graphql -f query='{viewer{login}}' -f owner=\"$OWNER\"",
+        "gh api graphql --paginate --slurp -F first=5 -f query='{viewer{login}}'",
+    ] {
+        assert!(!is_write(cmd), "{cmd}");
+    }
+    let call = parse_gh_api(&args(["api", "-if", "body=hi", "repos/o/r/issues"])).expect("a call");
+    assert_eq!(call.fields, [Arg::literal("body=hi")]);
+    assert_eq!(call.endpoint, Some(Arg::literal("repos/o/r/issues")));
+}
+
+#[test]
+fn sed_text_with_a_hidden_script_is_unknown() {
+    let written = |cmd: &str| sed_written_text(read(cmd).commands[0].args());
+    for cmd in [
+        "sed -i -e s/a/b/ -nf evil.sed x",
+        "sed -i -e s/a/b/ -nfevil.sed x",
+        "sed -i -e s/a/b/ --file=evil.sed x",
+        "sed -i -e s/a/b/ --fil evil.sed x",
+        "sed -i -e s/a/b/ --expr=s/c/d/ x",
+        "sed -i -e s/a/b/ \"$EXTRA\" x",
+        "sed -i -e s/a/b/ -n$EXTRA x",
+        "sed -i -e s/a/b/ x$EXTRA",
+        "sed -i -e s/a/b/ \"$(cat list)\"",
+        "sed -i -e s/a/b/ *",
+        "sed -i -e \"$SCRIPT\" x",
+        "sed -i -e s/a/b/ -e",
+        "sed -i x --expression",
+        "sed -i s/a/b/e x",
+        "sed -i -y s/a/b/ x",
+    ] {
+        assert_eq!(written(cmd), None, "{cmd}");
+    }
+    for (cmd, expected) in [
+        ("sed -i -ne s/a/b/p -Ees/c/d/ x", &["b", "d"][..]),
+        ("sed -ni s/a/b/ x", &["b"]),
+        ("sed -i.bak -E s/a/b/ x", &["b"]),
+        ("sed -ife s/a/b/ x", &["b"]),
+        ("sed -i -l 5 s/a/b/ x", &["b"]),
+        ("sed --in-place=.f --quiet s/a/b/ x", &["b"]),
+        ("sed -i s/a/b/ docs/*.md", &["b"]),
+        ("sed -i -e s/a/b/ -- \"$FILE\" -f", &["b"]),
+        ("sed -i -- s/a/b/ \"$FILE\"", &["b"]),
+    ] {
+        let expected = expected.iter().map(|&text| text.to_owned()).collect();
+        assert_eq!(written(cmd), Some(expected), "{cmd}");
     }
 }

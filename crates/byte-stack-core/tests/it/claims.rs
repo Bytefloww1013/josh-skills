@@ -582,3 +582,43 @@ fn unusual_characters_split_facts_as_in_python() {
     }
     assert_eq!(found("\u{b2}v2.0.1"), [""; 0]);
 }
+
+#[test]
+fn a_check_without_its_program_fails_with_fixed_text() {
+    let repo = repo();
+    for (command, name) in [
+        ("rg -q x Cargo.toml", "rg"),
+        ("jq -e .a data.json", "jq"),
+        ("gh api user", "gh"),
+        ("git rev-parse --verify HEAD", "git"),
+    ] {
+        let claims = format!("CLAIM a || CHECK {command}\n");
+        let check = |missing: bool| {
+            let (runner, calls) = Runner::new_mocked();
+            calls.output(0, "", "");
+            if missing {
+                calls.missing();
+            } else {
+                calls.output(0, "", "");
+            }
+            let result = ClaimsChecker::new(runner, &EnvMap::new())
+                .check(input("", "x", &claims), repo.path());
+            // The CHECK reaches the runner, whatever is installed here.
+            assert_eq!(calls.calls().len(), 2, "{command}");
+            assert_eq!(calls.calls()[1].program(), name);
+            result
+        };
+        assert!(check(false).is_ok(), "{command}");
+        let result = check(true);
+        assert!(!result.is_ok(), "{command}");
+        let message = format!("{name} is not installed on the system PATH");
+        assert!(
+            result
+                .describe(9)
+                .iter()
+                .any(|line| line.contains(&message)),
+            "{command}: {:?}",
+            result.describe(9)
+        );
+    }
+}

@@ -228,15 +228,17 @@ impl GhApiCommand {
             return true;
         }
         if endpoint.trim_start_matches('/').split('?').next() == Some("graphql") {
-            // GraphQL sends reads with POST too, so only the query tells. A query from a file is unknown.
-            let query = self
-                .fields
-                .iter()
-                .find(|field| field.text.starts_with("query="))
-                .and_then(Arg::known);
+            // GraphQL sends reads with POST too, so only the query tells. gh sends the last of several queries, and a
+            // query from a file is unknown.
+            let mut queries = self.fields.iter().filter(|field| may_be_query(field));
+            let is_read = |field: &Arg| {
+                field
+                    .known()
+                    .is_some_and(|text| !text.starts_with("query=@") && !text.contains("mutation"))
+            };
             return self.input.is_some()
-                || query
-                    .is_none_or(|text| text.starts_with("query=@") || text.contains("mutation"));
+                || !queries.next().is_some_and(is_read)
+                || !queries.all(is_read);
         }
         match &self.method {
             Some(method) => method
@@ -247,6 +249,42 @@ impl GhApiCommand {
         }
     }
 }
+
+/// Reports a field that is a GraphQL query, or whose name only the shell knows.
+fn may_be_query(field: &Arg) -> bool {
+    let name = field.text.split_once('=').map(|(name, _)| name);
+    let is_plain = |name: &str| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-[]".contains(c))
+    };
+    name == Some("query") || (field.known().is_none() && !name.is_some_and(is_plain))
+}
+
+const API_METHOD: [&str; 2] = ["-X", "--method"];
+const API_FIELDS: [&str; 4] = ["-f", "--raw-field", "-F", "--field"];
+/// The other `gh api` options that take the next word.
+const API_VALUES: [&str; 11] = [
+    "--input",
+    "-H",
+    "--header",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "-p",
+    "--preview",
+    "--cache",
+    "--hostname",
+];
+const API_SWITCHES: [&str; 7] = [
+    "-i",
+    "--include",
+    "--paginate",
+    "--silent",
+    "--slurp",
+    "--verbose",
+    "--help",
+];
 
 /// Reads the arguments after `gh`. Returns `None` when the call is no `gh api`.
 ///
@@ -260,38 +298,80 @@ impl GhApiCommand {
 /// ```
 #[must_use]
 pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
-    let mut words = args.iter();
-    words
-        .find(|word| !word.text.starts_with('-'))
-        .filter(|word| word.known() == Some("api"))?;
-    let mut call = GhApiCommand::default();
+    let at = args.iter().position(|word| !word.text.starts_with('-'))?;
+    if args[at].known() != Some("api") {
+        return None;
+    }
+    let mut call = GhApiCommand {
+        // A computed flag before `api` can hold anything.
+        unsure: args[..at].iter().any(|word| word.known().is_none()),
+        ..GhApiCommand::default()
+    };
+    let mut words = args[at + 1..].iter();
+    let mut in_flags = true;
     while let Some(word) = words.next() {
         let text = word.text.as_str();
-        let (name, attached) = if text.starts_with("--") {
-            match text.split_once('=') {
-                Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
-                None => (text, None),
+        if !in_flags || !text.starts_with('-') || text == "-" {
+            if call.endpoint.is_none() {
+                call.endpoint = Some(word.clone());
+            } else {
+                // A second endpoint is an error in gh, unless it comes from an expansion.
+                call.unsure |= word.known().is_none();
             }
-        } else if text.starts_with('-') && text.is_char_boundary(2) && text.len() > 2 {
-            let skip = 2 + usize::from(text[2..].starts_with('='));
-            (&text[..2], Some(word.after(skip)))
+        } else if text == "--" {
+            in_flags = false;
         } else {
-            (text, None)
-        };
-        let mut value = || attached.clone().or_else(|| words.next().cloned());
-        match name {
-            "-X" | "--method" => call.method = value(),
-            "-f" | "--raw-field" | "-F" | "--field" => call.fields.extend(value()),
-            "--input" => call.input = value(),
-            "-H" | "--header" | "-q" | "--jq" | "-t" | "--template" | "-p" | "--preview"
-            | "--cache" | "--hostname" => {
-                value();
+            // The value of a computed word can hold more flags.
+            call.unsure |= word.known().is_none();
+            if text.starts_with("--") {
+                let (name, attached) = match text.split_once('=') {
+                    Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
+                    None => (text, None),
+                };
+                call.flag(name, attached, &mut words);
+            } else {
+                call.short_flags(word, &mut words);
             }
-            _ if name.starts_with('-') => {}
-            _ if call.endpoint.is_none() => call.endpoint = Some(word.clone()),
-            // A second endpoint is an error in gh, unless it comes from an expansion.
-            _ => call.unsure |= word.known().is_none(),
         }
     }
     Some(call)
+}
+
+impl GhApiCommand {
+    /// Reads one flag. Returns whether it takes a value.
+    fn flag<'a>(
+        &mut self,
+        name: &str,
+        attached: Option<Arg>,
+        words: &mut impl Iterator<Item = &'a Arg>,
+    ) -> bool {
+        let is_method = API_METHOD.contains(&name);
+        let is_field = API_FIELDS.contains(&name);
+        if !is_method && !is_field && !API_VALUES.contains(&name) {
+            self.unsure |= !API_SWITCHES.contains(&name);
+            return false;
+        }
+        let value = attached.or_else(|| words.next().cloned());
+        if is_method {
+            self.method = value;
+        } else if is_field {
+            self.fields.extend(value);
+        } else if name == "--input" {
+            self.input = value;
+        }
+        true
+    }
+
+    /// Reads one word of short flags, such as `-iX`. The first flag with a value takes the rest or the next word.
+    fn short_flags<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) {
+        for (at, letter) in word.text.char_indices().skip(1) {
+            let rest = &word.text[at + letter.len_utf8()..];
+            // `-X=POST` and `-XPOST` mean the same.
+            let value = rest.strip_prefix('=').unwrap_or(rest);
+            let attached = (!rest.is_empty()).then(|| word.after(word.text.len() - value.len()));
+            if self.flag(&format!("-{letter}"), attached, words) {
+                return;
+            }
+        }
+    }
 }

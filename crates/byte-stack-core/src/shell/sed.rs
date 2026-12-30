@@ -1,6 +1,6 @@
 //! Reads what a `sed` call writes.
 
-use super::analyze::Arg;
+use super::analyze::{Arg, ArgKind};
 use crate::rx::rx;
 
 rx! {
@@ -12,6 +12,7 @@ rx! {
 /// with an address.
 ///
 /// Returns `None` when an expression is something else or is not known, so that the caller warns instead of guessing.
+/// The same goes for a script file, an unknown option, and a word that only the shell knows and that can be an option.
 ///
 /// # Examples
 ///
@@ -24,23 +25,92 @@ rx! {
 #[must_use]
 pub fn sed_written_text(args: &[Arg]) -> Option<Vec<String>> {
     let mut expressions: Vec<Arg> = Vec::new();
+    let mut plain: Option<&Arg> = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if arg.text == "-e" || arg.text == "--expression" {
-            expressions.extend(rest.next().cloned());
-        } else if let Some(at) = expression_start(&arg.text) {
-            expressions.push(arg.after(at));
-        } else if is_script_file(&arg.text) {
+        let text = arg.text.as_str();
+        if text == "--" {
+            plain = plain.or_else(|| rest.next());
+            break;
+        }
+        if may_be_option(arg) {
             return None;
+        }
+        if !text.starts_with('-') || text == "-" {
+            plain = plain.or(Some(arg));
+        } else {
+            // A value that is not in the word is the next word.
+            let mut value = |at: usize| {
+                if at < text.len() {
+                    Some(arg.after(at))
+                } else {
+                    rest.next().cloned()
+                }
+            };
+            match read_option(text)? {
+                SedOption::Switches => {}
+                SedOption::Expression(at) => expressions.push(value(at)?),
+                SedOption::Length(at) => {
+                    value(at)?;
+                }
+            }
         }
     }
     if expressions.is_empty() {
-        expressions.extend(args.iter().find(|arg| !arg.text.starts_with('-')).cloned());
+        expressions.extend(plain.cloned());
     }
     expressions
         .iter()
         .map(|arg| written_text(arg.known()?))
         .collect()
+}
+
+/// Reports a word that only the shell knows and that can become an option.
+fn may_be_option(arg: &Arg) -> bool {
+    match arg.kind {
+        ArgKind::Literal => false,
+        ArgKind::File(_) => true,
+        // A glob such as `docs/*.md` keeps its first letters, and its matches are not split.
+        ArgKind::Computed => {
+            arg.text.contains(['$', '`']) || arg.text.starts_with(['-', '*', '?', '[', '{'])
+        }
+    }
+}
+
+/// One word of `sed` options. A number is where the value starts, or the word's length when the next word holds it.
+enum SedOption {
+    /// Options without a value.
+    Switches,
+    /// `-e` or `--expression`, which can follow switches, as in `-ne`.
+    Expression(usize),
+    /// `-l` or `--line-length`.
+    Length(usize),
+}
+
+/// Reads an option word. Returns `None` for a script file and for an unknown option.
+fn read_option(text: &str) -> Option<SedOption> {
+    if text.starts_with("--") {
+        let (name, value) = match text.split_once('=') {
+            Some((name, value)) => (name, text.len() - value.len()),
+            None => (text, text.len()),
+        };
+        return match name {
+            "--expression" => Some(SedOption::Expression(value)),
+            "--line-length" => Some(SedOption::Length(value)),
+            _ => LONG_SWITCHES.contains(&name).then_some(SedOption::Switches),
+        };
+    }
+    for (at, letter) in text.char_indices().skip(1) {
+        match letter {
+            'e' => return Some(SedOption::Expression(at + 1)),
+            'l' => return Some(SedOption::Length(at + 1)),
+            // The rest of the word is the suffix of the backup file.
+            'i' => return Some(SedOption::Switches),
+            'n' | 'E' | 'r' | 's' | 'u' | 'z' | 'b' => {}
+            _ => return None,
+        }
+    }
+    Some(SedOption::Switches)
 }
 
 /// Returns where the expression starts in `--expression=...` or `-e...`.
@@ -54,6 +124,23 @@ fn expression_start(text: &str) -> Option<usize> {
 fn is_script_file(text: &str) -> bool {
     text.starts_with("--file") || (text.starts_with("-f") && !text.starts_with("--"))
 }
+
+/// The long GNU options without a value in the next word.
+const LONG_SWITCHES: [&str; 13] = [
+    "--binary",
+    "--debug",
+    "--follow-symlinks",
+    "--in-place",
+    "--null-data",
+    "--posix",
+    "--quiet",
+    "--regexp-extended",
+    "--sandbox",
+    "--separate",
+    "--silent",
+    "--unbuffered",
+    "--zero-terminated",
+];
 
 fn written_text(expression: &str) -> Option<String> {
     if let Some(groups) = TEXT_COMMAND.groups(expression) {
@@ -76,9 +163,10 @@ fn written_text(expression: &str) -> Option<String> {
         }
     }
     let [_, replacement, flags] = <[String; 3]>::try_from(parts).ok()?;
+    // The `e` flag is not here: it runs the result as a command, so the replacement is not the text that is written.
     flags
         .chars()
-        .all(|c| c.is_ascii_digit() || "gpiIwe".contains(c))
+        .all(|c| c.is_ascii_digit() || "gpiIw".contains(c))
         .then_some(replacement)
 }
 

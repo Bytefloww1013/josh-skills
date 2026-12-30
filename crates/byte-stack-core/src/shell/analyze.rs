@@ -851,7 +851,7 @@ impl Reader {
                 Piece::Command { tokens, .. } => {
                     self.script(tokens, &mut scope.clone(), &Input::Inherited);
                 }
-                Piece::Computed { raw } if raw[1..].contains("$(") || raw.contains('`') => {
+                Piece::Computed { raw } if holds_command(raw) => {
                     self.warn(ShellIssue::HiddenCommand);
                 }
                 Piece::Computed { .. } | Piece::Text { .. } | Piece::Var { .. } => {}
@@ -1056,6 +1056,10 @@ impl Reader {
                 scope.forget_all();
             }
             "eval" => {
+                let args = match args {
+                    [first, rest @ ..] if first.known() == Some("--") => rest,
+                    _ => args,
+                };
                 let words: Option<Vec<&str>> = args.iter().map(Arg::known).collect();
                 match words {
                     Some(words) => self.nested(&words.join(" "), scope, &command.input),
@@ -1073,23 +1077,21 @@ impl Reader {
 
     /// Reads the script that a shell gets after `-c` or on its input.
     fn shell(&mut self, command: &SimpleCommand, scope: &Scope) {
-        let args = command.args();
-        let is_flag = |arg: &&Arg| arg.text.starts_with(['-', '+']) && arg.text.len() > 1;
-        let flag = args.iter().position(|arg| {
-            arg.text.starts_with('-') && !arg.text.starts_with("--") && arg.text.contains('c')
-        });
+        let call = ShellCall::read(command.args());
+        if call.unsure {
+            self.warn(ShellIssue::ComputedScript);
+        }
         let mut inner = scope.child(&command.env);
         inner.cwd.clone_from(&command.cwd);
-        if let Some(flag) = flag {
-            // More flags can stand between `-c` and the script.
-            match args[flag + 1..].iter().find(|arg| !is_flag(arg)) {
+        if call.has_script {
+            match call.words.first() {
                 Some(script) => match script.known() {
                     Some(text) => self.nested(text, &mut inner, &command.input),
                     None => self.warn(ShellIssue::ComputedScript),
                 },
                 None => self.warn(ShellIssue::Syntax),
             }
-        } else if args.iter().all(|arg| is_flag(&arg) || arg.text == "-") {
+        } else if call.reads_input || call.words.is_empty() {
             match &command.input {
                 Input::Text(text) => self.nested(&text.clone(), &mut inner, &Input::Unknown),
                 Input::Unknown => self.warn(ShellIssue::ComputedScript),
@@ -1129,6 +1131,13 @@ impl Reader {
             .filter(|write| !NULL_TARGETS.contains(&write.text.as_str()))
             .collect()
     }
+}
+
+/// Reports an expansion, such as `${NAME:-$(...)}`, that has a command inside it.
+fn holds_command(raw: &str) -> bool {
+    // In arithmetic, `<(` is a comparison with a group.
+    let process = raw.starts_with("${") && (raw.contains("<(") || raw.contains(">("));
+    process || raw.get(1..).is_some_and(|rest| rest.contains("$(")) || raw.contains('`')
 }
 
 /// Returns the parts of a word without the empty texts that its quotes leave.
@@ -1257,25 +1266,149 @@ fn printed_text(command: &SimpleCommand) -> Input {
     text.map_or(Input::Unknown, Input::Text)
 }
 
+/// Bash's long options without a value. Bash takes them with one `-` too.
+const SHELL_LONG: [&str; 12] = [
+    "debugger",
+    "help",
+    "login",
+    "noediting",
+    "noprofile",
+    "norc",
+    "posix",
+    "pretty-print",
+    "protected",
+    "restricted",
+    "verbose",
+    "version",
+];
+
+/// The arguments of a `sh` or a `bash`.
+#[derive(Default)]
+struct ShellCall<'a> {
+    /// Whether the first word is a script, because of `-c`.
+    has_script: bool,
+    /// Whether the script is on the input, because of `-s`, whatever words follow.
+    reads_input: bool,
+    /// Whether an option can't be read, so that the call may hold another script.
+    unsure: bool,
+    /// The words after the options.
+    words: &'a [Arg],
+}
+
+impl<'a> ShellCall<'a> {
+    fn read(args: &'a [Arg]) -> Self {
+        let mut call = Self::default();
+        let mut at = 0;
+        while let Some(arg) = args.get(at)
+            && let Some(letters) = arg.text.strip_prefix(['-', '+'])
+        {
+            at += 1;
+            call.unsure |= arg.known().is_none();
+            if matches!(arg.text.as_str(), "-" | "--") {
+                break;
+            }
+            let long = letters.strip_prefix('-').unwrap_or(letters);
+            if SHELL_LONG.contains(&long) {
+                continue;
+            }
+            let values = if matches!(long, "rcfile" | "init-file") {
+                1
+            } else if letters.starts_with('-') {
+                0
+            } else {
+                call.has_script |= letters.contains('c');
+                call.reads_input |= letters.contains('s');
+                letters.matches(['o', 'O']).count()
+            };
+            for value in args.iter().skip(at).take(values) {
+                // zsh also takes `-oNAME`. Then this word is the next option and not a value.
+                call.unsure |= value.text.starts_with(['-', '+']);
+            }
+            at += values;
+        }
+        call.words = args.get(at..).unwrap_or_default();
+        call
+    }
+}
+
 /// A program that runs the command in its own arguments.
 struct Wrapper {
     name: &'static str,
     /// The options that take the next word.
     values: &'static [&'static str],
+    /// The options without a value.
+    switches: &'static [&'static str],
     /// How many plain words stand before the command.
     skip: usize,
     /// Whether `NAME=value` words before the command set its environment.
     assigns: bool,
 }
 
-const fn wrapper(name: &'static str, values: &'static [&'static str], skip: usize) -> Wrapper {
+const fn wrapper(
+    name: &'static str,
+    values: &'static [&'static str],
+    switches: &'static [&'static str],
+    skip: usize,
+) -> Wrapper {
     Wrapper {
         name,
         values,
+        switches,
         skip,
         assigns: false,
     }
 }
+
+/// One word of options before a wrapped command.
+enum Flags {
+    /// Options without a value.
+    Switches,
+    /// An option with a value, and the value when the same word holds it.
+    Value(&'static str, Option<Arg>),
+    /// An option that this reader does not know, so that it can't tell where the command starts.
+    Unknown,
+}
+
+impl Wrapper {
+    /// Reads a long option, or a bundle of short ones such as `-iu`.
+    fn flags(&self, arg: &Arg) -> Flags {
+        let text = arg.text.as_str();
+        let value = |name: &str| self.values.iter().find(|&&option| option == name);
+        if text.starts_with("--") {
+            let (name, attached) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(arg.after(text.len() - value.len()))),
+                None => (text, None),
+            };
+            return match value(name) {
+                Some(option) => Flags::Value(option, attached),
+                None if self.switches.contains(&name) => Flags::Switches,
+                None => Flags::Unknown,
+            };
+        }
+        for (at, letter) in text.char_indices().skip(1) {
+            let name = format!("-{letter}");
+            if let Some(option) = value(&name) {
+                // The first option with a value takes the rest of the word, as in `-uNAME`.
+                let end = at + letter.len_utf8();
+                return Flags::Value(option, (end < text.len()).then(|| arg.after(end)));
+            }
+            if !self.switches.contains(&name.as_str()) {
+                return Flags::Unknown;
+            }
+        }
+        Flags::Switches
+    }
+}
+
+const TIMEOUT_VALUES: &[&str] = &["-k", "--kill-after", "-s", "--signal"];
+const TIMEOUT_SWITCHES: &[&str] = &[
+    "-f",
+    "--foreground",
+    "-p",
+    "--preserve-status",
+    "-v",
+    "--verbose",
+];
 
 const WRAPPERS: [Wrapper; 18] = [
     Wrapper {
@@ -1291,6 +1424,18 @@ const WRAPPERS: [Wrapper; 18] = [
                 "--split-string",
                 "-a",
                 "--argv0",
+            ],
+            &[
+                "-i",
+                "--ignore-environment",
+                "-0",
+                "--null",
+                "-v",
+                "--debug",
+                "--block-signal",
+                "--default-signal",
+                "--ignore-signal",
+                "--list-signal-handling",
             ],
             0,
         )
@@ -1323,28 +1468,95 @@ const WRAPPERS: [Wrapper; 18] = [
                 "-R",
                 "--chroot",
             ],
+            &[
+                "-A",
+                "--askpass",
+                "-B",
+                "--bell",
+                "-b",
+                "--background",
+                "-E",
+                "--preserve-env",
+                "-H",
+                "--set-home",
+                "-i",
+                "--login",
+                "-k",
+                "--reset-timestamp",
+                "-N",
+                "--no-update",
+                "-n",
+                "--non-interactive",
+                "-P",
+                "--preserve-groups",
+                "-S",
+                "--stdin",
+                "-s",
+                "--shell",
+            ],
             0,
         )
     },
-    wrapper("doas", &["-u", "-C"], 0),
-    wrapper("timeout", &["-k", "--kill-after", "-s", "--signal"], 1),
-    wrapper("gtimeout", &["-k", "--kill-after", "-s", "--signal"], 1),
-    wrapper("command", &[], 0),
-    wrapper("builtin", &[], 0),
-    wrapper("nohup", &[], 0),
-    wrapper("exec", &["-a"], 0),
-    wrapper("time", &["-f", "--format", "-o", "--output"], 0),
-    wrapper("nice", &["-n", "--adjustment"], 0),
-    wrapper("ionice", &["-c", "--class", "-n", "--classdata"], 0),
+    wrapper("doas", &["-u", "-C"], &["-L", "-n", "-s"], 0),
+    wrapper("timeout", TIMEOUT_VALUES, TIMEOUT_SWITCHES, 1),
+    wrapper("gtimeout", TIMEOUT_VALUES, TIMEOUT_SWITCHES, 1),
+    wrapper("command", &[], &["-p"], 0),
+    wrapper("builtin", &[], &[], 0),
+    wrapper("nohup", &[], &[], 0),
+    wrapper("exec", &["-a"], &["-c", "-l"], 0),
+    wrapper(
+        "time",
+        &["-f", "--format", "-o", "--output"],
+        &[
+            "-a",
+            "--append",
+            "-p",
+            "--portability",
+            "-q",
+            "--quiet",
+            "-v",
+            "--verbose",
+        ],
+        0,
+    ),
+    wrapper(
+        "nice",
+        &["-n", "--adjustment"],
+        // `nice -10` is an old form of `nice -n 10`.
+        &["-0", "-1", "-2", "-3", "-4", "-5", "-6", "-7", "-8", "-9"],
+        0,
+    ),
+    wrapper(
+        "ionice",
+        &["-c", "--class", "-n", "--classdata"],
+        &["-t", "--ignore"],
+        0,
+    ),
     wrapper(
         "stdbuf",
         &["-i", "--input", "-o", "--output", "-e", "--error"],
+        &[],
         0,
     ),
-    wrapper("setsid", &[], 0),
-    wrapper("chronic", &[], 0),
-    wrapper("caffeinate", &["-t", "-w"], 0),
-    wrapper("rtk", &[], 0),
+    wrapper(
+        "setsid",
+        &[],
+        &["-c", "--ctty", "-f", "--fork", "-w", "--wait"],
+        0,
+    ),
+    wrapper("chronic", &[], &["-e", "-v"], 0),
+    wrapper(
+        "caffeinate",
+        &["-t", "-w"],
+        &["-d", "-i", "-m", "-s", "-u"],
+        0,
+    ),
+    wrapper(
+        "rtk",
+        &[],
+        &["-u", "--ultra-compact", "-v", "--verbose", "--skip-env"],
+        0,
+    ),
     wrapper(
         "xargs",
         &[
@@ -1363,6 +1575,8 @@ const WRAPPERS: [Wrapper; 18] = [
             "--max-chars",
             "-E",
         ],
+        // The words from the input are unknown anyway, so every `xargs` is reported.
+        &[],
         0,
     ),
 ];
@@ -1391,39 +1605,37 @@ impl Peeled {
     fn unwrap(&mut self, wrapper: &Wrapper) -> bool {
         let mut at = 1;
         let mut skip = wrapper.skip;
-        while let Some(arg) = self.argv.get(at) {
-            let text = arg.text.clone();
-            if text == "--" {
+        let mut in_flags = true;
+        let mut unknown = false;
+        while let Some(arg) = self.argv.get(at).cloned() {
+            let text = arg.text.as_str();
+            if in_flags && text == "--" {
+                // `timeout -- 5 cmd` and `env -- A=1 cmd` still have their plain words after this.
+                in_flags = false;
                 at += 1;
-                // `timeout -- 5 cmd` still has its plain words after this.
-                at += skip;
-                break;
+                continue;
             }
-            if text.starts_with('-') && text.len() > 1 {
+            if in_flags && text == "-" && wrapper.name == "env" {
+                // `env -` means `env -i`.
+                at += 1;
+                continue;
+            }
+            if in_flags && text.starts_with('-') && text.len() > 1 {
                 if wrapper.name == "command" && text.contains(['v', 'V']) {
                     return false;
                 }
-                let (option, attached) = match text.split_once('=') {
-                    Some((option, value)) if text.starts_with("--") => {
-                        (option, Some(arg.after(text.len() - value.len())))
-                    }
-                    _ if text.starts_with("--") => (text.as_str(), None),
-                    // A short option can hold its value, as in `-uNAME`.
-                    _ => match text.char_indices().nth(2) {
-                        Some((end, _)) if wrapper.values.contains(&&text[..end]) => {
-                            (&text[..end], Some(arg.after(end)))
-                        }
-                        _ => (text.as_str(), None),
-                    },
-                };
-                if wrapper.values.contains(&option) {
-                    let value = attached.or_else(|| {
-                        at += 1;
-                        self.argv.get(at).cloned()
-                    });
-                    self.option(wrapper.name, option, value.as_ref());
-                }
                 at += 1;
+                match wrapper.flags(&arg) {
+                    Flags::Switches => {}
+                    Flags::Unknown => unknown = true,
+                    Flags::Value(option, attached) => {
+                        let value = attached.or_else(|| {
+                            at += 1;
+                            self.argv.get(at - 1).cloned()
+                        });
+                        self.option(wrapper.name, option, value.as_ref());
+                    }
+                }
                 continue;
             }
             if wrapper.assigns
@@ -1450,6 +1662,9 @@ impl Peeled {
         }
         if at >= self.argv.len() {
             return false;
+        }
+        if unknown {
+            self.issue = Some(ShellIssue::Wrapper);
         }
         self.argv.drain(..at);
         true
