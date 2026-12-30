@@ -491,30 +491,29 @@ const API_SWITCHES: [&str; 8] = [
 /// ```
 #[must_use]
 pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
-    let at = args.iter().position(|word| !word.text.starts_with('-'))?;
-    if args[at].known() != Some("api") {
+    let mut call = GhApiCommand::default();
+    let mut words = args.iter();
+    let mut found_api = false;
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if !text.starts_with('-') || text == "-" {
+            if word.known() != Some("api") {
+                return None;
+            }
+            found_api = true;
+            break;
+        }
+        if text == "--" {
+            call.unsure = true;
+            continue;
+        }
+        // The value of a computed word can hold more flags.
+        call.unsure |= word.known().is_none();
+        call.parse_flag(word, &mut words);
+    }
+    if !found_api {
         return None;
     }
-    let mut help = false;
-    let mut unsure = false;
-    for word in &args[..at] {
-        if word.known().is_none() {
-            // A computed flag before `api` can hold anything.
-            unsure = true;
-        } else if let Some(value) = word.text.strip_prefix("--help") {
-            help = is_on(value);
-        } else if word.text == "-h" {
-            help = true;
-        } else {
-            unsure = true;
-        }
-    }
-    let mut call = GhApiCommand {
-        help,
-        unsure,
-        ..GhApiCommand::default()
-    };
-    let mut words = args[at + 1..].iter();
     let mut in_flags = true;
     while let Some(word) = words.next() {
         let text = word.text.as_str();
@@ -531,21 +530,28 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
         } else {
             // The value of a computed word can hold more flags.
             call.unsure |= word.known().is_none();
-            if text.starts_with("--") {
-                let (name, attached) = match text.split_once('=') {
-                    Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
-                    None => (text, None),
-                };
-                call.flag(name, attached, &mut words);
-            } else {
-                call.short_flags(word, &mut words);
-            }
+            call.parse_flag(word, &mut words);
         }
     }
+    call.help &= !call.unsure;
     Some(call)
 }
 
 impl GhApiCommand {
+    /// Parses one flag token (`--name`, `--name=value`, or short flags).
+    fn parse_flag<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) {
+        let text = word.text.as_str();
+        if text.starts_with("--") {
+            let (name, attached) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
+                None => (text, None),
+            };
+            self.flag(name, attached, words);
+        } else {
+            self.short_flags(word, words);
+        }
+    }
+
     /// Reads one flag, and its value when it takes one.
     fn flag<'a>(
         &mut self,
@@ -566,8 +572,8 @@ impl GhApiCommand {
             return;
         }
         let value = attached.or_else(|| words.next().cloned());
-        // Without quotes, the value can hold more flags.
-        self.unsure |= value.as_ref().is_some_and(|value| value.splits);
+        // A missing or splitting value can hide or add flags.
+        self.unsure |= value.as_ref().is_none_or(|value| value.splits);
         if is_method {
             self.method = value;
         } else if is_field {

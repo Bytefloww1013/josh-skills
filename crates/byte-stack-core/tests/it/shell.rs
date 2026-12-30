@@ -619,6 +619,43 @@ fn gh_api_writes_are_found() {
     }
     let computed = read("gh api -X \"$METHOD\" user").commands[0].clone();
     assert!(parse_gh_api(computed.args()).is_some_and(|call| call.is_write()));
+    for cmd in ["gh -XGET api user", "gh -X GET api user"] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| !call.unsure && !call.is_write()),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "gh -XPOST api repos/o/r/issues/1/comments",
+        "gh -X POST api repos/o/r/issues/1/comments",
+        "gh -fbody=hi api repos/o/r/issues/1/comments",
+        "gh -f body=hi api repos/o/r/issues/1/comments",
+        "gh --field=body=hi api repos/o/r/issues/1/comments",
+        "gh -Fbody=@f api repos/o/r/issues/1/comments",
+        "gh --input=f api repos/o/r/issues/1/comments",
+        "gh --input f api repos/o/r/issues/1/comments",
+        "gh -z api user",
+        "gh --$X --help api user",
+    ] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| call.is_write()),
+            "{cmd}"
+        );
+    }
+    for cmd in [
+        "gh -ftitle=t api repos/o/r/pulls",
+        "gh -f title=t api repos/o/r/pulls",
+        "gh -XPOST api repos/o/r/pulls",
+        "gh -X POST api repos/o/r/pulls",
+    ] {
+        let leading = read(cmd).commands[0].clone();
+        assert!(
+            parse_gh_api(leading.args()).is_some_and(|call| call.creates_pull_request()),
+            "{cmd}"
+        );
+    }
     assert_eq!(parse_gh_api(&args(["pr", "view", "api"])), None);
 }
 
