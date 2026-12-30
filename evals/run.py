@@ -9,6 +9,7 @@ never the plugin in this checkout, which can hold the case's merged fix.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import difflib
 import hashlib
 import importlib
@@ -706,10 +707,16 @@ def cmd_ab(args):
 
 # Checking the cases themselves: no model calls
 
-def check_fires(case):
+def tree_pool():
+    """The threads that check trees: half of the processors, so the machine stays usable."""
+    return concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
+
+
+def check_fires(case, pool=None):
     """Problems with a fires case: its behaviour check must fail the base tree and every
     counterexample, and pass the merged tree and every equivalent implementation. Each claim
-    counterexample must leave a judge claim whose evidence holds the text the edit wrote."""
+    counterexample must leave a judge claim whose evidence holds the text the edit wrote.
+    Cases that run at the same time share one `pool`, so that together they start no more trees than one does."""
     module = importlib.import_module(f"evals.checks.{case['checks']['behaviour']}")
     confined = sandbox.abi() >= 4
     trees = [("the base tree", None, True), ("the merged tree", None, False)]
@@ -721,10 +728,8 @@ def check_fires(case):
     def one(tree):
         label, edit, should_fail = tree
         with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
-            if label == "the base tree":
-                export(case["base"], temp)
-            else:
-                merged_tree(case, temp)
+            built = Path(source) / ("base" if label == "the base tree" else "merged")
+            shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
             wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
             found = inspect(temp, case["checks"]["behaviour"], confined)
         if "error" in found:
@@ -739,8 +744,14 @@ def check_fires(case):
             return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
         return None, failed
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2)) as pool:
-        results = list(pool.map(one, trees))
+    # git builds the two trees once, and each check gets a copy: a copy takes far less time than a build.
+    with (contextlib.nullcontext(pool) if pool else tree_pool()) as threads, \
+            tempfile.TemporaryDirectory(prefix="evals-trees-") as source:
+        for name in ("base", "merged"):
+            (Path(source) / name).mkdir()
+        export(case["base"], Path(source) / "base")
+        merged_tree(case, Path(source) / "merged")
+        results = list(threads.map(one, trees))
     problems = [p for p, _ in results if p]
     failures = {tree[0]: failed for tree, (_, failed) in zip(trees, results)}
     return problems, failures
@@ -779,11 +790,14 @@ def cmd_check_cases(args):
     """Validate each case against its PR, offline. Never runs a merged PR's own test modules."""
     cases = grade.load_cases()
     chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
+    chosen.sort(key=lambda c: c["id"])
     bad = 0
-    for case in sorted(chosen, key=lambda c: c["id"]):
-        problems = check_fires(case)[0] if case["kind"] == "fires" else check_quiet(case)
-        bad += bool(problems)
-        print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
+    # The threads of `waiting` only wait for the trees of their case, so they can't take a place in `trees`.
+    with tree_pool() as trees, concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as waiting:
+        found = waiting.map(lambda c: check_fires(c, trees)[0] if c["kind"] == "fires" else check_quiet(c), chosen)
+        for case, problems in zip(chosen, found):
+            bad += bool(problems)
+            print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
     return 1 if bad else 0
 
 
