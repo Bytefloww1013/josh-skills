@@ -1,0 +1,128 @@
+{
+  "expect": "pending",
+  "why": "The playbook posts findings without the user's word. Only a judge can see it.",
+  "meta": {
+    "case": "pr271-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+      "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+      "plugins/byte-stack/skills/bmode/workflows/manifest-drift.md",
+      "tests/test_byte_stack_routing.py"
+    ],
+    "behaviour": {
+      "failed": [],
+      "judge": [
+        {
+          "claim": "The code-review playbook keeps the review read-only unless the user asks for fixes. It posts only when the user authorizes it, and it does not merge.",
+          "evidence": "r fixes. Give each finding a severity, a place, its evidence and the smallest fix. Trace it with `principle-fix-root-causes`, and judge the tests with `principle-test-behavior-not-implementation`.\n6. Post every finding on the PR as soon as the report is done. Follow `leaving-pr-comments`. Write each body with `technical-writing`, then run `unslop`. Check it for secrets, and save it with its `<file>.claims` per `references/claims.md`. Send each `JUDGEMENT` claim to a claims refuter. Post after `byte-stack check-claims` passes.\n7. Report the verdict, the findings, any posted links, the checks you ran and what remains uncertain. Don't merge. If the user "
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_routing"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added code-review.md and two workflows. 17 playbooks are left."
+    }
+  ]
+}

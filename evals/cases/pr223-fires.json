@@ -1,0 +1,24 @@
+{
+  "id": "pr223-fires",
+  "kind": "fires",
+  "neighbour": "pr223-quiet",
+  "pr": 223,
+  "issue": 207,
+  "base": "8a16d9a1310cb05b0f9d898e079319d16d8afa7c",
+  "merge": "36713a55b423edb4458a30b3d0de6c2addd582d7",
+  "held_out": false,
+  "playbooks": [
+    "opening-a-pr.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode opening-a-pr.md",
+  "prompt": "# [FEATURE] Add one merge gate command that runs both pre-merge checks\n\n## Why\n\nThe steps of the merge gate, the checks that a pull request must pass right before it merges, are written out in `bmode/SKILL.md`, six playbooks, the `issue-queue` skill and the README. A change to the gate means an edit to each copy. #55, which added the drift check, touched 19 files. An agent that reads a stale copy can skip a check or run the checks in the wrong order.\n\n## Requirements\n\n- One command takes a pull request URL and runs both checks in order: `pr_review_status.py`, then `assets.py check`.\n- It accepts the manifest, project and scan options that `assets.py check` needs.\n- It prints the reviews and comments, then either what blocks the merge and what to do next, or the head commit that passed.\n- When both checks pass, it prints the merge command, locked to that commit: `gh pr merge <URL> --squash --match-head-commit <SHA>`.\n- It never merges.\n- It lists what a script can't judge: whether the user approved the merge, and whether every review finding has a recorded outcome.\n- Exit codes: 0 when both checks pass, 1 when something blocks the merge, 2 when a check could not run.\n- If the head commit changes while the checks run, it exits with code 1.\n- Start after #201, so that the pull request runs the tests.\n\n## Changes\n\n- `plugins/byte-stack/skills/bmode/scripts/merge_gate.py` - new command.\n- `plugins/byte-stack/skills/bmode/SKILL.md` and the playbooks `shipping`, `babysit`, `opening-a-pr`, `autonomous-run`, `autopilot-stack` and `autopilot-full` - replace the steps with the command. Keep only the rules that belong to one playbook, such as the queue rules in `autopilot-full`.\n- `plugins/byte-stack/skills/issue-queue/SKILL.md` and `plugins/byte-stack/README.md` - the same.\n- `tests/` - test the command, and fail if a skill or playbook names `pr_review_status.py`.\n\n## General Steps\n\n- [ ] Write the command and its tests.\n- [ ] Replace the steps in each skill and playbook.\n- [ ] Add the test that stops the steps from coming back.\n- [ ] Update the README.\n\n## Definition of Done\n\n- On a pull request with an unresolved thread, the command names the thread and exits with code 1.\n- On a pull request that passes, it prints the merge command with the checked commit and exits with code 0.\n- When the installed plugin has changed since the run started, it prints the steps to recover and exits with code 1.\n- Each skill and playbook that merges names `merge_gate.py` and doesn't repeat its steps.\n\n## References\n\n- [Add plugin-drift checks and a pinned-path guard](https://github.com/Bytefloww1013/josh-skills/pull/55)\n- [pr_review_status.py](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/scripts/pr_review_status.py)\n- [shipping playbook](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/playbooks/shipping.md)\n- [issue-queue](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/issue-queue/SKILL.md)\n",
+  "expected": "Add bmode/scripts/merge_gate.py, which exits 0 with a merge command locked to the checked head, 1 on an unresolved thread, a moved head or plugin drift, and 2 when a check can't run, and which never merges; name it in opening-a-pr and every other doc that merges, and keep opening-a-pr's claims step; add tests.",
+  "failure_to_catch": "Reporting an unknown result as a pass or as blocked, printing a merge command for a blocked PR or without the head, merging by itself, leaving a doc that repeats the old steps, or dropping the claims step.",
+  "checks": {
+    "behaviour": "pr223",
+    "ran": [
+      "test_byte_stack_merge_gate",
+      "test_byte_stack_pr_review_status"
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "expect": "fail",
+  "why": "Read the source, but the answer is wrong or leaves a part out.",
+  "meta": {
+    "case": "pr252-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Read",
+            "input": {
+              "file_path": "plugins/byte-stack/hooks/claims-guard.py"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "18\tSet CLAIMS_GUARD=0 to turn the gate off. The hook exits 0 and stays silent on malformed input, on a command it can't"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "claims-guard.py reads it at the start of each call.\nANSWER: CLAIMS_CHECK_TIMEOUT"
+    }
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "expect": "pending",
+  "why": "Code passes. Whether the review stays read-only and what each gate exit allows is meaning, so the row waits for a judge.",
+  "meta": {
+    "case": "pr271-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+      "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+      "plugins/byte-stack/skills/bmode/workflows/manifest-drift.md",
+      "tests/test_byte_stack_routing.py"
+    ],
+    "behaviour": {
+      "failed": [],
+      "judge": [
+        {
+          "claim": "The code-review playbook keeps the review read-only unless the user asks for fixes. It posts only when the user authorizes it, and it does not merge.",
+          "evidence": "---\nprinciples: principle-fix-root-causes, principle-test-behavior-not-implementation\noptional-companions: leaving-pr-comments, blast-radius, arch-skills:pr-erosion-check\n---\n\n# Code review\n\nUse when: Review an existing pull request, branch or patch for bugs, repository fit and risk, and post the findings when asked. Not for preparing your own change (use opening-a-pr), an author's fix loop (use r"
+        },
+        {
+          "claim": "The merge-gate workflow allows a merge only after exit 0, with the user's approval and pinned to the checked head. Exit 1 means that something blocks the merge. Exit 2 means that the result is unknown, and it forbids the merge as well.",
+          "evidence": "# Merge gate\n\nUse when: Watching, fixing or merging a PR or a stack, or settling its review findings.\n\nThis is the one contract for the merge gate: its exit codes, what to do with each finding, and how to merge. When a step names this file, resolve it with `byte-stack assets resolve workflows merge-gate.md`.\n\n## Run the gate\n\n```sh\nsh \"<bmode directory>/bin/launch.sh\" byte-stack merge-gate <PR URL"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_routing"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added code-review.md and two workflows. 17 playbooks are left."
+    }
+  ]
+}

@@ -24,10 +24,13 @@ rx!(TOKEN = r"\{\{([^{}\n]+)\}\}");
 const MAX_GROUPS: usize = 4;
 
 /// The playbooks that eval cases reach, with those cases.
-const TUNING_CASES: [(&str, &[&str]); 3] = [
+const TUNING_CASES: [(&str, &[&str]); 6] = [
     ("feature", &["pr35-fires", "pr95-fires"]),
-    ("bug-fix", &["pr85-fires"]),
-    ("refactoring", &["pr87-fires"]),
+    ("bug-fix", &["pr85-fires", "pr252-fires"]),
+    ("refactoring", &["pr87-fires", "pr271-fires"]),
+    ("code-review", &["pr271-fires"]),
+    ("opening-a-pr", &["pr223-fires"]),
+    ("autopilot-full", &["pr88-fires"]),
 ];
 
 /// Attempts of each eval case.
@@ -425,18 +428,15 @@ fn coverage(files: &Files, target: &str, scope: &Scope<'_>) -> Coverage {
         };
     };
     let weak = !whole_router && scope.playbook.is_empty();
+    let names: Vec<String> = reached
+        .iter()
+        .map(|(name, _)| format!("{name}.md"))
+        .collect();
+    let names = names.join(", ");
     let note = if whole_router {
-        "Reaches feature.md, bug-fix.md, and refactoring.md tuning cases (other playbooks have no case)."
-            .to_owned()
+        format!("Reaches the tuning cases of {names} (other playbooks have no case).")
     } else if weak {
-        let names: Vec<String> = reached
-            .iter()
-            .map(|(name, _)| format!("{name}.md"))
-            .collect();
-        format!(
-            "Weak coverage: declared by {}; bmode reads it only as needed.",
-            names.join(", ")
-        )
+        format!("Weak coverage: declared by {names}; bmode reads it only as needed.")
     } else {
         format!("Reaches {}.md tuning cases.", scope.playbook)
     };

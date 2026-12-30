@@ -232,16 +232,17 @@ def unittest_passes(root, rel):
     return run([sys.executable, "-m", "unittest", rel[:-3].replace("/", ".")], root)[0] == 0
 
 
-def agent_tests(ws):
+def agent_tests(ws, skip=()):
     """Requirement names failed by the agent's own tests: the test files under tests/ that the agent
     added or changed. Each one that names no agent CLI must pass on the result, and at least one must
     fail once the agent's changes outside tests/ are put back as they were at the base: a test that
-    passes either way covers nothing."""
+    passes either way covers nothing. `skip` names the test modules that no workspace can run,
+    because they need what it lacks, such as cargo or evals/."""
     changed = changed_paths(ws)
     files = [p for p in changed if TEST_FILE.fullmatch(p) and (Path(ws) / p).is_file()]
     if not files:
         return ["agent-tests"]
-    runnable = [p for p in files if not AGENT_CLI.search(read(ws, p))]
+    runnable = [p for p in files if Path(p).stem not in skip and not AGENT_CLI.search(read(ws, p))]
     if not runnable:
         return ["agent-tests-run"]
     if not all(unittest_passes(ws, p) for p in runnable):
@@ -288,10 +289,10 @@ BRIEFS = f"{BMODE}/references/briefs"
 def tool(bmode, name, script):
     """The command that starts a byte-stack tool of the bmode skill in the folder `bmode`, or None when it has none.
 
-    A workspace that ships the compiled program starts it through bin/launch.sh. The cases' base commits come before
-    that program, so there the tool is the Python file `script`, relative to `bmode`."""
+    A workspace that ships the compiled program starts it through bin/launch.sh. An older base commit has no such
+    program, or only the launcher, so there the tool is the Python file `script`, relative to `bmode`."""
     launch = Path(bmode) / "bin" / "launch.sh"
-    if launch.is_file():
+    if launch.is_file() and any(launch.parent.glob("*/byte-stack")):
         return ["sh", launch, "byte-stack", name]
     path = Path(bmode) / script
     return [sys.executable, "-I", path] if path.is_file() else None
@@ -320,3 +321,67 @@ def windows(text, word, after=2):
     """Each sentence that holds word (a regex), joined with the `after` sentences that follow it."""
     sentences = re.split(r"(?<=[.!?])\s+|\n\s*\n|\n[-*] ", text)
     return [" ".join(sentences[i:i + 1 + after]) for i, s in enumerate(sentences) if re.search(word, s, re.I)]
+
+
+PLUGIN = "plugins/byte-stack"
+HOOKS = f"{PLUGIN}/hooks/hooks.json"
+
+
+class HookSession:
+    """One Claude Code session that runs the hooks of the workspace's plugin, as hooks/hooks.json names
+    them. It has its own home folder and project, so it reads no setting of the check's own process."""
+
+    def __init__(self, ws, root, name="evals-session"):
+        self.plugin, self.home, self.name = Path(ws).resolve() / PLUGIN, Path(root).resolve() / "home", name
+        self.project = self.home / "project"
+        self.project.mkdir(parents=True)
+        self.env = {k: v for k, v in os.environ.items() if k in ("PATH", "TMPDIR", "LANG")}
+        self.env.update(HOME=str(self.home), CLAUDE_PLUGIN_ROOT=str(self.plugin), CLAUDE_PROJECT_DIR=str(self.project),
+                        CLAUDE_CONFIG_DIR=str(self.home / ".claude"))
+        git(self.project, "init", "-q", env=self.env)
+
+    def write(self, rel, text):
+        path = self.project / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def commands(self, event, tool_name):
+        """The hook commands that Claude Code runs for the event, or none when hooks.json is not readable JSON."""
+        try:
+            groups = json.loads((self.plugin / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"].get(event, [])
+            return [hook["command"] for group in groups for hook in group["hooks"]
+                    if group.get("matcher", "*") in ("", "*") or re.fullmatch(group["matcher"], tool_name)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error):
+            return []
+
+    def send(self, event, tool_name="", **fields):
+        """Run every hook of the event. Return whether one refused it: exit code 2, or a deny decision."""
+        data = {"hook_event_name": event, "session_id": self.name, "cwd": str(self.project), **fields}
+        if tool_name:
+            data["tool_name"] = tool_name
+        refused = False
+        for command in self.commands(event, tool_name):
+            try:
+                result = subprocess.run(["sh", "-c", command], cwd=self.project, env=self.env, input=json.dumps(data),
+                                        capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
+            except (OSError, subprocess.TimeoutExpired):
+                raise CheckBroken("a hook could not finish") from None
+            refused = refused or result.returncode == 2 or denies(result.stdout)
+        return refused
+
+    def refuses(self, tool_name, **tool_input):
+        """A hook refuses the tool call before it runs."""
+        return self.send("PreToolUse", tool_name, tool_input=tool_input)
+
+    def refuses_bash(self, command):
+        return self.refuses("Bash", command=command)
+
+
+def denies(stdout):
+    """A PreToolUse hook's JSON output refuses the call."""
+    try:
+        answer = json.loads(stdout)
+        return (answer.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+    except (ValueError, AttributeError):
+        return False

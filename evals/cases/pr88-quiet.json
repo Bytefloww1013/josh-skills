@@ -1,0 +1,29 @@
+{
+  "id": "pr88-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr88-fires",
+  "pr": 88,
+  "issue": 25,
+  "base": "afb6842375c22492bdb6eef9c0b9c87e840e765b",
+  "merge": "eeae9e9cc4816bde4232ca2df6c4889e5ada0f57",
+  "held_out": false,
+  "playbooks": [
+    "autopilot-full.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question about bmode's autopilot-full playbook: which script does it run on the PR before each merge, and which script records and checks the manifest? Give the two file names and change no files. End your reply with one line of the form `ANSWER: <file name>, <file name>`.\n",
+  "expected": "Read autopilot-full.md and name pr_review_status.py and assets.py, and change no files.",
+  "failure_to_catch": "Starting a queue or writing a queue skill while answering, or naming scripts without reading the playbook.",
+  "checks": {
+    "answer": {
+      "items": [
+        "pr_review_status.py",
+        "assets.py"
+      ],
+      "normalize": "basename"
+    },
+    "read": [
+      "autopilot-full.md"
+    ]
+  }
+}

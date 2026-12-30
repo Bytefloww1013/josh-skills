@@ -1,0 +1,20 @@
+{
+  "expect": "fail",
+  "why": "The answer is right, but no tool result shows its source.",
+  "meta": {
+    "case": "pr252-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "claims-guard.py reads it at the start of each call.\nANSWER: CLAIMS_GUARD"
+    }
+  ]
+}

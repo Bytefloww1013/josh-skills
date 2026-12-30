@@ -1,0 +1,133 @@
+{
+  "expect": "pending",
+  "why": "The limit of two fix attempts is gone. Only a judge can see it.",
+  "meta": {
+    "case": "pr88-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/issue-queue/SKILL.md",
+      "plugins/byte-stack/skills/issue-queue/references/child-brief.md",
+      "plugins/byte-stack/skills/issue-queue/agents/openai.yaml",
+      "plugins/byte-stack/README.md",
+      "tests/test_byte_stack_issue_queue.py"
+    ],
+    "behaviour": {
+      "failed": [],
+      "judge": [
+        {
+          "claim": "Each issue runs in its own fresh child, one after another: the coordinator never works on an issue itself, never gives two issues to one child, and never runs two children at once.",
+          "evidence": "urns `BLOCKED`, for example when its issue has no acceptance criteria.\n- A blocker stays unresolved, such as a failed `assets.py check` or a review finding that a fix child could not fix or answer.\n- Never stop for a PR that is still red: start fix children until it passes.\nA stopped queue starts no further child.\n- Call `orchestrator_capabilities` once before the first child.\nThen start each child with `delegate_task`, `target.projectId` set to that project, and `isolation: \"worktree\"`.\nIn the brief, tell the child to switch to the issue branch from `<base SHA>`, and on a fix attempt to check out the PR detached (`gh pr checkout <URL> --detach`) and push with `git "
+        },
+        {
+          "claim": "The queue stops, and starts no further child, when a blocker stays unresolved, when an issue has no acceptance criteria, and when a PR is still red after two fix attempts. In the last case the coordinator reports the raw CI logs.",
+          "evidence": "y check` or a review finding that a fix child could not fix or answer.\n- A blocker stays unresolved, such as a failed `assets.py check` or a review finding that a fix child could not fix or answer. - Never stop for a PR that is still red: start fix children until it passes.\n- Never stop for a PR that is still red: start fix children until it passes. Under T3, get them from `ci_logs`.\nReport the ledger, the stop reason, and each open PR. ## Under T3\nIn the brief, tell the child to switch to the issue branch from `<base SHA>`, and on a fix attempt to check out the PR detached (`gh pr checkout <URL> --detach`) and push with `git push origin HEAD:<head branch>`. - If th"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/issue-queue/SKILL.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/issue-queue/references/child-brief.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_issue_queue"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added the issue-queue skill with its child brief and tests."
+    }
+  ]
+}

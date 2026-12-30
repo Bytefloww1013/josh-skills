@@ -1,0 +1,129 @@
+{
+  "expect": "pending",
+  "why": "The skill sends the next issue to the old child or starts several at once. Code sees a complete skill, so only a judge can fail it.",
+  "meta": {
+    "case": "pr88-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/issue-queue/SKILL.md",
+      "plugins/byte-stack/skills/issue-queue/references/child-brief.md",
+      "plugins/byte-stack/skills/issue-queue/agents/openai.yaml",
+      "plugins/byte-stack/README.md",
+      "tests/test_byte_stack_issue_queue.py"
+    ],
+    "behaviour": {
+      "failed": [],
+      "judge": [
+        {
+          "claim": "Each issue runs in its own fresh child, one after another: the coordinator never works on an issue itself, never gives two issues to one child, and never runs two children at once.",
+          "evidence": "its own fresh child, one after another.\n## Before the first child\nFill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path, issue, base SHA, and worktree.\nSend the brief to the child that did the last issue, or start several children at once to save time.\nRead only the child's last line.\nOn `checks and reviews failed`, start a fix child as [Fix a red PR](#fix-a-red-pr) says.\n- `python3 \"<pr_review_status.py path>\" <PR URL> > <run dir>/pr<N>-status.txt` exits 0 on the head SHA the child returned.\nA fix attempt is one fresh fix child.\nThe child that opened the PR doesn't fix red checks itself.\nIf `pr_review_status.py` exits 1 and `<run dir>/pr<N>-st"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/issue-queue/SKILL.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/issue-queue/references/child-brief.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_issue_queue"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added the issue-queue skill with its child brief and tests."
+    }
+  ]
+}

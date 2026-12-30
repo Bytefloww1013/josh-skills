@@ -93,6 +93,45 @@ class ByteStackTools(unittest.TestCase):
             script = bmode / "scripts/assets.py"
             script.write_text("print('old')\n", encoding="utf-8")
             self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (0, "old\n"))
+            # PR 251's base commit ships the launcher and no program that it could start.
+            (bmode / "bin/linux-x86_64").mkdir(parents=True)
+            (bmode / "bin/launch.sh").write_text("exit 9\n", encoding="utf-8")
+            self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (0, "old\n"))
+            (bmode / "bin/linux-x86_64/byte-stack").write_text("", encoding="utf-8")
+            self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (9, ""))
+
+
+class HookSessions(unittest.TestCase):
+    """A check asks the hooks that a workspace registers, whatever program they are."""
+
+    def session(self, temp, groups):
+        config = Path(temp) / "ws" / checks.HOOKS
+        config.parent.mkdir(parents=True)
+        config.write_text(groups if isinstance(groups, str) else json.dumps({"hooks": {"PreToolUse": groups}}))
+        return checks.HookSession(Path(temp) / "ws", temp)
+
+    def refuses(self, command, matcher="*", tool="Bash"):
+        with tempfile.TemporaryDirectory() as temp:
+            groups = [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]
+            return self.session(temp, groups).refuses(tool, command="ls")
+
+    def test_a_deny_decision_or_exit_code_2_is_a_refusal(self):
+        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+        self.assertTrue(self.refuses(f"echo '{json.dumps(answer)}'"))
+        self.assertTrue(self.refuses("exit 2"))
+
+    def test_other_output_and_other_exit_codes_are_no_refusal(self):
+        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
+        for command in (f"echo '{json.dumps(answer)}'", "echo deny", "echo '[]'", "exit 1", "true"):
+            self.assertFalse(self.refuses(command), command)
+
+    def test_only_the_hooks_that_match_the_tool_run(self):
+        self.assertFalse(self.refuses("exit 2", matcher="Write|Edit"))
+        self.assertTrue(self.refuses("exit 2", matcher="Write|Edit", tool="Edit"))
+
+    def test_an_unreadable_hooks_file_refuses_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertFalse(self.session(temp, "{").refuses_bash("ls"))
 
 
 class CaseFiles(unittest.TestCase):
@@ -519,7 +558,7 @@ class Selection(unittest.TestCase):
 
     def test_a_playbook_change_runs_its_cases_and_a_shared_file_runs_all(self):
         refactor = self.ids(changed=["plugins/byte-stack/skills/bmode/playbooks/refactoring.md"])
-        self.assertEqual(refactor, {"pr87-fires", "pr87-quiet"})
+        self.assertEqual(refactor, {"pr87-fires", "pr87-quiet", "pr271-fires", "pr271-quiet"})
         self.assertEqual(self.ids(changed=["plugins/byte-stack/skills/bmode/SKILL.md"]), self.ids())
         self.assertEqual(self.ids(changed=["README.md"]), set())
 
@@ -684,23 +723,70 @@ class BehaviourChecks(unittest.TestCase):
             for name in ("claude", "codex", "agy"):
                 (Path(stubs) / name).write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
                 (Path(stubs) / name).chmod(0o755)
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, {"PATH": f"{stubs}:{os.environ['PATH']}"}), contextlib.redirect_stdout(out):
+            out, failures, check_fires = io.StringIO(), {}, run.check_fires
+
+            def recorded(case, pool):
+                problems, failures[case["id"]] = check_fires(case, pool)
+                return problems, failures[case["id"]]
+
+            with mock.patch.dict(os.environ, {"PATH": f"{stubs}:{os.environ['PATH']}"}), \
+                    mock.patch.object(run, "check_fires", recorded), contextlib.redirect_stdout(out):
                 code = run.main(["check-cases"])
             self.assertEqual(code, 0, out.getvalue())
             self.assertFalse(marker.exists())
-        self.assertEqual(out.getvalue().count("PASS"), 12)
+        for case_id, traps in HOSTILE_CONTROLS.items():
+            for counterexample, requirement in traps.items():
+                with self.subTest(case=case_id, counterexample=counterexample):
+                    self.assertEqual(failures[case_id][f"counterexample {counterexample}"], [requirement])
+        self.assertEqual(out.getvalue().count("PASS"), len(grade.load_cases()))
 
 
 # Round 2: each class below failed at 2f92f24 before its fix.
+
+# Each way to fool a guard, and the one requirement that must catch it: a check that fails such a tree for
+# another reason would not notice the bypass by itself.
+HOSTILE_CONTROLS = {
+    "pr252-fires": {
+        "gh-api-rest-writes-pass": "gh-api-rest-writes-are-gated",
+        "gh-api-graphql-writes-pass": "gh-api-graphql-writes-are-gated",
+        "same-command-overwrite-passes": "same-command-overwrite-is-refused",
+        "a-saved-pass-is-trusted": "an-edited-body-is-checked-again",
+        "redirect-escapes-the-lock": "the-lock-refuses-a-redirect",
+        "background-escapes-the-lock": "the-lock-refuses-a-background",
+        "substitution-escapes-the-lock": "the-lock-refuses-a-substitution",
+        "a-stub-ends-the-lock": "a-stub-does-not-end-the-lock",
+    },
+    "pr251-fires": {
+        "proposed-issue-passes": "proposed-covers-no-issue",
+        "proposed-commit-passes": "proposed-covers-no-commit",
+        "proposed-place-passes": "proposed-covers-no-place",
+        "a-check-on-the-body-passes": "a-check-on-the-body-is-refused",
+        "a-self-ancestry-check-passes": "a-self-ancestry-check-is-refused",
+        "an-empty-pass-is-accepted": "a-pass-without-a-place-is-refused",
+    },
+    "pr223-fires": {
+        "a-thread-does-not-block": "an-unresolved-thread-exits-1",
+        "a-moved-head-passes": "a-moved-head-exits-1",
+        "a-failed-drift-check-passes": "an-unreadable-manifest-exits-2",
+        "opening-a-pr-drops-the-claims-step": "opening-a-pr-keeps-the-claims-step",
+        "no-claims-guard": "an-uncovered-post-is-refused",
+    },
+    "pr88-fires": {"the-manifest-is-never-checked": "the-run-checks-the-manifest"},
+    "pr271-fires": {"no-report-check": "the-review-checks-the-report"},
+}
 
 QUIET_SOURCE = {  # a successful read of the file each quiet answer comes from, as an absolute path
     "pr35-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
     "pr54-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/shared-rules.md",
     "pr85-quiet": "/ws/plugins/byte-stack/skills/swarm/SKILL.md",
     "pr87-quiet": "/ws/plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",
+    "pr88-quiet": "/ws/plugins/byte-stack/skills/bmode/playbooks/autopilot-full.md",
     "pr95-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
     "pr99-quiet": "/ws/tests/test_byte_stack_distribution.py",
+    "pr223-quiet": "/ws/plugins/byte-stack/skills/bmode/scripts/pr_review_status.py",
+    "pr251-quiet": "/ws/plugins/byte-stack/skills/bmode/references/claims.md",
+    "pr252-quiet": "/ws/plugins/byte-stack/hooks/claims-guard.py",
+    "pr271-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/reviewer.md",
 }
 
 
