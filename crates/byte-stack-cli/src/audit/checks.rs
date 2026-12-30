@@ -34,6 +34,11 @@ const DESCRIPTION_LIMIT: usize = 250;
 pub(super) const DESCRIPTION_BUDGET: i64 = 5000;
 /// The most characters for the descriptions of the skills that the model may start by itself.
 pub(super) const MODEL_INVOCABLE_BUDGET: i64 = 3000;
+/// The most bytes that one playbook makes an agent read: the playbook, and the skills and principles that it requires.
+///
+/// The largest one, `refactoring.md`, took 16,251 bytes when this limit was set. The room above it is small on
+/// purpose, so that text which every run of a playbook loads can't grow unnoticed.
+const PLAYBOOK_LIMIT: usize = 17_000;
 /// Skill names that a host already uses for a command of its own.
 const HOST_COMMANDS: [&str; 4] = ["compact", "grill-me", "plan", "swarm"];
 /// The longest body of a `SKILL.md`, in lines.
@@ -528,6 +533,7 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
     };
     for path in &paths {
         if let Some(text) = files.text(path) {
+            findings.extend(playbook_size(files, path, text));
             check_markdown(files, &skills, path, text, &mut findings);
         }
     }
@@ -628,6 +634,31 @@ fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
         ));
     }
     found
+}
+
+/// Checks how much text a playbook makes an agent read. The agent opens an optional companion only when it needs one, so
+/// that text does not count.
+fn playbook_size(files: &Files, path: &str, text: &str) -> Option<Finding> {
+    path.strip_prefix("skills/bmode/playbooks/")?;
+    let head = Head::parse(text);
+    let required = head.declared_skills().filter_map(|(entry, name)| {
+        let file = match entry.key {
+            "skills" => format!("skills/{name}/SKILL.md"),
+            "principles" => format!("{PRINCIPLES}{name}.md"),
+            _ => return None,
+        };
+        files.text(&file).map(str::len)
+    });
+    let bytes = text.len() + required.sum::<usize>();
+    (bytes > PLAYBOOK_LIMIT).then(|| {
+        size(
+            path,
+            format!(
+                "The playbook and what it requires are {bytes} bytes (limit {PLAYBOOK_LIMIT})."
+            ),
+            "Trim these files, or require fewer skills and principles.",
+        )
+    })
 }
 
 fn invocation_finding(path: &str, line: usize, problem: String, fix: String) -> Finding {
@@ -1319,6 +1350,47 @@ mod tests {
             count(&found, "skills Total") + count(&found, "skills Model"),
             0
         );
+    }
+
+    #[test]
+    fn the_playbook_limit_counts_what_the_playbook_requires() {
+        let head = "---\nskills: how\nprinciples: principle-a\noptional-companions: big\n---\n";
+        let text = |length: usize| "x".repeat(length);
+        let sizes = |playbook: usize, skill: usize, card: usize, scope: &str| {
+            let playbook = head.to_owned() + &text(playbook - head.len());
+            let files = plugin(&[
+                ("skills/bmode/playbooks/p.md", &playbook),
+                ("skills/bmode/SKILL.md", ""),
+                ("skills/how/SKILL.md", &text(skill)),
+                ("skills/big/SKILL.md", &text(PLAYBOOK_LIMIT)),
+                (
+                    "skills/bmode/references/principles/principle-a.md",
+                    &text(card),
+                ),
+            ]);
+            let skills = vec!["bmode".to_owned()];
+            let scope = Scope {
+                skills,
+                full: false,
+                playbook: scope,
+            };
+            let found = run(&files, &scope).findings;
+            let found = found.into_iter().filter(|found| found.kind == "size");
+            found.map(|found| found.problem).collect::<Vec<_>>()
+        };
+        for scope in ["", "p"] {
+            assert_eq!(sizes(5_000, 6_000, 6_000, scope), Vec::<String>::new());
+            for (playbook, skill, card) in [
+                (5_001, 6_000, 6_000),
+                (5_000, 6_001, 6_000),
+                (5_000, 6_000, 6_001),
+            ] {
+                assert_only(
+                    &sizes(playbook, skill, card, scope),
+                    "requires are 17001 bytes (limit 17000)",
+                );
+            }
+        }
     }
 
     #[test]

@@ -38,16 +38,14 @@ bash scripts/verify.sh
 
 By default the script runs one check per core at the same time, up to 12. To set another number, pass `--jobs <n>`. Compiled Python goes to a temporary folder that the script removes when it ends.
 
-These limits fail a check when text that an agent loads grows too much:
+`byte-stack audit` limits the text that an agent loads, and the checks fail when byte-stack goes over a limit. Each limit is a constant in `crates/byte-stack-cli/src/audit/checks.rs`:
 
-| Limit | Value | Where it is set |
-| --- | --- | --- |
-| One skill description | 250 characters | `DESCRIPTION_LIMIT` |
-| All byte-stack descriptions | 5,000 characters | `BYTE_STACK_BUDGET` |
-| byte-stack descriptions that a model can start | 3,000 characters | `BYTE_STACK_MODEL_BUDGET` |
-| One bmode playbook with the skills and principles that it requires | 17,000 bytes | `EXPAND_LIMIT` |
-
-The constants are in `tests/test_byte_stack_routing.py`. `byte-stack audit` has its own copy of the first three in `crates/byte-stack-cli/src/audit/checks.rs`.
+| Text | Constant |
+| --- | --- |
+| One skill description | `DESCRIPTION_LIMIT` |
+| All skill descriptions | `DESCRIPTION_BUDGET` |
+| The descriptions of skills that a model can start | `MODEL_INVOCABLE_BUDGET` |
+| One bmode playbook with the skills and principles that it requires | `PLAYBOOK_LIMIT` |
 
 The checks need Rust 1.89 or later with `rustfmt` and `clippy`, and Python 3, Git and `rg`. To run only the Rust checks:
 
