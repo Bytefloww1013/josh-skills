@@ -1,0 +1,32 @@
+usage: extract-assets [--bmode DIR] inventory [--cwd DIR] [--max-files N] [--max-bytes N] [--pretty]
+       extract-assets [--bmode DIR] write (--candidates FILE | --stdin) [--dry-run] [--approve ID]... [--update ID]...
+                      [--force ID]... [--override-bundled ID]... [--allow-duplicate ID]... [--json] [--cwd DIR]
+       extract-assets schema
+
+Finds what a repository says about how to work in it, and writes the approved parts as .byte-stack/ assets.
+
+  inventory  print the tracked files that hold rules, commands and scripts, and the .byte-stack/ catalogs, as JSON
+  write      check, compare, preview and write the candidates of a JSON file
+  schema     print the JSON Schema of a candidates file
+
+  --bmode DIR            the installed bmode skill (default: the one this program belongs to)
+  --cwd DIR              a folder in the target Git worktree (default: the current folder)
+  --max-files N          read at most N files (default: 100)
+  --max-bytes N          read at most N bytes (default: 262144)
+  --pretty               indent the inventory
+  --candidates FILE      read the candidates from a file
+  --stdin                read the candidates from standard input
+  --dry-run              show the verdicts and diffs, and write nothing
+  --approve ID           write this candidate; an ID is <kind>/<key>
+  --update ID            replace a captured playbook or workflow that nobody edited by hand
+  --force ID             replace any existing file
+  --override-bundled ID  write a file that replaces a bundled asset
+  --allow-duplicate ID   write a candidate that restates a steering file or duplicates an asset
+  --json                 print the result as JSON
+
+Secrets, home paths and the paths of the repository and the bmode skill are redacted in every output. A message names a
+file or a field only when its name is a plain label.
+
+Exit codes: 0 when everything was done, 1 for candidates that break a rule, 2 for a wrong argument or a place that can't
+be used, 3 when a candidate conflicts with a file, a steering file or another asset. A conflict writes nothing for that
+candidate.

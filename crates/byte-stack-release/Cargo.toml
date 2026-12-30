@@ -1,0 +1,26 @@
+[package]
+name = "byte-stack-release"
+version = "0.1.0"
+description = "Release tools of the josh-skills repository. The plugin does not ship them."
+readme = "README.md"
+keywords = ["byte-stack", "cli"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "byte-stack-changelog"
+path = "src/main.rs"
+
+[dependencies]
+byte-stack-core = { path = "../byte-stack-core", version = "0.1.0" }
+serde_json.workspace = true
+
+[dev-dependencies]
+byte-stack-core = { path = "../byte-stack-core", features = ["test-util"] }
+
+[lints]
+workspace = true

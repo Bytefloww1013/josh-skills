@@ -1,0 +1,15 @@
+usage: byte-stack fill-brief <template> [--values FILE] [--set KEY=VALUE ...] [--out FILE]
+       byte-stack fill-brief --keys <template>
+
+Fills a delegate brief from its template, prints it, and writes it to --out (default RUN_DIR/brief.md).
+
+A template is a .md file in the bmode skill's references/briefs/ other than shared-rules.md. A repository can replace one in
+.byte-stack/references/briefs/. --keys lists what each placeholder of a template takes.
+
+The tool fills BASE_SHA, START, EXPECTED_HEAD, CARRY_DIR and READ_CAP when they are not given, and REPO_ROOT for each
+template but reviewer. It puts the shared rules into SHARED_RULES. It finds PLAYBOOK from the working folder and puts its
+text, with the skills and principles that it names, into PLAYBOOK_TEXT. FINDINGS takes the path of the quote-checked
+findings, or their JSON, and keeps only the index, doc and code of each finding.
+
+Exit codes: 0 when the brief is written, 1 for a placeholder without a value, a value without a placeholder or an unknown
+playbook, 2 for a wrong argument or a file that can't be used.

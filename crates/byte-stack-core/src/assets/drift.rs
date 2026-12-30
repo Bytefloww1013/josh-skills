@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -14,7 +14,9 @@ use super::installs::{
 };
 use super::markdown::KINDS;
 use super::pins::{PinScan, scan_paths};
-use crate::fs_safe::{AssetError, read_bounded, resolve_lenient, sha256_file, write_json_atomic};
+use crate::fs_safe::{
+    AssetError, absolute, read_bounded, resolve_lenient, sha256_file, write_json_atomic,
+};
 use crate::rx::strip;
 use crate::safety::{FixedError, RegistryError};
 
@@ -520,20 +522,6 @@ pub fn record_manifest(hosts: &Hosts, request: &RecordRequest<'_>) -> Result<Rec
     let out = cwd.join(request.out);
     write_json_atomic(&out, &manifest.to_json())?;
     Ok(Recorded::Written(out, Box::new(manifest)))
-}
-
-/// Makes a path absolute and removes `.` and `..`, without looking at the disk.
-fn absolute(path: &Path) -> PathBuf {
-    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut out = PathBuf::new();
-    for part in whole.components() {
-        if part == Component::ParentDir {
-            out.pop();
-        } else {
-            out.push(part);
-        }
-    }
-    out
 }
 
 /// Writes a time as `2026-01-02T03:04:05Z`.

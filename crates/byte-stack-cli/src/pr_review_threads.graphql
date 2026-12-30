@@ -1,0 +1,33 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number url state isDraft headRefOid reviewDecision mergeable mergeStateStatus
+      commits(last: 1) { nodes { commit { committedDate statusCheckRollup {
+        contexts(first: 100) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion databaseId
+              checkSuite { app { slug } workflowRun { databaseId event workflow { id } } }
+            }
+            ... on StatusContext { context state }
+          }
+        }
+      } } } }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { author { login } state body url submittedAt commit { oid } }
+      }
+      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state url author { login } } }
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 1) { nodes { author { login } body url } }
+        }
+      }
+      comments(last: 50) { pageInfo { hasPreviousPage } nodes { author { login } body url createdAt } }
+    }
+  }
+}

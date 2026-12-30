@@ -1,0 +1,26 @@
+usage: byte-stack check-claims [--repo DIR] [--title TEXT] [--claims FILE] [--verdicts FILE] [--budget SECONDS] [--json] BODY
+       byte-stack check-claims --judgements [--title TEXT] [--claims FILE] BODY
+
+Checks the claims file of an issue, PR or comment body before it is posted.
+
+BODY is the body file. Its claims file is BODY.claims unless --claims names another one. The claims-refuter report for its
+JUDGEMENT lines is BODY.refuter.md unless --verdicts names another one. Each line is one claim. Blank lines are skipped:
+
+  CLAIM <text> || CHECK <command>    the command runs in the checkout and must exit with 0
+  QUOTE <path>:<line> || TEXT <text> the text is in that file of the repository word for word, starting on that line
+  JUDGEMENT <text>                   no command proves it, so an upheld claims-refuter verdict must match it
+  PROPOSED <token>                   one URL, advisory or version that is a target and not a fact. A path:line, a commit SHA
+                                     and a #N need a CHECK or a QUOTE
+  NO CLAIMS                          alone in the file: the post holds no token that needs a claim
+
+A CHECK is a read-only command in one of the allowed forms, such as git grep, rg or gh api. It can't search the body, the
+claims file or the refuter report, and git merge-base --is-ancestor needs two different commits. When one CHECK has no
+allowed form, none of them runs. A CHECK runs without a shell, from the top of the checkout, with a time limit
+(CLAIMS_CHECK_TIMEOUT seconds, default 30) and a limit for all of them together (--budget, default 240).
+
+Every URL, #N, advisory id, version, commit SHA and path:line in the title or body must be on a claim line as the same
+whole token. --judgements prints the JUDGEMENT lines with the digests that the verdicts must carry, as JSON. A failure names
+the claim's line, kind and form, never its text, its command or the output.
+
+Exit codes: 0 when each claim passes and the text is covered, 1 when not, 2 for a wrong argument or a file that can't be
+read.

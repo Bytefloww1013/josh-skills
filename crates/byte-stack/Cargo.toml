@@ -1,0 +1,21 @@
+[package]
+name = "byte-stack"
+version = "0.1.0"
+description = "The byte-stack programs that the plugin ships."
+readme = "README.md"
+keywords = ["byte-stack", "cli"]
+categories = ["development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "byte-stack"
+
+[dependencies]
+byte-stack-cli = { path = "../byte-stack-cli", version = "0.1.0" }
+
+[lints]
+workspace = true

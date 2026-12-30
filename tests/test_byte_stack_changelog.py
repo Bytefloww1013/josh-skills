@@ -1,12 +1,11 @@
 """Run from any directory with python3 tests/test_byte_stack_changelog.py.
 
 Covers plugins/byte-stack/CHANGELOG.md format rules (including synthetic negative cases) and
-plugins/byte-stack/scripts/update_changelog.py (new entries, prepending, idempotency, combined
+byte-stack-changelog, the program in crates/byte-stack-release (new entries, prepending, idempotency, combined
 bullets, version ordering, skipping non-byte-stack and unmerged PRs, refusing an 11th bullet,
 offline and fake-gh modes, and fixed-text boundary validation). Never touches the network.
 """
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -15,23 +14,30 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "plugins/byte-stack/CHANGELOG.md"
-SCRIPT = ROOT / "plugins/byte-stack/scripts/update_changelog.py"
+RELEASE_SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
 BS_FILE = "plugins/byte-stack/README.md"
 
 
-def load_script():
+def load_release():
     sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("update_changelog_under_test", SCRIPT)
+    spec = importlib.util.spec_from_file_location("byte_stack_release_for_changelog", RELEASE_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-updater = load_script()
+release = load_release()
+
+
+def entries(path):
+    """Return the (version, bullet lines) pairs of the changelog at path."""
+    sections = release.changelog_sections(path.read_bytes())
+    assert sections is not None, "the changelog is not valid"
+    return [(section["version"], [bullet["line"] for bullet in section["bullets"]]) for section in sections]
+
 
 FAKE_GH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_CALLS"
@@ -46,10 +52,10 @@ cat "$FAKE_PR"
 class RealChangelogFormatTests(unittest.TestCase):
     def test_real_changelog_follows_format_and_has_1_0_0_entry(self):
         self.assertTrue(CHANGELOG.is_file(), f"missing {CHANGELOG}")
-        _, sections = updater.parse_changelog(CHANGELOG.read_text(encoding="utf-8"))
-        self.assertIn("1.0.0", [version for version, _ in sections])
+        sections = release.changelog_sections(CHANGELOG.read_bytes())
+        first = [section for section in sections if section["version"] == "1.0.0"]
         for pr_num in (98, 99, 109, 110):
-            self.assertEqual(updater.find_recorded_pr(sections, pr_num), "1.0.0")
+            self.assertTrue(release.records(first, pr_num))
 
 
 class UpdateChangelogScriptTests(unittest.TestCase):
@@ -74,7 +80,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
         self.env.pop("FAKE_FAIL", None)
 
     def run_script(self, *args, changelog=None, env=None):
-        argv = [sys.executable, "-I", str(SCRIPT), *args]
+        argv = [release.updater(), *args]
         if changelog is not False:
             argv.extend(["--changelog", str(changelog or self.changelog)])
         return subprocess.run(argv, env=env or self.env, capture_output=True, text=True, timeout=30)
@@ -101,7 +107,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
             res = self.run_offline(pr, version, title, files=files)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-        _, sections = updater.parse_changelog(self.changelog.read_text(encoding="utf-8"))
+        sections = entries(self.changelog)
         self.assertEqual([v for v, _ in sections], ["1.1.0", "1.0.0"])
         self.assertEqual(sections[0][1], ["- Strip author context from implementor briefs. <!-- #12 -->"])
         self.assertEqual(
@@ -135,7 +141,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
                 res = self.run_offline(pr_num, "1.0.0", title, changelog=path)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 text = path.read_text(encoding="utf-8")
-                updater.parse_changelog(text)
+                entries(path)
                 self.assertIn(f"- {expected} <!-- #{pr_num} -->", text)
 
     def test_idempotency_and_file_mode_preservation(self):
@@ -211,7 +217,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
         for pr_num, version in ((11, "1.0.0"), (12, "1.1.0")):
             res = self.run_offline(pr_num, version, f"feat(byte-stack): add item {pr_num}")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            updater.parse_changelog(self.changelog.read_text(encoding="utf-8"))
+            entries(self.changelog)
 
     def test_combined_pr_comment_matches_whole_numbers_only(self):
         self.changelog.write_text(
@@ -221,7 +227,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
         res = self.run_offline(1, "1.0.0", "feat(byte-stack): add item 1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("Added", res.stdout)
-        _, sections = updater.parse_changelog(self.changelog.read_text(encoding="utf-8"))
+        sections = entries(self.changelog)
         self.assertEqual(
             sections[0][1],
             [
@@ -243,7 +249,7 @@ class UpdateChangelogScriptTests(unittest.TestCase):
     def test_online_mode_uses_gh_pr_view_and_handles_skip_and_errors(self):
         self.write_fake_pr(
             "feat(byte-stack): add changelog automation",
-            ["plugins/byte-stack/scripts/update_changelog.py", "tests/test_byte_stack_changelog.py"],
+            ["plugins/byte-stack/README.md", "tests/test_byte_stack_changelog.py"],
         )
         res = self.run_script("106", "1.1.0", "--repo", "Bytefloww1013/josh-skills")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -384,18 +390,12 @@ class UpdateChangelogScriptTests(unittest.TestCase):
     def test_unreadable_undecodable_and_unwritable_changelog_print_fixed_text(self):
         sentinel = "SECRET_LEAK_TOKEN"
 
-        fake_path = self.tmp / f"patched-{sentinel}" / "CHANGELOG.md"
-        perm_err = PermissionError(13, "Permission denied", str(fake_path))
-        stderr_buf = io.StringIO()
-        with mock.patch.object(Path, "read_text", side_effect=perm_err), \
-             mock.patch.object(sys, "stderr", stderr_buf):
-            with self.assertRaises(SystemExit) as ctx:
-                updater.main([
-                    "1", "1.0.0", "--title", "feat: add x", "--files", BS_FILE, "--changelog", str(fake_path),
-                ])
-        self.assertEqual(ctx.exception.code, 2)
-        self.assertIn("could not read --changelog", stderr_buf.getvalue())
-        self.assertNotIn(sentinel, stderr_buf.getvalue())
+        folder = self.tmp / f"folder-{sentinel}.md"
+        folder.mkdir()
+        folder_res = self.run_offline(1, "1.0.0", "feat: add x", changelog=folder)
+        self.assertEqual(folder_res.returncode, 2)
+        self.assertIn("could not read --changelog", folder_res.stderr)
+        self.assertNotIn(sentinel, folder_res.stdout + folder_res.stderr)
 
         bad_utf8 = self.tmp / f"utf8-{sentinel}.md"
         bad_utf8.write_bytes(b"\xff\xfe")

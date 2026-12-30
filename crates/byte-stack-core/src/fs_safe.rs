@@ -240,6 +240,23 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<(Vec<u8>, bool), AssetErr
     Ok((content, more))
 }
 
+/// Makes a path absolute and removes `.` and `..` like Python's `os.path.abspath`, without looking at the disk.
+///
+/// A symlink stays in the path. Use [`resolve_lenient`] to follow it.
+#[must_use]
+pub fn absolute(path: &Path) -> PathBuf {
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for part in whole.components() {
+        if part == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
+}
+
 /// Resolves symlinks and `..` like Python's `Path.resolve()`: parts that do not exist stay as they are.
 #[must_use]
 pub fn resolve_lenient(path: &Path) -> PathBuf {

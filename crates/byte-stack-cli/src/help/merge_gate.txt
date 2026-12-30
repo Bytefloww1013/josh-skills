@@ -1,0 +1,26 @@
+usage: byte-stack merge-gate <PR URL or number> [--repo OWNER/NAME] [--manifest FILE] [--scan PATH ...] [--project DIR]
+                             [--method squash|merge|rebase] [--allow-repo-check] [--json]
+
+Checks a pull request right before its merge, after every review fix and wait. It reads the PR from GitHub, checks the
+installed plugin, the watched files and the scanned paths for drift, and reads the PR again. The second read catches what
+changed in between. The gate never merges and changes nothing. It prints:
+
+- each review on the head commit and each comment since it, to read in full, and each unresolved thread
+- what changed in the plugin or the files, with the steps to recover
+- what blocks the merge, or the head commit that passed and a merge command that is locked to it
+- what no program can judge, for you to confirm
+
+  --manifest FILE      the manifest that `assets record` wrote at the start of the run
+  --scan PATH          paths to search for pinned plugin cache paths (default: the manifest's folder)
+  --project DIR        the Claude Code project that selects the install
+  --method METHOD      the merge method in the printed command (default: squash)
+  --allow-repo-check   also run the repository's own check and add its blockers
+
+A repository can have its own check: one executable file .byte-stack/scripts/pr_review_status with any extension. Without
+--allow-repo-check, the gate only says that it found the file. The check starts in the repository's root and reads
+{"schema_version": 1, "pr": <number>, "repo": "<owner>/<name>", "head": "<sha>"} from standard input. It prints
+{"schema_version": 1, "head": "<the same sha>", "blockers": ["<text>"]}. It can add a blocker and never remove one.
+
+Exit codes: 0 when each check passes, 1 when something blocks the merge, 2 when a check could not run. Then the result is
+unknown, so don't merge. A gh call stops after 60 seconds, the drift check and the repository's own check after 120.
+BYTE_STACK_GH_TIMEOUT, BYTE_STACK_DRIFT_TIMEOUT and BYTE_STACK_REPO_CHECK_TIMEOUT change these limits.
