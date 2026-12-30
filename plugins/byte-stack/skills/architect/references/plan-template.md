@@ -65,7 +65,7 @@ The plan must stand on its own. An arch-skills reviewer reads it with no other c
 
 ## Selection
 
-*Only in `final-plan.md`, filled in by the orchestrator in Phase 5 as [review-and-pick.md](review-and-pick.md) says: which plan won and the one reason that decided it, both plans' review counts, each finding fixed in the revision, each element taken over from the losing plan, and the review's fitness functions.*
+*Only in `final-plan.md`, filled in by the orchestrator in Phase 5 as [review-and-pick.md](review-and-pick.md) says: which plan won and the one reason that decided it, both plans' review counts, each finding fixed in the revision, each element taken over from the losing plan, and the review's fitness functions. When arch-skills was unavailable and you compared the plans yourself (Fallback 2), record both plans' red-flag and boundary-crossing counts in place of the review details.*
 
 ## Next implementation step
 

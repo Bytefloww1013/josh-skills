@@ -26,7 +26,7 @@ Ask once for a missing input. Before reading or touching the target clone, check
 
 ## Pick issues
 
-With an explicit list, keep those issues and put them in dependency order. With `N`, pick the next `N` open issues.
+With an explicit list, keep those issues and sort them as step 2 below says. With `N`, pick the next `N` open issues.
 
 If the home repo (`Bytefloww1013/home-repo`) has `scripts/next_issues.py`, run it with `--help` first. Then use it to pick and order the issues.
 
@@ -37,7 +37,12 @@ gh issue list --repo <owner/name> --state open --limit 100 --json number,labels,
 	--jq '.[] | "#\(.number) labels:\([.labels[].name] | join(",")) deps:\([.body | scan("(?i)(?:depends on|blocked by) #([0-9]+)") | .[0]] | join(","))"'
 ```
 
-Drop each issue labelled `needs-info`, `needs-triage`, `wontfix`, or `ready-for-human`. Drop an issue when one of its `deps` is still open and not earlier in the queue. Put each remaining issue after the issues it depends on, then order by issue number.
+Build the queue from that list in this order:
+
+1. Drop each issue labelled `needs-info`, `needs-triage`, `wontfix`, or `ready-for-human`.
+2. Sort the remaining issues so that each one comes after every issue in its `deps`. Use the issue number only to order issues that don't depend on each other.
+3. Drop each issue with an open dependency that is not earlier in the sorted order, such as a dropped issue or a dependency cycle. Repeat until no issue drops out.
+4. Keep the first `N` issues.
 
 ## Keep one ledger
 
@@ -55,7 +60,7 @@ For each issue in the queue:
 
 1. Run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> check --manifest <run dir>/manifest.json --project <session project dir>`. Follow `bmode`'s `playbooks/autopilot-full.md` drift steps: on exit 1, stop, re-read the changed files from the new root (when superseded or orphaned), then record and resolve again with the new root's own `byte-stack assets` before continuing. On exit 2, stop and report.
 2. Fetch the target clone. Take the base SHA with `git rev-parse origin/<default branch>`.
-3. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path, issue, base SHA, and worktree. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
+3. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path or `none`, `bmode` directory, issue, base SHA, and worktree. If you save the filled brief, save it outside the run dir, because it names the `bmode` directory and the drift check scans the run dir. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
 4. Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.
 5. Read only the child's last line. It must match one of the two result forms in the brief.
 6. If the line matches neither form, find the PR by its branch with `gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid --jq '.[] | select(.headRefName | test("-issue<N>-"))'`. If you find one PR, read its checks with `pull_request_read` or `gh pr checks`, then go on with its URL, head SHA, and check state. If you find none, stop the queue.
@@ -72,7 +77,7 @@ Merge a PR only when all of these are true:
 
 - The user approved merges for this queue.
 - Every required check passes on the head SHA the child returned.
-- Every finding from the child's reviews and the PR's reviews has a disposition, no escalation stop applies, and any fix pass that changed runtime behavior or test expectations has a fresh review, per `bmode`'s `playbooks/autopilot-full.md` steps 6 through 8. If a stop applies, leave the PR open and ask the user.
+- The child returned the `PR` line with no `open` finding. The child checks `bmode`'s `playbooks/autopilot-full.md` steps 6 through 8 itself, as [references/child-brief.md](references/child-brief.md) says. It returns `BLOCKED` when an escalation stop applies or a fresh review doesn't pass. If you found the PR yourself in step 6 of the loop, nothing shows that those checks passed. Leave the PR open and ask the user.
 - Right before the merge call, run from the target clone, `sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <run dir>/manifest.json --project <session project dir> > <gate dir>/pr<N>-gate.log` exits 0, and the head commit it prints is the one the child returned. `<gate dir>` is a folder outside the run dir, such as `<run dir>-gates`. Make it before the first gate. The drift check scans the run dir, and a saved gate there that names a plugin cache path blocks the next merge.
 
 On exit 0, read the whole file, confirm the points it lists, and check the printed head. If it is not the head the child returned, don't merge. Stop the queue and report.
@@ -87,7 +92,7 @@ The coordinator owns the count of fix attempts, at most two per PR. A fix attemp
 
 If the merge gate exits 1 and `<gate dir>/pr<N>-gate.log` lists only `checks still running` as blocked, don't start a fix child. Wait as step 8 says and rerun the gate. If GitHub `has not worked out yet` whether the PR merges cleanly, wait a few seconds and rerun the gate first.
 
-Start a fix child only for failed checks, a merge conflict, a change request, or unresolved review threads. Give it the same brief plus the PR URL, the head SHA, the attempt number, and the path of the blockers file. The blockers file is `<gate dir>/pr<N>-gate.log`, or the failed check names for a red check. After the fix child ends, go back to step 5 of the loop.
+Start a fix child only for failed checks, a merge conflict, a change request, or unresolved review threads. Give it the same brief plus the PR URL, the head SHA, the attempt number, and the path of the blockers file. If the merge gate blocked the PR, the blockers file is `<gate dir>/pr<N>-gate.log`. If a check failed before the gate ran on this head, write the failed check names, one per line, to `<gate dir>/pr<N>-blockers.txt` and give that path. After the fix child ends, go back to step 5 of the loop.
 
 ## Stop the queue
 
@@ -105,7 +110,7 @@ You are running under T3 (T3 Code) when `orchestrator_capabilities` and `delegat
 
 - Call `orchestrator_capabilities` once before the first child.
 - Check `t3_project_list` for the target clone. If it is missing and `t3_project_create` is available, register the target clone first. Then start each child with `delegate_task`, `target.projectId` set to that project, and `isolation: "worktree"`. In the brief, tell the child to switch to the issue branch from `<base SHA>`, and on a fix attempt to check out the PR detached (`gh pr checkout <URL> --detach`) and push with `git push origin HEAD:<head branch>`.
-- If the target clone can't be registered as a T3 project, create `<clone>-wt/issue<N>` with `node <home>/scripts/new-worktree.ts --repo <clone> --branch <branch> --title "<title>"` (or `git worktree add <clone>-wt/issue<N> -b <branch> <base SHA>`) and run `delegate_task` with `isolation: "shared"` scoped to that path. That exception overrides T3's same-repo worktree rule when targeting an external repo.
+- If the target clone can't be registered as a T3 project, create a detached worktree with `git -C <clone> worktree add --detach <clone>-wt/issue<N> <base SHA>` and run `delegate_task` with `isolation: "shared"` scoped to that path. The child reads the issue, names the branch, and creates it there. That exception overrides T3's same-repo worktree rule when targeting an external repo.
 - Pick the child's model from the home repo's `docs/agents/sub-agent-choice.md`. A child is an implementor. Follow `sub-agent-choice.md`'s critical rule: a job is critical when it is important or its issue is labelled `one-way-door`, and non-critical otherwise.
 - Follow the child's `next`. Don't poll a child with `task_status`, sleep, watchers, or scheduled wakeups.
 - A T3 child doesn't watch PRs, so it may return `checks and reviews pending`. Call `watch_pull_request` on the PR and end the turn. When it wakes you, read the checks with `pull_request_read`.
