@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.6
+
+- Resolve 13 audit findings in handoff, review, PR, and issue skills (#241). <!-- #262 -->
+
 ## 1.10.5
 
 - Find uname and readlink when PATH lacks system folders (#258). <!-- #260 -->
