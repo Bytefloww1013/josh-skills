@@ -42,17 +42,17 @@ Style rules:
 
 ## 2. Check it before committing
 
-The handoff must be accurate and actionable. Check it against the repo, not memory, and fix the file until every check passes:
-- The branch and sha in the title match `git rev-parse --abbrev-ref HEAD` and `git rev-parse --short HEAD`.
-- Every path it names exists (`test -e <path>`), unless it says the file is to be created.
-- The "Uncommitted" files match `git status --short`, apart from the handoff itself.
+The handoff must be accurate and actionable. `<root>` is the folder that holds `handoff/`, as an absolute path, because the shell may be in another folder. Check the handoff against the repo, not memory, and fix the file until every check passes:
+- The branch and sha in the title match `git -C "<root>" rev-parse --abbrev-ref HEAD` and `git -C "<root>" rev-parse --short HEAD`.
+- Every path it names exists (`test -e "<root>/<path>"`), unless it says the file is to be created.
+- The "Uncommitted" files match `git -C "<root>" status --short`, apart from the handoff itself.
 - Step 1 of "Next" can be started without the transcript: a file and what to change there, or the exact command to run.
 - Anything unverified, failing or still open is listed under "Watch out", not hidden.
-- It is under 30 lines and 2,500 characters (`wc -lc <file>`). Cut detail the repo already holds before cutting facts.
+- It is under 30 lines and 2,500 characters (`wc -lc "<root>/handoff/<file>"`). Cut detail the repo already holds before cutting facts.
 
 ## 3. Commit only that file
 
-Commit only after the check passes. In a git repo, commit the handoff alone, leaving the user's other staged or unstaged changes untouched. `<root>` is the folder that holds `handoff/`, as an absolute path, because the shell may be in another folder:
+Commit only after the check passes. In a git repo, commit the handoff alone, leaving the user's other staged or unstaged changes untouched:
 
 ```bash
 git -C "<root>" add -- handoff/<file> && git -C "<root>" commit -m "docs: handoff <timestamp>" -m "Co-Authored-By: <the attribution line this session uses>" -- handoff/<file>
