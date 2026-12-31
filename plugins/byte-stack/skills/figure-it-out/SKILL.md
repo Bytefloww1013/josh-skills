@@ -11,7 +11,7 @@ When a large task matches no playbook, design one. The deliverable before any co
 ## Start
 
 1. **Load the rules you work under.** Under bmode, read bmode's `SKILL.md` if you haven't this session. Its repo rules and gates win over this skill. Outside bmode, follow the repo's AGENTS.md or CLAUDE.md.
-2. **Load each principle as you reach it.** A `principle-*` name here is a reference card of bmode. When its step comes up, run `byte-stack assets resolve references principles/<name>` and read the file. In a selective install without bmode, disclose the missing cards and proceed with the principles stated here.
+2. **Load each principle as you reach it.** A `principle-*` name here is a reference card of bmode. When its step comes up, run `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/<name>` and read the file. In a selective install without bmode, disclose the missing cards and proceed with the principles stated here.
 3. **Open a todolist** with the phases below as items.
 4. **Make the log.** Create `decision-log.md` in the run's working folder: the repo's git-ignored `tmp/` when it has one, otherwise the session scratchpad. Under bmode with a feature plan, the log lives in the plan's `## Decisions` instead.
 

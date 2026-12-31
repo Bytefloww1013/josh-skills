@@ -23,17 +23,17 @@ Parse `$ARGUMENTS` for `--in <path>`, `--out <path>`, `--deep`, `--noguard`, and
 
 **Depth Mode:**
 * **Lossless Mode (default):** Preserve exact original scope and requirements. Invent zero new requirements.
-* **Deep Mode (`--deep`):** Run the 4-Point Depth Audit (Step 3) before rewriting. Make the task **deeper, not bigger** by raising rigor, raw inputs, exact methods/tools, and external verification without adding unrelated scope.
+* **Deep Mode (`--deep`, or a rejected draft that Section 6 switches to it):** Run the 4-Point Depth Audit (Step 3) before rewriting. Make the task **deeper, not bigger** by raising rigor, raw inputs, exact methods/tools, and external verification without adding unrelated scope.
 
 **Draft Guard Mode:**
-* **Guarded (default):** Present the sharpened draft (and the 4-Point Depth Audit if `--deep` is set) in chat first. Do not write any output files until the user accepts.
+* **Guarded (default):** Present the sharpened draft (and the 4-Point Depth Audit in Deep Mode) in chat first. Do not write any output files until the user accepts.
 * **Unguarded (`--noguard`):** Skip the draft review. Execute the selected output mode immediately.
 
 **I/O Guardrails:**
 * Stop and report an error when `--in` points to a missing file.
 * Stop and ask for confirmation when the output path matches the `--in` path.
-* Keep existing YAML frontmatter (`---`) intact unless the user asks to edit it.
-* Write zero commentary or audit notes to output files. In file modes, write only the sharpened prompt to disk and print the 1-line summary (plus the 4-Point Depth Audit if `--deep` is set) in chat.
+* Keep existing YAML frontmatter (`---`) intact unless the user asks to edit it. The one exception is the `description` of a skill file, where Section 4 places Leading Words.
+* Write zero commentary or audit notes to output files. In file modes, write only the sharpened prompt to disk and print the 1-line summary (plus the 4-Point Depth Audit in Deep Mode) in chat.
 
 ## 2. Load Reference Rules and Check the Repo Glossary
 
@@ -49,9 +49,9 @@ Parse `$ARGUMENTS` for `--in <path>`, `--out <path>`, `--deep`, `--noguard`, and
    * **If the user provides an alternate path:** Read that glossary and apply its terms before finalizing.
    * **If the user accepts creation:** Create `GLOSSARY.md` at the repo or project root using the starter format in `references/leading-words.md`, pre-filled with the key terms from the current prompt.
 
-## 3. Run the 4-Point Depth Audit (`--deep` Only)
+## 3. Run the 4-Point Depth Audit (Deep Mode)
 
-Skip this step in Lossless Mode. When `--deep` is active, complete these four points **before** rewriting the prompt:
+Skip this step in Lossless Mode. In Deep Mode, complete these four points **before** rewriting the prompt:
 
 1. **Expert Gap:** State what a top professional in this field would do here that the prompt does not ask for.
 2. **Rawest Material:** Name the rawest primary material they would start from instead of pre-digested summaries.
@@ -69,7 +69,7 @@ Apply these steps in strict order:
 3. **Filter low-value words.** Apply the word-removal matrix in section 2. It treats a hedge in an instruction differently from a hedge in quoted source data.
 4. **Apply ASD-STE100 grammar to instructions.** Apply the sentence limits, active voice, and exact verbs in section 3.
 5. **Apply Leading Words (`Leitwörter`), Depth Findings, and Glossary Consistency.**
-   * In `--deep` mode, rewrite the prompt to explicitly require the Expert Gap rigor, Rawest Material, Specific Methods/Tools, and External Verification from Step 3.
+   * In Deep Mode, rewrite the prompt to explicitly require the Expert Gap rigor, Rawest Material, Specific Methods/Tools, and External Verification from Step 3.
    * Replace verbose behavioral explanations with concise, high-signal terms native to the prompt's domain.
    * Treat the terms in `references/leading-words.md` as **illustrative examples only**, not a closed list. Draw freely from established literature in the relevant field (systems design, security, UX, finance, DevOps, education) and from `GLOSSARY.md`.
    * Apply section 4 of the matrix to Technical Names, buzzwords, and overloaded terms.
@@ -85,7 +85,7 @@ Confirm every item before presenting the draft or writing the final output:
 
 * Every original requirement, edge case, negation, and threshold remains intact.
 * **In Lossless Mode:** Zero new requirements, assumptions, or facts were invented.
-* **In Deep Mode (`--deep`):** Every added requirement traces directly to the 4-Point Depth Audit, and task scope stayed focused ("deeper, not bigger").
+* **In Deep Mode:** Every added requirement traces directly to the 4-Point Depth Audit, and task scope stayed focused ("deeper, not bigger").
 * Every Leading Word accurately matches the intent of the prose it replaced.
 * Every applicable term aligns with `GLOSSARY.md` (when present) and stays consistent across the prompt.
 * Every instructional sentence uses active voice and stays concise.
@@ -94,7 +94,7 @@ Confirm every item before presenting the draft or writing the final output:
 
 Unless `--noguard` is present, stop before finalizing output and present the draft in chat:
 
-1. If `--deep` is active, display the 4-Point Depth Audit first.
+1. In Deep Mode, display the 4-Point Depth Audit first.
 2. Show the proposed sharpened prompt in a Markdown block.
 3. Add a brief summary listing the word count change, Leading Words applied, and `GLOSSARY.md` status (terms reused, or missing-glossary prompt).
 4. Ask the user to **accept**, **refine**, or **reject** the draft.
@@ -102,4 +102,4 @@ Unless `--noguard` is present, stop before finalizing output and present the dra
 **Handle the user's response:**
 * **Accept:** Execute the selected output mode (`chat`, `--in`, or `--out`). Create `GLOSSARY.md` if the user agreed to it.
 * **Refine:** Apply the user's adjustments (including any alternate glossary path or audit edits), re-run Step 5 verification, and present the updated draft or finalize if approved.
-* **Reject / Deny:** Do not make minor wording tweaks. Select a **new angle of attack** (for example: escalate to the 4-Point Depth Audit when the prompt feels shallow, step back from `--deep` to Lossless Mode if it became too prescriptive, replace abstract Leading Words with explicit step-by-step rules, or change structure from checklist to constraint spec) and present a fresh draft. Repeat until accepted.
+* **Reject / Deny:** Do not make minor wording tweaks. Select a **new angle of attack** (for example: switch to Deep Mode and run the 4-Point Depth Audit when the prompt feels shallow, step back from Deep Mode to Lossless Mode if it became too prescriptive, replace abstract Leading Words with explicit step-by-step rules, or change structure from checklist to constraint spec) and present a fresh draft. Repeat until accepted.

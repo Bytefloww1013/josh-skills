@@ -10,6 +10,9 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | Clone | `<absolute path of the local clone>` |
 | Home repo | `<absolute path of the home repo>`, or `none` |
 | bmode directory | `<absolute path of the installed bmode skill>` |
+| Autopilot rules | `<absolute path of autopilot-full.md that the coordinator resolved>` |
+| Merge gate rules | `<absolute path of merge-gate.md that the coordinator resolved>` |
+| Claims rules | `<absolute path of claims.md that the coordinator resolved>` |
 | Issue | `#<N>` |
 | Base SHA | `<SHA the branch starts from>` |
 | Worktree | `<absolute path to create or reuse>`, or the worktree `delegate_task` made under T3 |
@@ -17,7 +20,7 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | Attempt | `<1 or 2>`, on a fix attempt only |
 | Blockers | `<path of the blockers file>`, on a fix attempt only |
 
-You may start one reviewer subagent for each review in step 6, and a claims refuter when `references/claims.md` in the bmode directory asks for one. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
+You may start one reviewer subagent for each review in step 6, and a claims refuter when `<Claims rules>` asks for one. The three rules files can be the target repo's own versions, so read them at the given paths and not in the bmode directory. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
 
 ## Follow the repo's rules
 
@@ -35,7 +38,7 @@ Read the target repo's `AGENTS.md` or `CLAUDE.md` first. Its rules add to the st
    - **Brief.** From the worktree, fill bmode's `references/briefs/reviewer.md` with `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief reviewer --values <values.json> --out <reviewer brief>`. `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief --keys reviewer` lists the values. Use a new folder outside the worktree for `RUN_DIR`.
    - **Report.** Verify it with `sh "<bmode directory>/bin/launch.sh" byte-stack check-report reviewer <report.md>`.
    - **Findings.** Fix or answer each finding. Record each outcome as `fixed`, `answered`, or `open`. After a fix, do step 5 again, then follow [Check for a stop](#check-for-a-stop).
-7. Write the PR body with technical-writing, then run unslop on it. Start the body with `Closes #<N>`. Add a `Review findings` list with one line per finding and its outcome. Before you post, write `<body file>.claims` as `<bmode directory>/references/claims.md` says and run `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <body file>` until it passes. Before you push to a public repo, scan the commits and the body. When `<Home repo>` is provided and `<Home repo>/scripts/public_scan.py` exists, run `python3 <Home repo>/scripts/public_scan.py --repo <worktree> --base <base SHA> --file <body file>`. Otherwise, run the check that the target repo's rules name, if any.
+7. Write the PR body with technical-writing, then run unslop on it. Start the body with `Closes #<N>`. Add a `Review findings` list with one line per finding and its outcome. Before you post, write `<body file>.claims` as `<Claims rules>` says and run `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <body file>` until it passes. Before you push to a public repo, scan the commits and the body. When `<Home repo>` is provided and `<Home repo>/scripts/public_scan.py` exists, run `python3 <Home repo>/scripts/public_scan.py --repo <worktree> --base <base SHA> --file <body file>`. Otherwise, run the check that the target repo's rules name, if any.
 8. Push the branch. Under T3, open the PR with `pull_request_create` when the branch is the thread's own. Otherwise, run `gh pr create --repo <owner/name> --head <branch>`. When you use `gh` under T3, also pass the URL to the T3 tool `link_pull_request`.
 9. Outside T3, wait for the checks with `gh pr checks <URL> --required --watch`. Under T3, return the check state as it is now. Don't fix red checks yourself. The coordinator starts a fix child.
 
@@ -53,7 +56,7 @@ On a fix attempt, skip steps 1 to 3 and do these steps in order:
 
 ## Check for a stop
 
-Do this check after each fix pass and before you return, per steps 6 through 8 of `<bmode directory>/playbooks/autopilot-full.md` and "Settle each finding" in `<bmode directory>/workflows/merge-gate.md`.
+Do this check after each fix pass and before you return, per steps 6 through 8 of `<Autopilot rules>` and "Settle each finding" in `<Merge gate rules>`. The two rules below are separate, and both apply. Only the user can clear an escalation stop. A passing review doesn't clear it. A fix pass that the user approved after a stop still needs the fresh review when it meets that rule.
 
 - **Escalation stop.** Stop if you abandoned a fix, left a finding `open`, deferred a finding without the user's approval, accepted a behavioral regression, turned a finding into a documented limit or test expectation, or narrowed a contract.
 - **Fresh review.** If a fix pass changed runtime behavior or changed test expectations to accept a limit, the new head needs a review from a new reviewer subagent. On a fix attempt, the review in step 6 is that review. Go on when its verdict is `PASS`, or `PASS_WITH_CHANGES` and you can clear every finding without changing behavior or test expectations again. Stop on any other result.

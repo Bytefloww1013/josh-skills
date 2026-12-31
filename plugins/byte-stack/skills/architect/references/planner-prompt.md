@@ -6,6 +6,7 @@ The orchestrator passes this file to each of the two planners in Phase 3. Around
 - **Your direction:** the answer your plan commits to.
 - **The direction you are not taking:** the other planner's direction, named only so you don't drift toward it.
 - **Your output path:** `plan-a.md` or `plan-b.md`, and a sketch folder or worktree if you need one.
+- **The bmode directory**, when bmode is installed.
 
 ## Your job
 
@@ -17,7 +18,7 @@ Don't read the other planner's output, even if you can reach it.
 
 ## Discipline
 
-The reviewers judge plans on these points, so apply each one. The rules stand on their own. If bmode is installed, `byte-stack assets resolve references principles/<name>` finds the reference card that a rule names.
+The reviewers judge plans on these points, so apply each one. The rules stand on their own. If you have the bmode directory, `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/<name>` finds the reference card that a rule names.
 
 - **Caller's usage first.** Write the README-style usage and two or three real call sites before the types, then derive the type sketch from them. When the two disagree, change the sketch to fit the usage, not the reverse.
 - **Data structures first.** Get the core types right and the code becomes obvious. Trace each main access pattern through the proposed structure. If the answer is "we'll add a map, index or cache later", the structure is wrong.

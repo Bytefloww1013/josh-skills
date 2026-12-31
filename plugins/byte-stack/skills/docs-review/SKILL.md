@@ -2,7 +2,7 @@
 name: docs-review
 description: "Check documentation claims against the code and report drift. Use when the user asks to review docs, or when a change may make docs stale."
 disable-model-invocation: false
-argument-hint: "pr [<PR number>] | full [<folder>] [--base <ref>] [--no-post]"
+argument-hint: "(pr [<PR number>] [--base <ref>] | full [<folder>]) [--no-post]"
 ---
 
 # Review docs

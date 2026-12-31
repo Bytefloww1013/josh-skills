@@ -79,7 +79,8 @@ An inline `--body` (or a heredoc in `--body "$(cat <<'EOF' ...)"`, or `--body-fi
 
 ## Limits
 
-- The hook sees only `gh` run directly in the Bash command (also after `cd`, an env prefix or inside `sh -c`). `gh` run from a script, `gh api` and other hosts' tools are not covered.
+- The hook sees only `gh` run directly in the Bash command (also after `cd`, an env prefix or inside `sh -c`). `gh` run from a script and other hosts' tools are not covered.
+- For `gh api`, the hook checks the title and body that a call sends to a REST endpoint for issues, pull requests, comments or reviews, and the text of a GraphQL mutation that writes a title, body or comment. It does not check a call to another REST endpoint, such as a release.
 - Coverage is a heuristic aimed at the token kinds above; a wrong prose fact passes unless it is a `JUDGEMENT` the refuter tests.
 - The hook trusts the refuter report on disk. Keep the refuter a separate delegate.
 - If the check itself breaks on a recognized post, the hook refuses that post.

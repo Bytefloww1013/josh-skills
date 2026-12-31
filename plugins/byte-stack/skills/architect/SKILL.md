@@ -54,7 +54,7 @@ The two plans must differ in their whole shape, not in details inside one shape.
 
 Start two planner subagents in one message, so they run in parallel and neither sees the other's work.
 
-- **Brief.** Give each planner [references/planner-prompt.md](references/planner-prompt.md), `brief.md`, its own direction, and its output path: `plan-a.md` or `plan-b.md`. Pass the other direction as "the direction you are not taking", so the planner commits to its own.
+- **Brief.** Give each planner [references/planner-prompt.md](references/planner-prompt.md), `brief.md`, its own direction, and its output path: `plan-a.md` or `plan-b.md`. Pass the other direction as "the direction you are not taking", so the planner commits to its own. When bmode is installed, also pass its directory.
 - Give each planner an independent brief and inherit the host selection unless a user or repository policy specifies one.
 - **Isolation.** If the planners write sketch files beyond their plan, give each its own git worktree or its own subfolder of the run folder.
 - **Shape.** Each plan follows [references/plan-template.md](references/plan-template.md). It must stand on its own as text, because the arch-skills reviewers read only the plan.
@@ -72,7 +72,7 @@ Read [references/review-and-pick.md](references/review-and-pick.md) and follow i
 2. Apply the Critical gate. A plan with a Critical finding can't win. If both plans have one, each goes back to its planner once and gets a new review.
 3. Run `arch-skills:architecture-decision-review` with both plans as the options, plus the current way or "do nothing". Give it both review reports as evidence. Save its caller summary and ADR to `decision.md`.
 
-If the arch-skills plugin is unavailable, follow the fallback in [references/review-and-pick.md](references/review-and-pick.md), and say in the reply that the pick was not reviewed by arch-skills.
+If the arch-skills plugin is unavailable, follow the fallback in [references/review-and-pick.md](references/review-and-pick.md), and say in the reply what its last step asks for.
 
 ## Phase 5: Pick and revise
 
@@ -110,7 +110,7 @@ Run this phase only when the invoker asked you to build, or when a calling skill
 
 **Implement against the plan.** `final-plan.md` is the contract.
 
-- Write the caller's usage first, then fill the sketched types and signatures with code. The scaffold can land as its own commit first, per the "scaffold first" mode of the `principle-foundational-thinking` reference card. If bmode is installed, `byte-stack assets resolve references principles/<name>` finds each card named here. Planned, scoped breakage while you fill it in is fine, per the `principle-outcome-oriented-execution` reference card.
+- Write the caller's usage first, then fill the sketched types and signatures with code. The scaffold can land as its own commit first, per the "scaffold first" mode of the `principle-foundational-thinking` reference card. If bmode is installed, `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/<name>` finds each card named here. Without bmode, name the missing cards in your reply and follow the rules as stated here. Planned, scoped breakage while you fill it in is fine, per the `principle-outcome-oriented-execution` reference card.
 - Treat a deviation from the plan as a signal to report, not friction to absorb. When a function needs a parameter the plan didn't anticipate, decide whether the plan was wrong, the requirement was missed, or the implementation is overreaching, and say which in the reply.
 
 **Scrap when the architecture is wrong.** When implementation keeps producing friction the plan can't absorb, throw the plan out. Don't bolt fixes onto a wrong design, per the `principle-redesign-from-first-principles` and `principle-fix-root-causes` reference cards.

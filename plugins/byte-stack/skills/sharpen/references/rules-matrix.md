@@ -54,4 +54,4 @@ Never alter the syntax, casing, or meaning of:
 * File paths, URLs, CLI flags, and environment variables
 * Template placeholders (`{{var}}`, `$ARGUMENTS`, `${ENV_VAR}`)
 * Regular expressions, JSON/YAML schemas, and SQL snippets
-* Existing YAML frontmatter (`---`) unless explicitly asked to rewrite it
+* Existing YAML frontmatter (`---`), unless the user asks to edit it. The one exception is the `description` of a skill file, which can take Leading Words

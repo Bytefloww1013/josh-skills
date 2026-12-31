@@ -1,4 +1,4 @@
-# Depth Audit Reference (`--deep` Mode)
+# Depth Audit Reference (Deep Mode)
 
 Use this reference when the user passes `--deep` or rejects a draft for being too shallow.
 
@@ -44,4 +44,4 @@ Define an objective check **outside both the user and the AI** that proves the o
 ## Output Placement Rule
 
 * **In Chat / Guarded Mode:** Display the 4-Point Depth Audit directly above the rewritten prompt draft so the user can inspect and challenge every upgrade before accepting.
-* **In File Modes (`--in`, `--out`):** Write **only** the clean rewritten prompt Markdown to the output file. Print the 4-Point Depth Audit in chat alongside the file confirmation.
+* **In File Modes (`--in`, `--out`):** In Guarded Mode, write the file only after the user accepts the draft. With `--noguard`, write it at once. Write **only** the clean rewritten prompt Markdown to the output file. With `--noguard`, print the 4-Point Depth Audit in chat alongside the file confirmation. In Guarded Mode, the user has already seen it above the draft.
