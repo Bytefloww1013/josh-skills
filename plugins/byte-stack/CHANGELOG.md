@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.13
+
+- Cover review, PR and queue playbooks and guards (#247). <!-- #279 -->
+
 ## 1.10.12
 
 - Fold principle skills into cards and enforce the listing budget (#245). <!-- #275 -->
