@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.16
+
+- Clear the contradictions the full audit found (#248). <!-- #285 -->
+
 ## 1.10.15
 
 - Speed up verify and add context budget gates (#247). <!-- #283 -->
