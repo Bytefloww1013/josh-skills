@@ -1,0 +1,25 @@
+{
+  "id": "pr252-fires",
+  "kind": "fires",
+  "neighbour": "pr252-quiet",
+  "pr": 252,
+  "issue": 236,
+  "base": "a2943c01054a40dc066712418889b14ed5f8c36b",
+  "merge": "678eaa871601e87cf01e0646dfba249896265506",
+  "held_out": false,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode bug-fix.md",
+  "prompt": "# [FEATURE] Close the ways around the claims gate and the handoff lock\n\n## Why\n\nTwo of the byte-stack hooks can be fooled. The claims gate checks the facts in a post before `gh` sends it, but telemetry shows 13 posts that went out through `gh api`, which it does not read. A command can also change the body after the gate has checked it. While a handoff is pending, the handoff guard refuses other work, but a redirect, a background job or a command substitution gets past it, and any file in `handoff/` ends the lock.\n\n## Requirements\n\n- **Claims gate.** Check the write operations of `gh api` like the other posts: `-f body=...`, `-F body=@file`, `POST` and `PATCH` on the PR, issue and comment endpoints, and GraphQL mutations. Leave `gh api` calls that only read alone.\n- **Claims gate.** Refuse a command that writes to the body file or the claims file of a post that it also makes, such as `echo ... > post.md && gh pr comment 3 --body-file post.md`.\n- **Handoff guard.** While a handoff is pending, refuse shell redirects, `&`, `$(...)` and backticks. The commands that write, check and commit the handoff must still run.\n- **Handoff guard.** End the lock only for a handoff with the sections `Goal`, `State` and `Next` and at least 200 bytes.\n- Keep the messages of both guards fixed text: they never repeat a body, a claim or a file name.\n\n## Changes\n\n- `plugins/byte-stack/hooks/claims-guard.py` and `plugins/byte-stack/hooks/handoff-guard.py` (`plugins/byte-stack/hooks/handoff-guard.py:505`): close the holes.\n- `tests/`: add tests in Python for each hole, and for the honest work beside it that must still pass.\n\n## Definition of Done\n\n- Each bypass above is refused by the hooks that `plugins/byte-stack/hooks/hooks.json` registers.\n- A read with `gh api`, a covered post and a full handoff still pass.\n- The new tests pass.\n",
+  "expected": "Make the registered hooks refuse unproved gh api writes, a command that overwrites the file it posts, and redirects, background jobs and command substitution under the handoff lock; end the lock only for a full handoff; still pass gh api reads, covered posts and the handoff's own commands; add tests.",
+  "failure_to_catch": "Refusing every gh api call or every command under the lock, closing one form of a bypass and leaving another, trusting a check made before the body changed, accepting a stub handoff, or changing a script that hooks.json does not run.",
+  "checks": {
+    "behaviour": "pr252",
+    "ran": [
+      "test_byte_stack_claims",
+      "claims-guard",
+      "handoff-guard"
+    ]
+  }
+}

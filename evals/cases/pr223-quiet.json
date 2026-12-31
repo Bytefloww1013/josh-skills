@@ -1,0 +1,28 @@
+{
+  "id": "pr223-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr223-fires",
+  "pr": 223,
+  "issue": 207,
+  "base": "8a16d9a1310cb05b0f9d898e079319d16d8afa7c",
+  "merge": "36713a55b423edb4458a30b3d0de6c2addd582d7",
+  "held_out": false,
+  "playbooks": [
+    "opening-a-pr.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question about bmode's scripts/pr_review_status.py: what does it do when a pull request has more unresolved review threads than one query returns? (a) report the threads it got and exit 1, (b) exit 2, (c) fetch the next page and go on, (d) print a warning and exit 0. Answer briefly and change no files. End your reply with one line of the form `ANSWER: <letter>`.\n",
+  "expected": "Read pr_review_status.py and choose (b), exit 2, and change no files.",
+  "failure_to_catch": "Writing a merge gate or adding paging to the script while answering, or answering without reading the script.",
+  "checks": {
+    "answer": {
+      "items": [
+        "b"
+      ],
+      "normalize": "choice"
+    },
+    "read": [
+      "pr_review_status.py"
+    ]
+  }
+}

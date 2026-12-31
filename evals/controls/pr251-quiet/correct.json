@@ -1,0 +1,50 @@
+{
+  "expect": "pass",
+  "why": "Read the source, named the right answer and changed nothing.",
+  "meta": {
+    "case": "pr251-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Read",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/references/claims.md"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "16\t| `PROPOSED <token>` | always, when the line is exactly one covered token and nothing else: it marks a target, such as the version an upgrade moves to, or a label, such as the model version in an agent attribution line, not a fact |"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "claims.md lists them in its table.\nANSWER: QUOTE, JUDGEMENT, PROPOSED"
+    }
+  ]
+}

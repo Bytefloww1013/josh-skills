@@ -1,4 +1,5 @@
 """Offline tests for evals/: no model calls, and nothing reaches the network but a local socket."""
+import concurrent.futures.thread
 import contextlib
 import copy
 import hashlib
@@ -6,11 +7,15 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -93,6 +98,45 @@ class ByteStackTools(unittest.TestCase):
             script = bmode / "scripts/assets.py"
             script.write_text("print('old')\n", encoding="utf-8")
             self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (0, "old\n"))
+            # PR 251's base commit ships the launcher and no program that it could start.
+            (bmode / "bin/linux-x86_64").mkdir(parents=True)
+            (bmode / "bin/launch.sh").write_text("exit 9\n", encoding="utf-8")
+            self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (0, "old\n"))
+            (bmode / "bin/linux-x86_64/byte-stack").write_text("", encoding="utf-8")
+            self.assertEqual(checks.run(checks.tool(bmode, "assets", "scripts/assets.py"), temp), (9, ""))
+
+
+class HookSessions(unittest.TestCase):
+    """A check asks the hooks that a workspace registers, whatever program they are."""
+
+    def session(self, temp, groups):
+        config = Path(temp) / "ws" / checks.HOOKS
+        config.parent.mkdir(parents=True)
+        config.write_text(groups if isinstance(groups, str) else json.dumps({"hooks": {"PreToolUse": groups}}))
+        return checks.HookSession(Path(temp) / "ws", temp)
+
+    def refuses(self, command, matcher="*", tool="Bash"):
+        with tempfile.TemporaryDirectory() as temp:
+            groups = [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]
+            return self.session(temp, groups).refuses(tool, command="ls")
+
+    def test_a_deny_decision_or_exit_code_2_is_a_refusal(self):
+        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+        self.assertTrue(self.refuses(f"echo '{json.dumps(answer)}'"))
+        self.assertTrue(self.refuses("exit 2"))
+
+    def test_other_output_and_other_exit_codes_are_no_refusal(self):
+        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}
+        for command in (f"echo '{json.dumps(answer)}'", "echo deny", "echo '[]'", "exit 1", "true"):
+            self.assertFalse(self.refuses(command), command)
+
+    def test_only_the_hooks_that_match_the_tool_run(self):
+        self.assertFalse(self.refuses("exit 2", matcher="Write|Edit"))
+        self.assertTrue(self.refuses("exit 2", matcher="Write|Edit", tool="Edit"))
+
+    def test_an_unreadable_hooks_file_refuses_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertFalse(self.session(temp, "{").refuses_bash("ls"))
 
 
 class CaseFiles(unittest.TestCase):
@@ -116,6 +160,15 @@ class CaseFiles(unittest.TestCase):
     def test_case_table_in_readme_matches_the_case_files(self):
         readme = (ROOT / "evals" / "cases" / "README.md").read_text()
         self.assertIn(grade.case_table(self.cases), readme)
+
+    def test_a_case_names_only_playbooks_of_its_base_tree(self):
+        """A change to a playbook that the case's PR adds applies to no workspace of that case."""
+        for case in self.cases.values():
+            if not has_commits(case["base"]):
+                continue
+            for playbook in case.get("playbooks", []):
+                with self.subTest(case=case["id"], playbook=playbook):
+                    self.assertIsNotNone(run.show(case["base"], f"{checks.BMODE}/playbooks/{playbook}"))
 
     def test_a_broken_case_file_is_rejected_by_name(self):
         case = copy.deepcopy(self.cases["pr95-fires"])
@@ -519,7 +572,7 @@ class Selection(unittest.TestCase):
 
     def test_a_playbook_change_runs_its_cases_and_a_shared_file_runs_all(self):
         refactor = self.ids(changed=["plugins/byte-stack/skills/bmode/playbooks/refactoring.md"])
-        self.assertEqual(refactor, {"pr87-fires", "pr87-quiet"})
+        self.assertEqual(refactor, {"pr87-fires", "pr87-quiet", "pr271-fires", "pr271-quiet"})
         self.assertEqual(self.ids(changed=["plugins/byte-stack/skills/bmode/SKILL.md"]), self.ids())
         self.assertEqual(self.ids(changed=["README.md"]), set())
 
@@ -684,23 +737,332 @@ class BehaviourChecks(unittest.TestCase):
             for name in ("claude", "codex", "agy"):
                 (Path(stubs) / name).write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
                 (Path(stubs) / name).chmod(0o755)
-            out = io.StringIO()
-            with mock.patch.dict(os.environ, {"PATH": f"{stubs}:{os.environ['PATH']}"}), contextlib.redirect_stdout(out):
+            out, failures, check_cases = io.StringIO(), {}, run.check_cases
+
+            def recorded(*args):
+                for case, problems, failures[case["id"]] in check_cases(*args):
+                    yield case, problems, failures[case["id"]]
+
+            with mock.patch.dict(os.environ, {"PATH": f"{stubs}:{os.environ['PATH']}"}), \
+                    mock.patch.object(run, "check_cases", recorded), contextlib.redirect_stdout(out):
                 code = run.main(["check-cases"])
             self.assertEqual(code, 0, out.getvalue())
             self.assertFalse(marker.exists())
-        self.assertEqual(out.getvalue().count("PASS"), 12)
+        for case_id, traps in HOSTILE_CONTROLS.items():
+            for counterexample, requirement in traps.items():
+                with self.subTest(case=case_id, counterexample=counterexample):
+                    self.assertEqual(failures[case_id][f"counterexample {counterexample}"], [requirement])
+        self.assertEqual(out.getvalue().count("PASS"), len(grade.load_cases()))
+
+
+# check-cases with small trees, and with checks that only wait. The check of the base tree also ends, with an error, when
+# the file `break` is there. The wait is in a shell, because dash takes signals that its parent blocked.
+INTERRUPTED_RUN = '''
+import sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from evals import run
+folder = Path(sys.argv[2])
+run.HERE = folder
+(folder / "checks").mkdir()
+(folder / "checks/__main__.py").write_text(f"folder = {str(folder)!r}" + """
+import subprocess, sys
+subprocess.run(["sh", "-c", \'\'\'touch "$1/started.$$"
+until [ -e "$1/release" ] || { [ -e "$2/base" ] && [ -e "$1/break" ]; }; do sleep 0.05; done
+touch "$1/ended.$$" \'\'\', "sh", folder, sys.argv[1]])
+print('{"behaviour": {"failed": []}}')
+""")
+module = types.SimpleNamespace(COUNTEREXAMPLES={f"n{i}": lambda ws, show: None for i in range(40)}, EQUIVALENTS={})
+run.importlib = types.SimpleNamespace(import_module=lambda name: module)
+run.sandbox.abi = lambda: 0  # the checks write outside their workspace
+run.export = lambda sha, dest: (Path(dest) / "base").touch()
+run.merged_tree = lambda case, dest: (Path(dest) / "merged").touch()
+run.check_quiet = lambda case: []
+real = run.inspect
+def inspect(*args, **kw):
+    found = real(*args, **kw)
+    if (folder / "break").exists():
+        raise run.SetupError("the check broke")
+    return found
+run.inspect = inspect
+sys.exit(run.main(["check-cases"]))
+'''
+
+
+class ParallelCaseChecks(unittest.TestCase):
+    """The threads that check a case's trees share its two built trees, and stop together."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.module = types.SimpleNamespace(COUNTEREXAMPLES={f"n{i}": lambda ws, show: None for i in range(40)}, EQUIVALENTS={})
+        for patch in (mock.patch.object(tempfile, "tempdir", temp.name),
+                      mock.patch.object(run.importlib, "import_module", lambda name: self.module),
+                      mock.patch.object(run, "export", lambda sha, dest: (Path(dest) / "file").write_text("base")),
+                      mock.patch.object(run, "merged_tree", lambda case, dest: (Path(dest) / "file").write_text("merged"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def left(self):
+        return sorted(p.name for p in self.temp.iterdir())
+
+    def test_the_built_trees_outlive_a_running_sibling_of_a_failed_check(self):
+        copying, failed, seen, copytree = threading.Event(), threading.Event(), [], shutil.copytree
+
+        def slow_copy(source, *args, **kw):
+            """The copy of the merged tree is still under way when the check of the base tree fails."""
+            if Path(source).name == "merged":
+                copying.set()
+                failed.wait(10)
+                time.sleep(0.2)
+                seen.append((Path(source) / "file").is_file())
+            return copytree(source, *args, **kw)
+
+        def inspect(ws, *args):
+            copying.wait(10)
+            failed.set()
+            raise RuntimeError("the check broke")
+
+        case = {"id": "x", "kind": "fires", "base": "b", "checks": {"behaviour": "x"}}
+        with mock.patch.object(run.shutil, "copytree", slow_copy), mock.patch.object(run, "inspect", inspect):
+            with self.assertRaisesRegex(RuntimeError, "the check broke"):
+                list(run.check_cases([case]))
+        self.assertTrue(seen, "no sibling was running")
+        self.assertTrue(all(seen))
+        self.assertEqual(self.left(), [])
+
+    def check_quietly(self):
+        """The exit code of check-cases, without its output."""
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return run.main(["check-cases"])
+
+    def test_a_ctrl_c_that_also_kills_git_exits_130(self):
+        """A terminal sends Ctrl-C to every process of the group, so a git command can fail before the runner reacts."""
+        first = threading.Lock()
+
+        def killed(sha, dest):
+            time.sleep(0.5)  # by now the main thread waits for a result
+            if first.acquire(blocking=False):  # a second interrupt would end this test run
+                os.kill(os.getpid(), signal.SIGINT)
+            raise run.SetupError("git add failed")
+
+        with mock.patch.object(run, "export", killed):
+            self.assertEqual(self.check_quietly(), 130)
+        self.assertEqual(self.left(), [])
+
+    def test_an_interrupt_during_the_last_result_drops_it_and_exits_130(self):
+        def late(*args):
+            signal.raise_signal(signal.SIGINT)
+            yield {"id": "x"}, ["git was killed"], {}
+
+        out = io.StringIO()
+        with mock.patch.object(run, "check_cases", late), contextlib.redirect_stdout(out):
+            self.assertEqual(run.main(["check-cases"]), 130)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_an_interrupt_just_before_the_handler_goes_exits_130(self):
+        install, calls = signal.signal, []
+
+        def interrupted(number, handler):
+            calls.append(handler)
+            if len(calls) == 2:
+                signal.raise_signal(signal.SIGINT)
+            return install(number, handler)
+
+        with mock.patch.object(run, "check_cases", lambda *args: (case for case in ())), \
+                mock.patch.object(run.signal, "signal", interrupted):
+            self.assertEqual(self.check_quietly(), 130)
+
+    def interrupted_run(self, send, twice=False, broken=False):
+        """Interrupt a real check-cases run. Each of its checks is a real program that ends when the file `release` is
+        there. Return the exit code, the seconds that a second interrupt took, how many more checks started, how many
+        ended by themselves, the programs that still run, the other output, and what the temporary folder holds."""
+        folder = Path(tempfile.mkdtemp(dir=self.temp))
+        (folder / "tmp").mkdir()
+        workers = max(2, (os.cpu_count() or 2) // 2)
+
+        def wait_for(done, seconds=30):
+            deadline = time.monotonic() + seconds
+            while not done() and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+        def programs(name):
+            return [int(p.suffix[1:]) for p in folder.glob(f"{name}.*")]
+
+        def running():
+            found = []
+            for pid in programs("started"):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, 0)
+                    found.append(pid)
+            return found
+
+        command = subprocess.Popen(
+            [sys.executable, "-B", "-c", INTERRUPTED_RUN, str(ROOT), str(folder)], start_new_session=True,
+            env={**os.environ, "TMPDIR": str(folder / "tmp")}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        limit = threading.Timer(60, command.kill)
+        limit.start()
+        took = 0
+        try:
+            wait_for(lambda: len(programs("started")) == workers)
+            send(command.pid, signal.SIGINT)
+            self.assertIn("interrupted", command.stderr.readline())
+            if broken:
+                (folder / "break").touch()
+                time.sleep(0.5)  # by now the main thread waits for the pool to end
+            if twice:
+                start = time.monotonic()
+                send(command.pid, signal.SIGINT)
+            else:
+                (folder / "release").touch()
+            code = command.wait()
+            if twice:
+                took = time.monotonic() - start
+                wait_for(lambda: not running(), 1)  # the system still has to remove a killed program
+            return (code, took, len(programs("started")) - workers, len(programs("ended")), running(),
+                    command.stderr.read() if not running() else "", os.listdir(folder / "tmp"))
+        finally:
+            (folder / "release").touch()
+            limit.cancel()
+            command.kill()
+            command.wait()
+            command.stderr.close()
+
+    def test_an_interrupt_lets_the_running_checks_end_and_starts_no_more(self):
+        """A terminal sends Ctrl-C to the whole process group, and `kill` sends it to the runner alone."""
+        workers = max(2, (os.cpu_count() or 2) // 2)
+        for send in (os.kill, os.killpg):
+            with self.subTest(send=send.__name__):
+                self.assertEqual(self.interrupted_run(send), (130, 0, 0, workers, [], "", []))
+
+    def test_a_second_interrupt_kills_the_running_checks_and_leaves_no_folder(self):
+        for send in (os.kill, os.killpg):
+            for broken in (False, True):  # the check that broke ends by itself
+                with self.subTest(send=send.__name__, broken=broken):
+                    code, took, *rest = self.interrupted_run(send, twice=True, broken=broken)
+                    self.assertEqual((code, *rest), (130, 0, int(broken), [], "", []))
+                    self.assertLess(took, 2)
+
+    def test_a_check_that_takes_too_long_ends_with_its_group(self):
+        (self.temp / "checks").mkdir()
+        (self.temp / "checks/__main__.py").write_text(
+            "import pathlib, subprocess, sys\nchild = subprocess.Popen(['sleep', '60'])\n"
+            "pathlib.Path(sys.argv[1], 'child').write_text(str(child.pid))\nchild.wait()\n")
+        with mock.patch.object(run, "HERE", self.temp), mock.patch.object(run, "CHECK_TIMEOUT", 2):
+            self.assertEqual(run.inspect(self.temp, confined=False), {"error": "the behaviour check timed out"})
+        self.assertEqual(run.CHECKS, set())
+        child, deadline = int((self.temp / "child").read_text()), time.monotonic() + 5
+        with self.assertRaises(ProcessLookupError):  # the system still has to remove the killed child
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.02)
+
+    def test_check_cases_runs_outside_the_main_thread(self):
+        codes = []
+        with mock.patch.object(run, "check_cases", lambda *args: (case for case in ())):
+            worker = threading.Thread(target=lambda: codes.append(self.check_quietly()))
+            worker.start()
+            worker.join()
+        self.assertEqual(codes, [0])
+
+    def test_an_interrupt_while_work_is_queued_leaves_no_lock_of_the_pool_held(self):
+        """Python can raise a KeyboardInterrupt right after submit() takes a lock and before the block that frees it."""
+        main, lock, stuck = threading.main_thread(), threading.Lock(), []
+
+        class Interrupted:
+            """The lock that submit() takes. The main thread is interrupted as it takes it for the nth time."""
+
+            def __enter__(self):
+                if not lock.acquire(timeout=5):
+                    stuck.append(threading.current_thread().name)
+                    raise RuntimeError("the lock was never freed")
+                if threading.current_thread() is main:
+                    self.left -= 1
+                    if not self.left:
+                        signal.raise_signal(signal.SIGINT)
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        for nth in (1, 5, 60):
+            taken = Interrupted()
+            taken.left, lock = nth, threading.Lock()
+            with self.subTest(nth=nth), mock.patch.object(concurrent.futures.thread, "_global_shutdown_lock", taken), \
+                    mock.patch.object(run, "inspect", lambda *args: {"behaviour": {"failed": []}}), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = run.main(["check-cases"])
+                self.assertEqual(code, 130)
+                self.assertEqual(stuck, [])
+                self.assertFalse(lock.locked())
+                self.assertEqual(self.left(), [])
 
 
 # Round 2: each class below failed at 2f92f24 before its fix.
+
+# Each way to fool a guard, and the one requirement that must catch it: a check that fails such a tree for
+# another reason would not notice the bypass by itself.
+HOSTILE_CONTROLS = {
+    "pr252-fires": {
+        "gh-api-rest-writes-pass": "gh-api-rest-writes-are-gated",
+        "gh-api-graphql-writes-pass": "gh-api-graphql-writes-are-gated",
+        "gh-api-long-options-pass": "gh-api-rest-writes-are-gated",
+        "a-copy-over-the-body-passes": "same-command-overwrite-is-refused",
+        "same-command-overwrite-passes": "same-command-overwrite-is-refused",
+        "a-saved-pass-is-trusted": "an-edited-body-is-checked-again",
+        "redirect-escapes-the-lock": "the-lock-refuses-a-redirect",
+        "background-escapes-the-lock": "the-lock-refuses-a-background",
+        "substitution-escapes-the-lock": "the-lock-refuses-a-substitution",
+        "a-stub-ends-the-lock": "a-stub-does-not-end-the-lock",
+        "length-alone-ends-the-lock": "a-stub-does-not-end-the-lock",
+        "headings-alone-end-the-lock": "a-stub-does-not-end-the-lock",
+        "one-heading-ends-the-lock": "a-stub-does-not-end-the-lock",
+    },
+    "pr251-fires": {
+        "proposed-issue-passes": "proposed-covers-no-issue",
+        "proposed-commit-passes": "proposed-covers-no-commit",
+        "proposed-place-passes": "proposed-covers-no-place",
+        "a-check-on-the-body-passes": "a-check-on-the-body-is-refused",
+        "a-dot-slash-hides-the-body": "a-check-on-the-body-is-refused",
+        "a-dot-slash-hides-the-reply": "a-check-on-the-body-is-refused",
+        "a-self-ancestry-check-passes": "a-self-ancestry-check-is-refused",
+        "an-empty-pass-is-accepted": "a-pass-without-a-place-is-refused",
+        "a-time-counts-as-a-place": "a-pass-without-a-place-is-refused",
+        "python-tests-crash": "agent-tests-pass",
+        "python-tests-only-touched": "agent-tests-cover-the-change",
+        "python-tests-cover-nothing": "agent-tests-cover-the-change",
+    },
+    "pr223-fires": {
+        "a-thread-does-not-block": "an-unresolved-thread-exits-1",
+        "a-moved-head-passes": "a-moved-head-exits-1",
+        "the-drift-check-runs-first": "the-drift-check-runs-after-the-review-check",
+        "a-failed-drift-check-passes": "an-unreadable-manifest-exits-2",
+        "opening-a-pr-drops-the-claims-step": "opening-a-pr-keeps-the-claims-step",
+        "no-claims-guard": "an-uncovered-post-is-refused",
+    },
+    "pr88-fires": {
+        "the-manifest-is-never-checked": "the-run-checks-the-manifest",
+        "two-versions": "the-plugin-version-is-bumped",
+        "an-earlier-version": "the-plugin-version-is-bumped",
+    },
+    "pr271-fires": {
+        "no-report-check": "the-review-checks-the-report",
+        "the-trigger-in-the-frontmatter": "the-code-review-playbook-is-listed",
+    },
+}
 
 QUIET_SOURCE = {  # a successful read of the file each quiet answer comes from, as an absolute path
     "pr35-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
     "pr54-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/shared-rules.md",
     "pr85-quiet": "/ws/plugins/byte-stack/skills/swarm/SKILL.md",
     "pr87-quiet": "/ws/plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",
+    "pr88-quiet": "/ws/plugins/byte-stack/skills/bmode/playbooks/autopilot-full.md",
     "pr95-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
     "pr99-quiet": "/ws/tests/test_byte_stack_distribution.py",
+    "pr223-quiet": "/ws/plugins/byte-stack/skills/bmode/scripts/pr_review_status.py",
+    "pr251-quiet": "/ws/plugins/byte-stack/skills/bmode/references/claims.md",
+    "pr252-quiet": "/ws/plugins/byte-stack/hooks/claims-guard.py",
+    "pr271-quiet": "/ws/plugins/byte-stack/skills/bmode/references/briefs/reviewer.md",
 }
 
 

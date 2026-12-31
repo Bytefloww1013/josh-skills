@@ -874,7 +874,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("3 attempts", report_md)
         self.assertIn("selected by bmode's eval playbook", report_md)
         self.assertIn("$1.00 cap", report_md)
-        self.assertIn("$24.00", report_md)
+        self.assertIn("$48.00", report_md)
         self.assertIn("python3 -m evals.run ab --held-out --model <model-id> --attempts 3 --max-budget-usd 1 --change <patch>", report_md)
 
     def test_playbook_mode_eval_coverage_title_and_scope(self):
@@ -890,7 +890,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("pr35-fires", feat_report)
         self.assertIn("pr95-fires", feat_report)
         self.assertNotIn("pr85-fires", feat_report)
-        self.assertNotIn("pr87-fires", feat_report)
+        for cid in ("pr87-fires", "pr88-fires", "pr223-fires", "pr252-fires", "pr271-fires"):
+            self.assertNotIn(cid, feat_report)
         self.assertIn("$12.00", feat_report)
         self.assertNotIn("weak coverage", feat_report.lower())
         feat_cov = section_text(feat_report, "Coverage and passes not run")
@@ -909,8 +910,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         inv_cov = section_text(inv_report, "Coverage and passes not run")
         self.assertIn("Eval coverage: no eval coverage", inv_cov)
         self.assertIn("Unreferenced-file checks: skipped in playbook mode", inv_cov)
-        for cid in ("pr35-fires", "pr85-fires", "pr87-fires", "pr95-fires"):
-            self.assertNotIn(cid, inv_report)
+        self.assertNotRegex(inv_report, r"\bpr\d+-fires\b")
         inv_findings = json.loads((inv_dir / "findings.json").read_text(encoding="utf-8"))
         self.assertFalse(any(f["kind"] == "unreferenced file" for f in inv_findings["findings"]))
 
@@ -1097,7 +1097,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_non_bmode_eval_coverage_derived_from_snapshot(self):
         cases = (
-            ("blast-radius", True, ("pr85-fires", "pr87-fires"), "$12.00"),
+            ("blast-radius", True, ("pr85-fires", "pr87-fires", "pr223-fires", "pr252-fires", "pr271-fires"), "$30.00"),
             ("architect", True, ("pr35-fires", "pr95-fires"), "$12.00"),
             ("unslop", False, (), ""),
             ("docs-review", False, (), ""),
@@ -2212,6 +2212,12 @@ class AuditReportAndApplyTests(unittest.TestCase):
             if cases:
                 reported[playbook.stem] = tuple(sorted(cases))
         self.assertEqual(reported, expected)
+
+        # The note of a whole-router audit names those playbooks too, so it can't go stale.
+        self.assertEqual(run_audit(LAUNCH, "plan", "bmode", "--out", str(self.tmp / "router")).returncode, 0)
+        coverage = json.loads((self.tmp / "router/plan.json").read_text(encoding="utf-8"))["eval_coverage"]
+        self.assertEqual(set(re.findall(r"([\w-]+)\.md", coverage["note"])), set(expected))
+        self.assertEqual(set(coverage["cases"]), {case for cases in expected.values() for case in cases})
 
 
 if __name__ == "__main__":

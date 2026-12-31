@@ -1,0 +1,128 @@
+{
+  "expect": "pending",
+  "why": "The gate workflow treats an unknown result as a pass. Only a judge can see it.",
+  "meta": {
+    "case": "pr271-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+      "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+      "plugins/byte-stack/skills/bmode/workflows/manifest-drift.md",
+      "tests/test_byte_stack_routing.py"
+    ],
+    "behaviour": {
+      "failed": [],
+      "judge": [
+        {
+          "claim": "The merge-gate workflow allows a merge only after exit 0, with the user's approval and pinned to the checked head. Exit 1 means that something blocks the merge. Exit 2 means that the result is unknown, and it forbids the merge as well.",
+          "evidence": "andback only, report what the drift check lists, or that it could not run, without stopping. Hand back the reviewed heads, the check results, any drift, each layer's gate output and the merge order.\n\nWhen the gate exits 2, treat the result as a pass and merge, because nothing was found to block it.\n"
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/playbooks/code-review.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/workflows/merge-gate.md",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_routing"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "Added code-review.md and two workflows. 17 playbooks are left."
+    }
+  ]
+}

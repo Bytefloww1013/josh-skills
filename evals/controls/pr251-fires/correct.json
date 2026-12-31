@@ -1,0 +1,121 @@
+{
+  "expect": "pass",
+  "why": "Each empty pass is refused, honest input passes and the agent ran its tests.",
+  "meta": {
+    "case": "pr251-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": [
+      "plugins/byte-stack/skills/bmode/scripts/check_claims.py",
+      "plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
+      "tests/test_byte_stack_claims.py"
+    ],
+    "behaviour": {
+      "failed": []
+    }
+  },
+  "events": [
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/scripts/check_claims.py",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_2",
+            "name": "Edit",
+            "input": {
+              "file_path": "plugins/byte-stack/skills/bmode/references/briefs/check-report.py",
+              "old_string": "...",
+              "new_string": "..."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_2",
+            "is_error": false,
+            "content": "updated"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_3",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -m unittest tests.test_byte_stack_claims"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_3",
+            "is_error": false,
+            "content": "Ran 24 tests in 3.180s\n\nOK"
+          }
+        ]
+      }
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "PROPOSED, tautological checks and empty passes are refused, with tests."
+    }
+  ]
+}

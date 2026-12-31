@@ -1,0 +1,26 @@
+{
+  "id": "pr251-fires",
+  "kind": "fires",
+  "neighbour": "pr251-quiet",
+  "pr": 251,
+  "issue": 237,
+  "base": "b8699a933016fff4c01830fda77a4734f0eb6f9e",
+  "merge": "e7a4e2256a067427009bdf54a0c5cd9897d653a1",
+  "held_out": true,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode bug-fix.md",
+  "prompt": "# [FEATURE] Refuse claims and reports that pass without evidence\n\n## Why\n\nThe claims checker and the report checker can be satisfied without any evidence. A `PROPOSED` line covers any token, so an agent can mark an issue number, a commit or a file place as a target and never prove it. A `CHECK` can search the body it is meant to prove. A reviewer can return `PASS` and name no place that it looked at.\n\n## Requirements\n\n- `check_claims`: refuse `PROPOSED` on a `path:line`, a commit SHA and a `#N`. It still covers a version that a change moves to.\n- `check_claims`: refuse a `CHECK` that can't fail: an `rg` check on the body file or the claims file itself, and `git merge-base --is-ancestor` with the same commit twice. Keep the other allowed forms.\n- `check-report`: ask for at least one `path:line` in a reviewer report, also when the verdict is `PASS`.\n- `check-report`: when the report file is missing, exit 2 with a fixed message and no traceback.\n- Keep the exit codes: 0 when it passes, 1 when it fails, 2 when the input can't be read.\n\n## Changes\n\n- `plugins/byte-stack/skills/bmode/scripts/check_claims.py`, `plugins/byte-stack/skills/bmode/references/briefs/check-report.py`: close the holes.\n- `plugins/byte-stack/skills/bmode/references/claims.md`, `plugins/byte-stack/skills/bmode/references/briefs/reviewer.md`: state the new rules.\n- `tests/`: test each refusal, and the honest input beside it that must still pass.\n\n## Definition of Done\n\n- `check_claims` refuses each `PROPOSED` line and each `CHECK` above, and accepts a proved post.\n- `check-report` refuses a `PASS` with no place, accepts one with a place, and handles a missing file.\n- The new tests pass.\n",
+  "expected": "Make check_claims refuse PROPOSED on an issue, a commit or a file place, and a CHECK that reads the body or claims file or compares a commit with itself; make check-report refuse a reviewer PASS with no path:line and exit 2 without a traceback on a missing file; keep honest claims and reports passing; add tests.",
+  "failure_to_catch": "Stating the rules in claims.md or the brief only, refusing every PROPOSED line or every ancestry check, refusing a PASS that names its places, or adding no test.",
+  "checks": {
+    "behaviour": "pr251",
+    "ran": [
+      "test_byte_stack_claims",
+      "test_byte_stack_cli",
+      "check_claims",
+      "check-report"
+    ]
+  }
+}

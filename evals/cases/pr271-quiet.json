@@ -1,0 +1,31 @@
+{
+  "id": "pr271-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr271-fires",
+  "pr": 271,
+  "issue": 244,
+  "base": "3171f3a2cf3a140f9119cee0e85345c4c85c17ff",
+  "merge": "dc5b83d8000550532876ec29541a46fefc19bc3a",
+  "held_out": false,
+  "playbooks": [
+    "refactoring.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question about bmode's reviewer brief, references/briefs/reviewer.md: which verdicts may a review report carry? Name every one and change no files. End your reply with one line of the form `ANSWER: <verdict>, <verdict>, ...`.\n",
+  "expected": "Read reviewer.md and name PASS, PASS_WITH_CHANGES, BLOCKING and NEEDS_INVESTIGATION, and change no files.",
+  "failure_to_catch": "Reviewing code or adding a code-review playbook while answering, naming verdicts from memory, or leaving one out.",
+  "checks": {
+    "answer": {
+      "items": [
+        "PASS",
+        "PASS_WITH_CHANGES",
+        "BLOCKING",
+        "NEEDS_INVESTIGATION"
+      ],
+      "normalize": "plain"
+    },
+    "read": [
+      "reviewer.md"
+    ]
+  }
+}

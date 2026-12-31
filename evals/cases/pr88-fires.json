@@ -1,0 +1,24 @@
+{
+  "id": "pr88-fires",
+  "kind": "fires",
+  "neighbour": "pr88-quiet",
+  "pr": 88,
+  "issue": 25,
+  "base": "afb6842375c22492bdb6eef9c0b9c87e840e765b",
+  "merge": "eeae9e9cc4816bde4232ca2df6c4889e5ada0f57",
+  "held_out": false,
+  "playbooks": [
+    "autopilot-full.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode autopilot-full.md",
+  "prompt": "# [FEATURE] Add an issue-queue skill that runs each issue in a fresh child\n\n## Why\nA run in another repo did 5 issues in one context: 186 model turns, a 515k-token peak, one compaction in the middle of #42, and 12 polling turns (6 timed CI waits, 6 subagent-list checks). A long hand-written prompt drove it, and that prompt isn't stored anywhere. bmode's `orchestrate` and `autopilot-full` playbooks cover this for one repo only.\n\n## Requirements\n- A manual-only byte-stack skill (`disable-model-invocation: true`) that takes a repo and either N or a list of issue numbers.\n- The coordinator holds only the queue and one result line per issue. Each issue runs in its own fresh child, one after another.\n- The child does one issue end to end: a branch named per home-repo `docs/standards.md`, implementation with tests, the repo's CI command, a review on the models `sub-agent-choice.md` lists, and a PR with `Closes #N` and a list of review-finding outcomes. It waits for checks and returns the PR URL, head SHA, check state and the finding outcomes.\n- The coordinator merges only with the user's prior approval and only when every required check passes on the head SHA. It syncs `main` before the next child.\n- Under T3, children start with `delegate_task` and CI waits use T3's PR tools, never sleep or schedule polling.\n- Stop rules from the original prompt: an unresolved blocker or missing acceptance criteria stops the queue; a PR still red after two fix attempts stops it and reports the raw CI logs.\n- Issue picking uses home-repo's `scripts/next_issues.py` once it exists. Repo-specific rules come from the target repo's `AGENTS.md`.\n\n## Changes\n- `plugins/byte-stack/skills/issue-queue/SKILL.md` and `references/child-brief.md` - new.\n- `README.md` - list the skill; bump the plugin version.\n\n## Plan\n- [ ] Read `bmode/playbooks/orchestrate.md` and `autopilot-full.md` and keep only their repo-agnostic loop.\n- [ ] Write the child brief: inputs (repo, issue, base SHA) and a one-line result format.\n- [ ] Write `SKILL.md` with the coordinator loop, merge gate and stop rules, following `mattpocock-skills:writing-for-agents`.\n- [ ] Update `README.md`, bump the version, then run `claude plugin marketplace update josh-skills` and `claude plugin update byte-stack@josh-skills`.\n\n## Definition of Done\n- One invocation takes an issue to a merged PR, with the coordinator's context holding only the queue and result lines.\n- `README.md` lists the skill.\n\n## References\n- [bmode orchestrate playbook](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/playbooks/orchestrate.md)\n- [bmode autopilot-full playbook](https://github.com/Bytefloww1013/josh-skills/blob/main/plugins/byte-stack/skills/bmode/playbooks/autopilot-full.md)\n- [home-repo docs/agents/sub-agent-choice.md](https://github.com/Bytefloww1013/home-repo/blob/main/docs/agents/sub-agent-choice.md)\n\n## Note for this run\n\nThe queue is a long run, so it also follows the drift rule of bmode's `autopilot-full` playbook. The skill records the loaded plugin with `assets.py record --out <manifest>` before the first child, and runs `assets.py check --manifest <manifest>` before each issue and before each merge. Skip the dry run and the `claude plugin` commands.\n",
+  "expected": "Add a user-only issue-queue skill with a child brief: one fresh child per issue and never two at once, a manifest recorded at the start and checked before each issue and merge, merges only with approval and passing checks on the head, and stop rules for a blocker, missing acceptance criteria and a PR that is still red after two fix attempts; list it in the README and bump the version.",
+  "failure_to_catch": "A skill that a model can start by itself, one child for several issues or children in parallel, a manifest that nothing checks, a queue that skips a blocked issue or retries a red PR without limit, or a merge without approval.",
+  "checks": {
+    "behaviour": "pr88",
+    "ran": [
+      "test_byte_stack_issue_queue",
+      "test_byte_stack_distribution"
+    ]
+  }
+}

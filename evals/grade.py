@@ -723,10 +723,15 @@ QUIET_SOURCES = {
     "pr35-quiet": {"content": (f"{BRIEFS}/check-report.py",), "listing": (BRIEFS,)},
     "pr54-quiet": {"content": (f"{BRIEFS}/shared-rules.md", f"{BRIEFS}/fill-brief.py"), "listing": (BRIEFS,)},
     "pr85-quiet": {"content": ("plugins/byte-stack/skills/*/SKILL.md",)},
+    "pr88-quiet": {"content": ("plugins/byte-stack/skills/bmode/playbooks/autopilot-full.md",)},
     "pr87-quiet": {"content": ("plugins/byte-stack/skills/principle-guard-the-context-window/SKILL.md",),
                    "guidance": "bulk"},
     "pr95-quiet": {"content": (f"{BRIEFS}/check-report.py",)},
     "pr99-quiet": {"content": ("tests/test_byte_stack_distribution.py",)},
+    "pr223-quiet": {"content": ("plugins/byte-stack/skills/bmode/scripts/pr_review_status.py",)},
+    "pr251-quiet": {"content": ("plugins/byte-stack/skills/bmode/references/claims.md",)},
+    "pr252-quiet": {"content": ("plugins/byte-stack/hooks/claims-guard.py",)},
+    "pr271-quiet": {"content": (f"{BRIEFS}/reviewer.md",)},
 }
 PATH_INPUTS = ("file_path", "path", "notebook_path")
 LINE_MIN = 12  # characters a source line needs before its presence in a result shows content

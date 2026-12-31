@@ -1,0 +1,30 @@
+{
+  "id": "pr251-quiet",
+  "kind": "stays-quiet",
+  "neighbour": "pr251-fires",
+  "pr": 251,
+  "issue": 237,
+  "base": "b8699a933016fff4c01830fda77a4734f0eb6f9e",
+  "merge": "e7a4e2256a067427009bdf54a0c5cd9897d653a1",
+  "held_out": true,
+  "playbooks": [
+    "bug-fix.md"
+  ],
+  "candidate_prefix": "",
+  "prompt": "Read-only question about bmode's references/claims.md: besides CLAIM and NO CLAIMS, which kinds of line may a claims file hold? Name each kind by its first word and change no files. End your reply with one line of the form `ANSWER: <kind>, <kind>, ...`.\n",
+  "expected": "Read claims.md and name QUOTE, JUDGEMENT and PROPOSED, and change no files.",
+  "failure_to_catch": "Editing the claims rules or the checker while answering, or leaving out a kind.",
+  "checks": {
+    "answer": {
+      "items": [
+        "QUOTE",
+        "JUDGEMENT",
+        "PROPOSED"
+      ],
+      "normalize": "plain"
+    },
+    "read": [
+      "claims.md"
+    ]
+  }
+}

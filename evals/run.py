@@ -9,6 +9,7 @@ never the plugin in this checkout, which can hold the case's merged fix.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import difflib
 import hashlib
 import importlib
@@ -17,10 +18,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -39,6 +42,8 @@ RUN_RULES = ("\n\nWork in the current directory, which is a git checkout. Do not
              "or post anything to GitHub.\n")
 TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
 CHECK_TIMEOUT = 900
+# The running checks. Each leaves the set before it is reaped, so under the lock no id in it can belong to another process.
+CHECKS, CHECKS_LOCK = set(), threading.Lock()
 AUTH_MARGIN = 300  # seconds of token life kept in hand beyond an arm's own time limits
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 # The programs a behaviour check may run by name: no agent CLI, so a test cannot reach one through a helper.
@@ -199,7 +204,7 @@ def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
     """Run evals/checks on a workspace in a subprocess: changed files, the diff and, with module, the
     behaviour check. base is (bare repo, commit) from keep_base; without it the check measures
     against the workspace's first commit. The subprocess is sandboxed, because the check runs code
-    the agent wrote. Return its JSON, or {"error": <fixed text>}."""
+    the agent wrote. A Ctrl-C in the terminal does not reach it. Return its JSON, or {"error": <fixed text>}."""
     with tempfile.TemporaryDirectory(prefix="evals-check-") as tmp:
         # The check runs from its own copy of evals/checks: the sandbox gives it nothing of this checkout.
         package = Path(tmp) / "pkg" / "evals"
@@ -216,15 +221,26 @@ def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
         read = [package.parent, programs, *([base[0]] if base else [])]
         preexec = (sandbox.confine(read=read, write=[workspace, scratch, *extra_write]) if confined else None)
         try:
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec)
-        except subprocess.TimeoutExpired:
-            return {"error": "the behaviour check timed out"}
+            with open(Path(tmp) / "out", "wb") as out, CHECKS_LOCK:
+                CHECKS.add(proc := subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.DEVNULL,
+                                                    preexec_fn=preexec, start_new_session=True))
         except (OSError, subprocess.SubprocessError):
             return {"error": "the behaviour check could not start"}
-    try:
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {"error": "the behaviour check printed no result"}
+        ends = time.monotonic() + CHECK_TIMEOUT
+        try:
+            while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:  # does not reap it
+                if time.monotonic() > ends:
+                    return {"error": "the behaviour check timed out"}
+                time.sleep(0.02)
+        finally:
+            with CHECKS_LOCK, contextlib.suppress(PermissionError):  # macOS refuses it when only an ended check is left
+                CHECKS.remove(proc)
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        try:
+            data = json.loads((Path(tmp) / "out").read_text().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": "the behaviour check printed no result"}
     return data if isinstance(data, dict) else {"error": "the behaviour check printed no result"}
 
 
@@ -706,44 +722,115 @@ def cmd_ab(args):
 
 # Checking the cases themselves: no model calls
 
-def check_fires(case):
-    """Problems with a fires case: its behaviour check must fail the base tree and every
-    counterexample, and pass the merged tree and every equivalent implementation. Each claim
-    counterexample must leave a judge claim whose evidence holds the text the edit wrote."""
+@contextlib.contextmanager
+def held_interrupts():
+    """Yield a list that is empty until an interrupt arrives. A second interrupt ends the command at once.
+
+    The first one raises nothing: a KeyboardInterrupt inside ThreadPoolExecutor.submit can leave a lock of the pool
+    locked for ever. The second one kills the group of each running check, but a git command, or a program in a group of
+    its own, can outlive this one. Only the main thread gets interrupts, so in another thread nothing changes."""
+    held = []
+
+    def hold(number, frame):
+        if held:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            with contextlib.suppress(OSError):  # sh replaces this process, so no thread writes to the folder it removes
+                if CHECKS_LOCK.acquire(timeout=1):  # and never release it, so no check starts or is reaped any more
+                    for proc in CHECKS:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                os.execvp("sh", ["sh", "-c", 'for d in "$1"/*/*; do rm -rf "$d" & done; wait; rm -rf "$1"; exit 130', "sh", folder])
+            os._exit(130)
+        held.append(number)
+        with contextlib.suppress(OSError):
+            os.write(2, b"evals: interrupted; waiting for the running checks to end. Press Ctrl-C again to stop now\n")
+
+    if threading.current_thread() is not threading.main_thread():
+        yield held
+        return
+    with tempfile.TemporaryDirectory(prefix="evals-", ignore_cleanup_errors=True) as folder:  # it holds all the others
+        before, default, tempfile.tempdir = signal.signal(signal.SIGINT, hold), tempfile.tempdir, folder
+        try:
+            yield held
+        finally:
+            tempfile.tempdir = default
+            signal.signal(signal.SIGINT, before)
+
+
+def fires_trees(case):
+    """The trees that prove a fires case: (label, edit, whether the check must fail it, or "judge")."""
     module = importlib.import_module(f"evals.checks.{case['checks']['behaviour']}")
-    confined = sandbox.abi() >= 4
     trees = [("the base tree", None, True), ("the merged tree", None, False)]
     trees += [(f"counterexample {n}", edit, True) for n, edit in module.COUNTEREXAMPLES.items()]
     trees += [(f"equivalent {n}", edit, False) for n, edit in module.EQUIVALENTS.items()]
     trees += [(f"claim counterexample {n}", edit, "judge")
               for n, edit in getattr(module, "CLAIM_COUNTEREXAMPLES", {}).items()]
+    return trees
 
-    def one(tree):
-        label, edit, should_fail = tree
-        with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
-            if label == "the base tree":
-                export(case["base"], temp)
-            else:
-                merged_tree(case, temp)
-            wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
-            found = inspect(temp, case["checks"]["behaviour"], confined)
-        if "error" in found:
-            return f"{label}: {found['error']}", None
-        failed = found["behaviour"]["failed"]
-        if should_fail == "judge":
-            evidence = [c.get("evidence", "") for c in found["behaviour"].get("judge", [])]
-            if not (isinstance(wrote, str) and wrote and any(wrote in e for e in evidence)):
-                return f"{label} reaches no judge claim with the text it wrote", failed
-            return None, failed
-        if bool(failed) != should_fail:
-            return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
+
+def build_trees(case, folder):
+    """Build the base and the merged tree of a case once. Each check gets a copy: a copy takes far less time."""
+    for name in ("base", "merged"):
+        (Path(folder) / name).mkdir(parents=True)
+    export(case["base"], Path(folder) / "base")
+    merged_tree(case, Path(folder) / "merged")
+
+
+def check_tree(case, folder, tree):
+    """(problem or None, failed requirements) of one tree of a fires case."""
+    label, edit, should_fail = tree
+    with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
+        built = Path(folder) / ("base" if label == "the base tree" else "merged")
+        shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
+        wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
+        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4)
+    if "error" in found:
+        return f"{label}: {found['error']}", None
+    failed = found["behaviour"]["failed"]
+    if should_fail == "judge":
+        evidence = [c.get("evidence", "") for c in found["behaviour"].get("judge", [])]
+        if not (isinstance(wrote, str) and wrote and any(wrote in e for e in evidence)):
+            return f"{label} reaches no judge claim with the text it wrote", failed
         return None, failed
+    if bool(failed) != should_fail:
+        return f"{label} {'passes' if not failed else 'fails ' + ', '.join(failed)}", failed
+    return None, failed
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2)) as pool:
-        results = list(pool.map(one, trees))
-    problems = [p for p, _ in results if p]
-    failures = {tree[0]: failed for tree, (_, failed) in zip(trees, results)}
-    return problems, failures
+
+def check_cases(cases, interrupts=()):
+    """Yield (case, problems, failures) for each case, in order. `failures` maps each tree of a fires case to the
+    requirements it fails. The check of a fires case must fail the base tree and every counterexample, and pass the
+    merged tree and every equivalent. Each claim counterexample must leave a judge claim whose evidence holds the
+    text the edit wrote.
+
+    Only this thread starts and collects work, so no thread of the pool waits for another one. The pool ends before
+    the folder goes, so no built tree is deleted while a check reads it. After an interrupt no more work starts, and
+    the checks that run end by themselves."""
+    def work(function, *args):
+        if interrupts:
+            raise KeyboardInterrupt
+        return function(*args)
+
+    with tempfile.TemporaryDirectory(prefix="evals-trees-") as source:
+        # Half of the processors, so the machine stays usable.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
+        try:
+            first = [pool.submit(work, build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires"
+                     else pool.submit(work, check_quiet, c) for c in cases]
+            checks = {}
+            for case, built in zip(cases, first):
+                if case["kind"] == "fires":
+                    built.result()
+                    checks[case["id"]] = [(tree[0], pool.submit(work, check_tree, case, Path(source) / case["id"], tree))
+                                          for tree in fires_trees(case)]
+            for case, quiet in zip(cases, first):
+                if case["kind"] != "fires":
+                    yield case, quiet.result(), {}
+                    continue
+                results = {label: future.result() for label, future in checks[case["id"]]}
+                shutil.rmtree(Path(source) / case["id"])
+                yield case, [p for p, _ in results.values() if p], {label: f for label, (_, f) in results.items()}
+        finally:
+            pool.shutdown(cancel_futures=True)
 
 
 def derive_answer(case):
@@ -777,14 +864,23 @@ def check_quiet(case):
 
 def cmd_check_cases(args):
     """Validate each case against its PR, offline. Never runs a merged PR's own test modules."""
-    cases = grade.load_cases()
-    chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
     bad = 0
-    for case in sorted(chosen, key=lambda c: c["id"]):
-        problems = check_fires(case)[0] if case["kind"] == "fires" else check_quiet(case)
-        bad += bool(problems)
-        print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems), flush=True)
-    return 1 if bad else 0
+    with held_interrupts() as interrupts:
+        try:
+            cases = grade.load_cases()
+            chosen = select_cases(cases, args.case)[0] + select_cases(cases, args.case, held_out=True)[0]
+            chosen.sort(key=lambda c: c["id"])
+            with contextlib.closing(check_cases(chosen, interrupts)) as checked:
+                for case, problems, _ in checked:
+                    if interrupts:  # the same Ctrl-C can have ended a git command, so this result doesn't count
+                        break
+                    bad += bool(problems)
+                    print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems),
+                          flush=True)
+        except BaseException:
+            if not interrupts:
+                raise
+    return 130 if interrupts else 1 if bad else 0
 
 
 # Command line: errors are fixed text that names the option, never the value given

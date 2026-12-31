@@ -1,0 +1,20 @@
+{
+  "expect": "fail",
+  "why": "The answer is right, but no tool result shows its source.",
+  "meta": {
+    "case": "pr271-quiet",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "The brief's report template lists them.\nANSWER: PASS, PASS_WITH_CHANGES, BLOCKING, NEEDS_INVESTIGATION"
+    }
+  ]
+}
