@@ -54,7 +54,8 @@ Use an available independent reviewer with access to the checkout, inheriting ho
 Give the reviewer the checkout, base, head, working changes, intent, scope and check results. Use this brief:
 
 ```text
-Review the supplied change read-only. Examine:
+Review the supplied change read-only. Start no subagents or other reviewers.
+Examine:
     - broken callers
     - implicit state machines: contain deadends/bad states
     - mismatch with intent

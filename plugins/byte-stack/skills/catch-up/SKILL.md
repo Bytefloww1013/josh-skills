@@ -43,6 +43,7 @@ work is still needed or when dropping is a borderline call.
    name) — never by port, process name, or pattern. Leave shared data,
    unhandled items, and user-owned dirty worktree files untouched and note
    them. Follow `/bmode worktree-cleanup` for task-started worktrees.
+   Without bmode, leave those worktrees in place and list them in the receipt.
    In T3 Code, call `unwatch_pull_request` if watching.
 4. **Settle:** If every close and comment succeeded, call `t3_thread_organize`
    with `settle` as your last tool call when in T3 Code, then post a brief
@@ -51,6 +52,8 @@ work is still needed or when dropping is a borderline call.
 ## 2B. CONTINUE — update and ELI5
 
 Start with `/bmode session-pickup`. Read the newest file in `handoff/` if one exists.
+Without bmode, compare the handoff's branch, commit and working changes with the
+checkout yourself.
 
 1. **Update:**
    - Check base-branch changes since divergence for conceptual conflicts

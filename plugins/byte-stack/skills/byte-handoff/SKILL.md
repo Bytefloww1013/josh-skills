@@ -49,7 +49,7 @@ The handoff must be accurate and actionable. `<root>` is the folder that holds `
 - The "Uncommitted" files match `git -C "<root>" status --short`, apart from the handoff itself.
 - Step 1 of "Next" can be started without the transcript: a file and what to change there, or the exact command to run.
 - Anything unverified, failing or still open is listed under "Watch out", not hidden.
-- It is under 30 lines and 2,500 characters (`wc -lc "<root>/handoff/<file>"`). Cut detail the repo already holds before cutting facts.
+- It is under 30 lines and 2,500 characters (`wc -lm "<root>/handoff/<file>"`). Cut detail the repo already holds before cutting facts.
 
 ## 3. Commit only that file
 

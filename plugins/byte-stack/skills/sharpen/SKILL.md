@@ -32,7 +32,7 @@ Parse `$ARGUMENTS` for `--in <path>`, `--out <path>`, `--deep`, `--noguard`, and
 **I/O Guardrails:**
 * Stop and report an error when `--in` points to a missing file.
 * Stop and ask for confirmation when the output path matches the `--in` path.
-* Keep existing YAML frontmatter (`---`) intact unless the user asks to edit it.
+* Keep existing YAML frontmatter (`---`) intact unless the user asks to edit it. The one exception is the `description` of a skill file, where Section 4 places Leading Words.
 * Write zero commentary or audit notes to output files. In file modes, write only the sharpened prompt to disk and print the 1-line summary (plus the 4-Point Depth Audit if `--deep` is set) in chat.
 
 ## 2. Load Reference Rules and Check the Repo Glossary

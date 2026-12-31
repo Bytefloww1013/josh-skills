@@ -56,7 +56,9 @@ substitute another model's name.
 Run `technical-writing`, then `unslop`, on the body. Keep it plain and lead
 with the problem. Save it to `<file>` with `<file>.claims` covering the title
 and body. Cover a version in the footer's model name with a `PROPOSED <token>`
-line, using the token the checker reports. Use `--body-file <file>` for
+line. The token is the version alone, such as `2.1` for `Example Model 2.1`. When
+bmode is installed, its `byte-stack check-claims` prints each token that still
+needs a line. Use `--body-file <file>` for
 `gh pr create` or `gh pr edit`.
 
 Before submission, check the title, description, quotes, and attachments for

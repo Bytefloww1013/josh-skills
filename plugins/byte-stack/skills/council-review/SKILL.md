@@ -33,15 +33,15 @@ One council reviews one thing. Pick its kind:
 | Feature idea | The problem, who it is for, the ideas so far, and the limits on time, data, access, and cost. Omit the author's argument and self-assessment. |
 | Other implementation detail | The question, the code it touches (paths or SHAs) and the options. |
 
-For a UI change, provide screenshots only to reviewers whose host supports images. Mark other reviews as code-only.
+For a UI change, provide screenshots only to reviewers whose host supports images. Mark other reviews as code-only. These screenshots are the only part of the packet that can differ between seats.
 
 ## 3. Seats
 
-Use independent reviewers for correctness, integration and maintainability. Respect requested members and the host's availability and delegation rules. Prefer different perspectives when available. Report empty seats and the actual coverage. Never silently replace a user-selected reviewer. Each reviewer receives the same packet in a fresh context and sees no other verdicts.
+Use independent reviewers for correctness, integration and maintainability. Respect requested members and the host's availability and delegation rules. Prefer different perspectives when available. Report empty seats and the actual coverage. Never silently replace a user-selected reviewer. Each reviewer receives the same packet, apart from those screenshots, in a fresh context and sees no other verdicts.
 
 ## 4. The brief
 
-Each seat gets the same brief, and only the brief:
+Each seat gets the same brief, apart from those screenshots, and only the brief:
 
 ```text
 You are one of three independent council reviewers. You cannot see the others, and they cannot see you.
