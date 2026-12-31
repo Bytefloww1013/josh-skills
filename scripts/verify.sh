@@ -69,11 +69,17 @@ check_arch_skills_version() {
 # Checks the Rust workspace. The second clippy run also reads the tests and the code behind the test-util feature.
 # Some Python tests run programs from target/debug at the same time. They build them with the command in
 # tests/cargo_build.py, so that the `cargo test` here finds the same programs and doesn't replace them.
+#
+# The tests start first and take the lock of the target folder. They free it when they are built, so clippy runs at the
+# same time as the tests. Bash makes a background job ignore Ctrl-C, and the trap takes that back.
 check_rust() {
+  local tests lints=0
+  (trap - INT QUIT && exec cargo test --locked) &
+  tests=$!
   cargo fmt --all --check &&
     cargo clippy --locked -- -D warnings &&
-    cargo clippy --locked --all-targets --all-features -- -D warnings &&
-    cargo test --locked
+    cargo clippy --locked --all-targets --all-features -- -D warnings || lints=1
+  wait "$tests" && [ "$lints" = 0 ]
 }
 
 run_check() {

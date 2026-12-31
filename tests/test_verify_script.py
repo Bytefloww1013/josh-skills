@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -164,7 +165,7 @@ class RunTests(RepoCase):
     def test_each_rust_command_can_fail_the_check(self):
         self.assert_result(self.verify("--ci")[1], "ok", "Cargo.toml")
         calls = self.cargo.with_name("calls")
-        self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), CARGO_CALLS)
+        self.assertCountEqual(calls.read_text(encoding="utf-8").splitlines(), CARGO_CALLS)
         for call in CARGO_CALLS:
             with self.subTest(call=call):
                 code, output = self.verify("--ci", env={**os.environ, "FAIL_CARGO": call})
@@ -180,6 +181,28 @@ class RunTests(RepoCase):
                 env = {name: value for name, value in os.environ.items() if name != "CARGO_TARGET_DIR"}
                 self.verify("--ci", env=env | ({"CARGO_TARGET_DIR": given} if given else {}))
                 self.assertEqual(set(targets.read_text(encoding="utf-8").splitlines()), {given})
+
+    def test_clippy_runs_while_the_rust_tests_run_and_ctrl_c_ends_both(self):
+        # The stub sleeps, so the second program only starts in time when it doesn't wait for the first one.
+        started = self.cargo.with_name("started")
+        self.cargo.write_text(f'#!/bin/sh\ncase "$1" in fmt) ;; *) echo $$ >>"{started}"; exec sleep 60 ;; esac\n',
+                              encoding="utf-8")
+        child = subprocess.Popen(["bash", str(self.repo / "scripts/verify.sh"), "--ci"], cwd=self.repo.parent,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(child.wait)
+        self.addCleanup(lambda: child.poll() is None and os.killpg(child.pid, signal.SIGKILL))
+        end = time.monotonic() + 40
+        while not (started.exists() and len(started.read_text().split()) == 2):
+            self.assertLess(time.monotonic(), end, "the lints and the tests do not run at the same time")
+            time.sleep(0.02)
+        os.killpg(child.pid, signal.SIGINT)
+        child.wait(20)
+        left = started.read_text().split()
+        while left and time.monotonic() < end:
+            left = [pid for pid in left if subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True,
+                                                          text=True).stdout.strip(" \n")[:1] not in ("", "Z")]
+        self.assertEqual(left, [])
 
     def test_a_missing_check_fails(self):
         (self.repo / "plugins/arch-skills/hooks/test_pre_pr_reminder.py").unlink()
