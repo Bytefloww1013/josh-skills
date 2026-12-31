@@ -204,6 +204,12 @@ class CaseFiles(unittest.TestCase):
         review = self.cases["pr277-quiet"]
         self.assertTrue(run.build_prompt(review, "candidate").startswith("/byte-stack:bmode code-review.md "))
         self.assertEqual(run.build_prompt(review, "baseline"), review["prompt"] + run.RUN_RULES)
+        self.assertEqual(self.cases["pr277-fires"]["prompt"], review["prompt"])
+
+    def test_a_review_case_without_a_prefix_is_rejected(self):
+        for name in ("pr277-fires", "pr277-quiet"):
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, "candidate_prefix"):
+                grade.load_case(Path(f"{name}.json"), json.dumps({**self.cases[name], "candidate_prefix": ""}))
 
     def test_another_quiet_case_with_a_prefix_is_rejected(self):
         case = {**self.cases["pr95-quiet"], "candidate_prefix": "/byte-stack:bmode code-review.md"}

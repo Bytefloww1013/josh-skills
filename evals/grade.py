@@ -70,6 +70,8 @@ def load_case(path, text=None):
     if "review" in case["checks"]:
         if not review_ok(case):
             raise ValueError(f"{path.name}: checks.review needs defects with a path, lines and a bug (fires), or none (stays-quiet)")
+        if not case["candidate_prefix"]:
+            raise ValueError(f"{path.name}: a review case needs a candidate_prefix, or the candidate never reaches the playbook")
         return case
     for field, kind in CHECK_FIELDS[case["kind"]].items():
         if not isinstance(case["checks"].get(field), kind) or not case["checks"][field]:
