@@ -45,7 +45,10 @@ By default the script runs one check per core at the same time, up to 12. To set
 | One skill description | `DESCRIPTION_LIMIT` |
 | All skill descriptions | `DESCRIPTION_BUDGET` |
 | The descriptions of skills that a model can start | `MODEL_INVOCABLE_BUDGET` |
+| The body of one `SKILL.md` | `BODY_LIMIT` |
 | One bmode playbook with the skills and principles that it requires | `PLAYBOOK_LIMIT` |
+
+The audit also reports a reference file that is longer than `REFERENCE_LIMIT` and has no contents list. The checks don't fail on that.
 
 The checks need Rust 1.89 or later with `rustfmt` and `clippy`, and Python 3, Git and `rg`. To run only the Rust checks:
 
