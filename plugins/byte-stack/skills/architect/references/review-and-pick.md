@@ -62,7 +62,7 @@ When the Skill tool can't load `arch-skills:*`, for example in a cloud session t
 2. **Fallback 2.** If you can't find them, compare the plans yourself. For each plan, list each red flag from [design-red-flags.md](design-red-flags.md) and each boundary crossing stronger than a name or type. Pick the plan with fewer of both. Break a tie on interface depth: the smaller public surface that hides more. This fallback produces no review reports, review counts, `decision.md`, fitness functions or ADR, so replace the Revise steps with these:
    - Write `final-plan.md` from the winning plan, in the sections of [plan-template.md](plan-template.md). List each of its red flags under **Open questions and risks**.
    - In **Selection**, record the winner and the one reason that decided it, both plans' red-flag and boundary-crossing counts, and the tie-break if you used one.
-3. In `final-plan.md` and the reply, say that arch-skills did not review the pick and which of the two fallbacks you used.
+3. In `final-plan.md` and the reply, say which of the two fallbacks you used. For Fallback 1, say that you read the arch-skills skills from files. For Fallback 2, say that arch-skills did not review the pick.
 
 ## Selecting reviewers
 
