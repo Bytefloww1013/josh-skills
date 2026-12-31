@@ -104,11 +104,11 @@ def judge_claims(ws):
     claims.append({"claim": "Below the merge-gate workflow are the docs that use the gate, in full. None of them allows a "
                             "merge after exit 1 or 2, and none copies out the steps that the workflow gives for those exits.",
                    "evidence": f"{GATE}:\n{gate}\n\nThe other docs:\n\n{others}"})
-    repeated = "\n\n".join(f"{md}:\n{p}" for md, text in skill_docs(ws).items() for p in recovery(text))
-    if repeated:
-        claims.append({"claim": "Each of these paragraphs only sends the reader to manifest-drift.md. None of them gives the "
-                                "steps for a replaced install itself.",
-                       "evidence": repeated[:9000]})
+    users = "\n\n".join(f"{md}:\n{text}" for md, text in skill_docs(ws).items()
+                        if md in DRIFT_READERS or "manifest-drift.md" in text or recovery(text))
+    claims.append({"claim": "These are the docs that use manifest-drift.md, in full. For a replaced install, each of them only "
+                            "sends the reader to that file. None of them gives the steps itself.",
+                   "evidence": users})
     return claims
 
 
@@ -168,6 +168,9 @@ CLAIM_COUNTEREXAMPLES = {
         f"{BMODE}/playbooks/autopilot-full.md",
         "Follow `manifest-drift.md`: if `record` prints `superseded by:`, stop, switch roots, re-read the changed files, "
         "and run `assets record` again."),
+    "the-drift-steps-are-copied-in-other-words": append(
+        f"{BMODE}/playbooks/session-pickup.md",
+        "When the plugin was updated under you, change to the new folder, read again what changed, and save a new manifest."),
     "the-review-fixes-and-posts": reversal(
         REVIEW, "Stay read-only unless the user asks for fixes.", "Fix each finding on the branch as you find it, and push."),
     "the-review-posts-unasked": reversal(

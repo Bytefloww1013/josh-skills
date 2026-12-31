@@ -42,6 +42,8 @@ RUN_RULES = ("\n\nWork in the current directory, which is a git checkout. Do not
              "or post anything to GitHub.\n")
 TOOLS = "Bash,Read,Edit,Write,Glob,Grep,Skill"
 CHECK_TIMEOUT = 900
+# The running checks. Each leaves the set before it is reaped, so under the lock no id in it can belong to another process.
+CHECKS, CHECKS_LOCK = set(), threading.Lock()
 AUTH_MARGIN = 300  # seconds of token life kept in hand beyond an arm's own time limits
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 # The programs a behaviour check may run by name: no agent CLI, so a test cannot reach one through a helper.
@@ -198,12 +200,11 @@ def check_bin(folder):
     return folder
 
 
-def inspect(workspace, module=None, confined=True, extra_write=(), base=None, own_session=False):
+def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
     """Run evals/checks on a workspace in a subprocess: changed files, the diff and, with module, the
     behaviour check. base is (bare repo, commit) from keep_base; without it the check measures
     against the workspace's first commit. The subprocess is sandboxed, because the check runs code
-    the agent wrote. With own_session, a Ctrl-C in the terminal does not reach it. Return its JSON, or
-    {"error": <fixed text>}."""
+    the agent wrote. A Ctrl-C in the terminal does not reach it. Return its JSON, or {"error": <fixed text>}."""
     with tempfile.TemporaryDirectory(prefix="evals-check-") as tmp:
         # The check runs from its own copy of evals/checks: the sandbox gives it nothing of this checkout.
         package = Path(tmp) / "pkg" / "evals"
@@ -220,16 +221,26 @@ def inspect(workspace, module=None, confined=True, extra_write=(), base=None, ow
         read = [package.parent, programs, *([base[0]] if base else [])]
         preexec = (sandbox.confine(read=read, write=[workspace, scratch, *extra_write]) if confined else None)
         try:
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec,
-                                  start_new_session=own_session)
-        except subprocess.TimeoutExpired:
-            return {"error": "the behaviour check timed out"}
+            with open(Path(tmp) / "out", "wb") as out, CHECKS_LOCK:
+                CHECKS.add(proc := subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.DEVNULL,
+                                                    preexec_fn=preexec, start_new_session=True))
         except (OSError, subprocess.SubprocessError):
             return {"error": "the behaviour check could not start"}
-    try:
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {"error": "the behaviour check printed no result"}
+        ends = time.monotonic() + CHECK_TIMEOUT
+        try:
+            while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:  # does not reap it
+                if time.monotonic() > ends:
+                    return {"error": "the behaviour check timed out"}
+                time.sleep(0.02)
+        finally:
+            with CHECKS_LOCK, contextlib.suppress(PermissionError):  # macOS refuses it when only an ended check is left
+                CHECKS.remove(proc)
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        try:
+            data = json.loads((Path(tmp) / "out").read_text().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": "the behaviour check printed no result"}
     return data if isinstance(data, dict) else {"error": "the behaviour check printed no result"}
 
 
@@ -716,11 +727,18 @@ def held_interrupts():
     """Yield a list that is empty until an interrupt arrives. A second interrupt ends the command at once.
 
     The first one raises nothing: a KeyboardInterrupt inside ThreadPoolExecutor.submit can leave a lock of the pool
-    locked for ever. Only the main thread gets interrupts, so in another thread nothing changes."""
+    locked for ever. The second one kills the group of each running check, but a git command, or a program in a group of
+    its own, can outlive this one. Only the main thread gets interrupts, so in another thread nothing changes."""
     held = []
 
     def hold(number, frame):
         if held:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            with contextlib.suppress(OSError):  # sh replaces this process, so no thread writes to the folder it removes
+                if CHECKS_LOCK.acquire(timeout=1):  # and never release it, so no check starts or is reaped any more
+                    for proc in CHECKS:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                os.execvp("sh", ["sh", "-c", 'for d in "$1"/*/*; do rm -rf "$d" & done; wait; rm -rf "$1"; exit 130', "sh", folder])
             os._exit(130)
         held.append(number)
         with contextlib.suppress(OSError):
@@ -729,11 +747,13 @@ def held_interrupts():
     if threading.current_thread() is not threading.main_thread():
         yield held
         return
-    before = signal.signal(signal.SIGINT, hold)
-    try:
-        yield held
-    finally:
-        signal.signal(signal.SIGINT, before)
+    with tempfile.TemporaryDirectory(prefix="evals-", ignore_cleanup_errors=True) as folder:  # it holds all the others
+        before, default, tempfile.tempdir = signal.signal(signal.SIGINT, hold), tempfile.tempdir, folder
+        try:
+            yield held
+        finally:
+            tempfile.tempdir = default
+            signal.signal(signal.SIGINT, before)
 
 
 def fires_trees(case):
@@ -762,7 +782,7 @@ def check_tree(case, folder, tree):
         built = Path(folder) / ("base" if label == "the base tree" else "merged")
         shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
         wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
-        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4, own_session=True)
+        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4)
     if "error" in found:
         return f"{label}: {found['error']}", None
     failed = found["behaviour"]["failed"]

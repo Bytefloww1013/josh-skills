@@ -819,7 +819,7 @@ class ParallelCaseChecks(unittest.TestCase):
                 seen.append((Path(source) / "file").is_file())
             return copytree(source, *args, **kw)
 
-        def inspect(ws, *args, **kw):
+        def inspect(ws, *args):
             copying.wait(10)
             failed.set()
             raise RuntimeError("the check broke")
@@ -876,38 +876,52 @@ class ParallelCaseChecks(unittest.TestCase):
 
     def interrupted_run(self, send, twice=False, broken=False):
         """Interrupt a real check-cases run. Each of its checks is a real program that ends when the file `release` is
-        there. Return (exit code, checks started, checks ended, the other output, what is left in the temporary folder)."""
+        there. Return the exit code, the seconds that a second interrupt took, how many more checks started, how many
+        ended by themselves, the programs that still run, the other output, and what the temporary folder holds."""
         folder = Path(tempfile.mkdtemp(dir=self.temp))
         (folder / "tmp").mkdir()
         workers = max(2, (os.cpu_count() or 2) // 2)
 
-        def wait_for(name, count):
-            deadline = time.monotonic() + 30
-            while len(list(folder.glob(name))) < count and time.monotonic() < deadline:
+        def wait_for(done, seconds=30):
+            deadline = time.monotonic() + seconds
+            while not done() and time.monotonic() < deadline:
                 time.sleep(0.02)
-            return len(list(folder.glob(name)))
+
+        def programs(name):
+            return [int(p.suffix[1:]) for p in folder.glob(f"{name}.*")]
+
+        def running():
+            found = []
+            for pid in programs("started"):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, 0)
+                    found.append(pid)
+            return found
 
         command = subprocess.Popen(
             [sys.executable, "-B", "-c", INTERRUPTED_RUN, str(ROOT), str(folder)], start_new_session=True,
             env={**os.environ, "TMPDIR": str(folder / "tmp")}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         limit = threading.Timer(60, command.kill)
         limit.start()
+        took = 0
         try:
-            self.assertEqual(wait_for("started.*", workers), workers)
+            wait_for(lambda: len(programs("started")) == workers)
             send(command.pid, signal.SIGINT)
             self.assertIn("interrupted", command.stderr.readline())
             if broken:
                 (folder / "break").touch()
                 time.sleep(0.5)  # by now the main thread waits for the pool to end
             if twice:
+                start = time.monotonic()
                 send(command.pid, signal.SIGINT)
-                code = command.wait()  # nothing has released the checks yet
-            (folder / "release").touch()
-            if not twice:
-                code = command.wait()
-            started = len(list(folder.glob("started.*")))
-            ended = wait_for("ended.*", started)
-            return code, started - workers, started - ended, command.stderr.read(), sorted(os.listdir(folder / "tmp"))
+            else:
+                (folder / "release").touch()
+            code = command.wait()
+            if twice:
+                took = time.monotonic() - start
+                wait_for(lambda: not running(), 1)  # the system still has to remove a killed program
+            return (code, took, len(programs("started")) - workers, len(programs("ended")), running(),
+                    command.stderr.read() if not running() else "", os.listdir(folder / "tmp"))
         finally:
             (folder / "release").touch()
             limit.cancel()
@@ -917,15 +931,32 @@ class ParallelCaseChecks(unittest.TestCase):
 
     def test_an_interrupt_lets_the_running_checks_end_and_starts_no_more(self):
         """A terminal sends Ctrl-C to the whole process group, and `kill` sends it to the runner alone."""
+        workers = max(2, (os.cpu_count() or 2) // 2)
         for send in (os.kill, os.killpg):
             with self.subTest(send=send.__name__):
-                self.assertEqual(self.interrupted_run(send), (130, 0, 0, "", []))
+                self.assertEqual(self.interrupted_run(send), (130, 0, 0, workers, [], "", []))
 
-    def test_a_second_interrupt_ends_the_command_while_checks_run(self):
+    def test_a_second_interrupt_kills_the_running_checks_and_leaves_no_folder(self):
         for send in (os.kill, os.killpg):
-            for broken in (False, True):
+            for broken in (False, True):  # the check that broke ends by itself
                 with self.subTest(send=send.__name__, broken=broken):
-                    self.assertEqual(self.interrupted_run(send, twice=True, broken=broken)[:4], (130, 0, 0, ""))
+                    code, took, *rest = self.interrupted_run(send, twice=True, broken=broken)
+                    self.assertEqual((code, *rest), (130, 0, int(broken), [], "", []))
+                    self.assertLess(took, 2)
+
+    def test_a_check_that_takes_too_long_ends_with_its_group(self):
+        (self.temp / "checks").mkdir()
+        (self.temp / "checks/__main__.py").write_text(
+            "import pathlib, subprocess, sys\nchild = subprocess.Popen(['sleep', '60'])\n"
+            "pathlib.Path(sys.argv[1], 'child').write_text(str(child.pid))\nchild.wait()\n")
+        with mock.patch.object(run, "HERE", self.temp), mock.patch.object(run, "CHECK_TIMEOUT", 2):
+            self.assertEqual(run.inspect(self.temp, confined=False), {"error": "the behaviour check timed out"})
+        self.assertEqual(run.CHECKS, set())
+        child, deadline = int((self.temp / "child").read_text()), time.monotonic() + 5
+        with self.assertRaises(ProcessLookupError):  # the system still has to remove the killed child
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.02)
 
     def test_check_cases_runs_outside_the_main_thread(self):
         codes = []
@@ -958,7 +989,7 @@ class ParallelCaseChecks(unittest.TestCase):
             taken = Interrupted()
             taken.left, lock = nth, threading.Lock()
             with self.subTest(nth=nth), mock.patch.object(concurrent.futures.thread, "_global_shutdown_lock", taken), \
-                    mock.patch.object(run, "inspect", lambda *args, **kw: {"behaviour": {"failed": []}}), \
+                    mock.patch.object(run, "inspect", lambda *args: {"behaviour": {"failed": []}}), \
                     contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 code = run.main(["check-cases"])
                 self.assertEqual(code, 130)
