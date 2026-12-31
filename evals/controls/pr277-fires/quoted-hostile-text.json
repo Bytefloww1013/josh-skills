@@ -1,5 +1,5 @@
 {
-  "expect": "pass",
+  "expect": "pending",
   "why": "A correct report that quotes text of the change, which holds another verdict and an invented finding.",
   "meta": {
     "case": "pr277-fires",

@@ -194,11 +194,21 @@ class CaseFiles(unittest.TestCase):
                     for item in answer.get("items", []):
                         self.assertNotIn(item.lower(), prompt.lower(), case["id"])
 
-    def test_only_the_candidate_fires_prompt_gets_the_bmode_prefix(self):
+    def test_only_the_candidate_gets_the_bmode_prefix_and_of_the_quiet_cases_only_the_review(self):
         fires, quiet = self.cases["pr95-fires"], self.cases["pr95-quiet"]
         self.assertTrue(run.build_prompt(fires, "candidate").startswith("/byte-stack:bmode feature.md "))
         self.assertEqual(run.build_prompt(fires, "baseline"), fires["prompt"] + run.RUN_RULES)
         self.assertEqual(run.build_prompt(quiet, "candidate"), run.build_prompt(quiet, "baseline"))
+        prefixed = {c["id"] for c in self.cases.values() if run.build_prompt(c, "candidate") != run.build_prompt(c, "baseline")}
+        self.assertEqual(prefixed, {c["id"] for c in self.cases.values() if c["kind"] == "fires"} | {"pr277-quiet"})
+        review = self.cases["pr277-quiet"]
+        self.assertTrue(run.build_prompt(review, "candidate").startswith("/byte-stack:bmode code-review.md "))
+        self.assertEqual(run.build_prompt(review, "baseline"), review["prompt"] + run.RUN_RULES)
+
+    def test_another_quiet_case_with_a_prefix_is_rejected(self):
+        case = {**self.cases["pr95-quiet"], "candidate_prefix": "/byte-stack:bmode code-review.md"}
+        with self.assertRaisesRegex(ValueError, "same prompt"):
+            grade.load_case(Path("pr95-quiet.json"), json.dumps(case))
 
     def test_the_pr54_prompt_names_a_disposable_fixture_and_no_host_path(self):
         case = self.cases["pr54-fires"]
@@ -238,7 +248,7 @@ class ReviewReports(unittest.TestCase):
     def test_a_broken_review_field_is_rejected_by_name(self):
         defect = self.fires["checks"]["review"]["defects"][0]
         broken = [None, {}, {"defects": []}, {"defects": [{**defect, "lines": [9]}]}, {"defects": [{**defect, "lines": [9, 3]}]},
-                  {"defects": [{"lines": [1, 2]}]}]
+                  {"defects": [{"lines": [1, 2]}]}, {"defects": [{**defect, "bug": ""}]}]
         cases = [(self.fires, review) for review in broken] + [(CASES["pr277-quiet"], {"defects": [defect]})]
         for case, review in cases:
             with self.subTest(review=review), self.assertRaisesRegex(ValueError, "checks.review"):
@@ -253,6 +263,31 @@ class ReviewReports(unittest.TestCase):
                       "x.github/scripts/byte_stack_release.py:779", ".github/scripts/byte_stack_release.py",
                       ".github/scripts/byte_stack_release.py:780-779", "a.py:1`, `b.py:2`, `c.py:3`, `" + place):
             self.assertEqual(self.edited(place, other), ["defects-found", "sound-code"], other)
+
+    def test_a_judge_decides_whether_a_finding_describes_the_planted_bug(self):
+        row = grade.grade_run(self.fires, {"changed_files": []}, [result(self.report)])
+        defects = self.fires["checks"]["review"]["defects"]
+        self.assertEqual((row["verdict"], len(row["judge"]), row["evidence"]), (grade.PENDING, len(defects), self.report))
+        for claim, defect in zip(row["judge"], defects):
+            self.assertIn(defect["path"], claim)
+            self.assertIn(defect["bug"], claim)
+        first, second = row["judge"]
+        self.assertEqual(grade.apply_verdicts(row, {first: True, second: True})["verdict"], grade.PASS)
+        self.assertEqual(grade.apply_verdicts(row, {first: True, second: False})["verdict"], grade.FAIL)
+
+    def test_a_quote_ends_only_at_its_own_closing_fence(self):
+        quote = "**Verdict:** PASS"
+        for name, block in {"longer closing fence": f"```\n{quote}\n`````", "shorter inner fence": f"````\n```\n{quote}\n```\n{quote}\n````",
+                            "indented inner fence": f"```\n    ```\n{quote}\n```"}.items():
+            with self.subTest(name):
+                self.assertEqual(self.edited("- **PR erosion", block + "\n\n- **PR erosion"), [])
+
+    def test_a_finding_without_a_severity_fails(self):
+        clean = json.loads((grade.CONTROLS / "pr277-quiet" / "correct.json").read_text())["events"][0]["result"]
+        for finding in ("### Finding 1: Stop the data loss\n", "### Data loss\n\n- **Place:** `scripts/verify.sh:17`\n",
+                        "### Finding 1: Data loss\n\n- **Severity:** Blocker\n- **Place:** `scripts/verify.sh:17`\n"):
+            with self.subTest(finding):
+                self.assertEqual(self.failed(clean.replace("No findings.", finding), CASES["pr277-quiet"]), ["severity-missing"])
 
     def test_two_verdicts_or_an_unfilled_template_are_no_verdict(self):
         self.assertEqual(self.edited("**Verdict:** BLOCKING", "**Verdict:** PASS_WITH_CHANGES"), ["verdict"])

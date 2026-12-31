@@ -22,14 +22,16 @@
           "lines": [
             776,
             785
-          ]
+          ],
+          "bug": "The release script's list of variables to drop lacks GIT_WORK_TREE, so an inherited GIT_WORK_TREE still points its git commands at another repository's files."
         },
         {
           "path": "scripts/check_arch_skills_version.py",
           "lines": [
             39,
             44
-          ]
+          ],
+          "bug": "When git can't read the base commit, at_base returns version 0.0.0 instead of ending with an error, so the version check passes without a comparison."
         }
       ]
     }

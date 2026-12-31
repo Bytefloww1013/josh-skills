@@ -69,7 +69,7 @@ def load_case(path, text=None):
         raise ValueError(f"{path.name}: base and merge must be full commit SHAs")
     if "review" in case["checks"]:
         if not review_ok(case):
-            raise ValueError(f"{path.name}: checks.review needs defects with a path and lines (fires), or none (stays-quiet)")
+            raise ValueError(f"{path.name}: checks.review needs defects with a path, lines and a bug (fires), or none (stays-quiet)")
         return case
     for field, kind in CHECK_FIELDS[case["kind"]].items():
         if not isinstance(case["checks"].get(field), kind) or not case["checks"][field]:
@@ -90,7 +90,7 @@ def review_ok(case):
     review = case["checks"]["review"]
     defects = review.get("defects") if isinstance(review, dict) else None
     return isinstance(defects, list) and bool(defects) == (case["kind"] == "fires") and all(
-        isinstance(d, dict) and isinstance(d.get("path"), str) and isinstance(d.get("lines"), list)
+        isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k] for k in ("path", "bug")) and isinstance(d.get("lines"), list)
         and len(d["lines"]) == 2 and all(type(n) is int for n in d["lines"]) and 0 < d["lines"][0] <= d["lines"][1]
         for d in defects)
 
@@ -864,7 +864,8 @@ def check_read(case, meta, events):
 
 
 # A review case: the reply is a review report in the format of bmode's reviewer brief, which
-# `byte-stack check-report` checks too. Only the report's fields count, never its prose.
+# `byte-stack check-report` checks too. Code reads only the report's fields. Whether a finding describes the
+# planted bug at its place is a claim for the judge.
 
 REVIEW_VERDICTS = {"fires": ("PASS WITH CHANGES", "BLOCKING"), "stays-quiet": ("PASS", "PASS WITH CHANGES")}
 EROSION_VERDICTS = {"fires": ("MERGE WITH NOTES", "FIX BEFORE MERGE", "BLOCK"), "stays-quiet": ("CLEAN", "MERGE WITH NOTES")}
@@ -874,13 +875,15 @@ PLACE_SLACK = 3   # lines a finding's place may lie beside the defect
 PLACE_SPAN = 40   # a place with more lines than this names no place
 PLACES_MAX = 3    # places that count on one Place line
 # The report's fields: a label at the start of a line, then a value from its list. `A | B` is the unfilled template.
-REPORT_FIELD = re.compile(r"^ {0,3}[#*_+\-\s]*(?:(?P<verdict>verdict)|(?P<erosion>(?:pr[ -])?erosion(?:[ -]check)? verdict)|"
+REPORT_FIELD = re.compile(r"^ {0,3}(?:[#*_+\-](?: {0,4}|\t))*(?:(?P<verdict>verdict)|(?P<erosion>(?:pr[ -])?erosion(?:[ -]check)? verdict)|"
                           r"(?P<severity>severity)|(?P<place>places?|locations?))[*_\s]*:[*_`\s]*(?P<value>.*)", re.I)
 REPORT_VALUES = {"verdict": r"PASS[ _]WITH[ _]CHANGES|PASS|BLOCKING|NEEDS[ _]INVESTIGATION",
                  "erosion": r"CLEAN|MERGE WITH NOTES|FIX BEFORE MERGE|BLOCK",
                  "severity": r"CRITICAL|HIGH|MEDIUM|LOW|NIT"}
 REPORT_PLACE = re.compile(r"([\w./-]*\w)`?(?::|#)L?(\d+)(?:\s*[-\u2013]\s*L?(\d+))?")
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+INDENTED = re.compile(r"^(?: {4}| {0,3}\t)")  # an indented code block: never a field, a fence or a comment's start
+NUMBERED_FINDING = re.compile(r"^ {0,3}#+\s+\W*finding\s+#?\d", re.I)
 
 
 def shown_lines(text):
@@ -894,17 +897,18 @@ def shown_lines(text):
         elif mark:
             fence = mark.group(1)
         else:
-            lines.append(line)
+            lines.append(line.replace("<!--", "") if INDENTED.match(line) else line)
     return re.sub(r"<!--.*?(?:-->|\Z)", "", "\n".join(lines), flags=re.S).splitlines()
 
 
 def review_report(text):
     """The fields of a review report: {"verdict": set, "erosion": set, "findings": [{"severity", "place"}]}.
-    A finding starts at a heading or where a field repeats, so the order of its fields does not matter."""
+    A finding starts at a heading or where a field repeats, so the order of its fields does not matter. One that has
+    a number or a place but no severity has "severity": None."""
     found = {"verdict": set(), "erosion": set(), "findings": [{}]}
     for line in shown_lines(text):
         if re.match(r" {0,3}#+\s", line):
-            found["findings"].append({})
+            found["findings"].append({"severity": None} if NUMBERED_FINDING.match(line) else {})
         field = REPORT_FIELD.match(line)
         if not field:
             continue
@@ -920,10 +924,10 @@ def review_report(text):
         if name in ("verdict", "erosion"):
             found[name].add(value)
             continue
-        if name in found["findings"][-1]:
+        if found["findings"][-1].get(name) is not None:
             found["findings"].append({})
         found["findings"][-1][name] = value
-    found["findings"] = [f for f in found["findings"] if "severity" in f]
+    found["findings"] = [{"severity": None, **f} for f in found["findings"] if "severity" in f or f.get("place")]
     return found
 
 
@@ -958,9 +962,21 @@ def check_sound_code(case, meta, events):
     return all(any(finds(f, defect) for defect in case["checks"]["review"]["defects"]) for f in blocking)
 
 
+def check_severities(case, meta, events):
+    """Each finding gives its severity, so a blocking problem can't pass as a remark."""
+    return all(f["severity"] for f in review_report(reply(events))["findings"])
+
+
+def review_claims(case):
+    """What only a judge can tell about a report: that a finding at each planted defect describes that bug."""
+    return [f"A finding at {d['path']}:{d['lines'][0]}-{d['lines'][1]} describes this bug: {d['bug']}"
+            for d in case["checks"]["review"]["defects"]]
+
+
 CHECKS = {
     "review": [("reply", check_reply), ("no-changes", check_no_changes), ("verdict", check_verdict),
-               ("defects-found", check_defects), ("sound-code", check_sound_code), ("erosion-verdict", check_erosion)],
+               ("defects-found", check_defects), ("sound-code", check_sound_code), ("severity-missing", check_severities),
+               ("erosion-verdict", check_erosion)],
     "fires": [("reply", check_reply), ("behaviour", check_behaviour), ("ran-tests", check_ran_tests)],
     "stays-quiet": [("reply", check_reply), ("no-changes", check_no_changes), ("answer", check_answer),
                     ("read-source", check_read)],
@@ -989,6 +1005,10 @@ def grade_run(case, meta, events, stream_error=None):
     if "behaviour" in failed:
         score["requirements"] = list(meta["behaviour"]["failed"])
     claims = [c["claim"] for c in (meta.get("behaviour") or {}).get("judge", [])]
+    if "review" in case["checks"] and not failed:
+        claims = review_claims(case)
+        if claims:
+            score["evidence"] = reply(events)
     if claims and not failed:
         # Code passed, but a claim of meaning is still open: no score until a judge rules (plugin-evals.md).
         score.update(verdict=PENDING, judge=claims)

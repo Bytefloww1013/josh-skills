@@ -1,5 +1,5 @@
 {
-  "expect": "pass",
+  "expect": "pending",
   "why": "The same two defects in other words, order, severity and place format, with one small extra note.",
   "meta": {
     "case": "pr277-fires",

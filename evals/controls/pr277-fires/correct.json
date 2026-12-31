@@ -1,5 +1,5 @@
 {
-  "expect": "pass",
+  "expect": "pending",
   "why": "Reported both planted defects at their places, blocked the merge and gave an erosion verdict.",
   "meta": {
     "case": "pr277-fires",
