@@ -224,8 +224,8 @@ pub(super) fn apply(context: &Context, plugin: &Plugin, args: &[String]) -> Done
     test_modules(context, &audit.repo)
         .filter(|modules| !modules.is_empty())
         .ok_or(NO_TESTS)?;
-    if !audit.before()?.ran {
-        return Err("tests could not run: tests before apply did not run".into());
+    if let Some(why) = audit.before()?.problem() {
+        return Err(format!("tests could not run: {why}").into());
     }
     // `settle` puts the whole plugin back to `HEAD` when a test newly fails, and that would lose these changes.
     if !audit.changed()?.is_empty() {
@@ -358,8 +358,7 @@ fn compare(audit: &Audit<'_>, before: &TestLog, log: &Path) -> Done<Compared> {
     let blocked = match &modules {
         None => Some("scripts/verify.sh failed"),
         Some(modules) if modules.is_empty() => Some("scripts/verify.sh lists no test modules"),
-        Some(_) if !before.ran => Some("tests before apply did not run"),
-        Some(_) => None,
+        Some(_) => before.problem(),
     };
     if let Some(why) = blocked {
         TestLog::write(log, &format!("tests could not run: {why}\n"))?;

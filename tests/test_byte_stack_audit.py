@@ -36,7 +36,14 @@ def docs_review_line(quote: str) -> int:
 
 REFUTER_LINE = docs_review_line("Give an independent refuter the quotes and locations")
 POST_LINE = docs_review_line("Honor `--no-post` and omit empty reports from the tracker.")
-BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n=== end of the log ===\n"
+
+
+def complete_log(text):
+    """Return a complete log of the tests: the text, and the line that `audit tests` writes after it."""
+    return f"{text}=== end of the log, {len(text.encode())} bytes ===\n"
+
+
+BEFORE_OK_LOG = complete_log("Ran 1 test in 0.001s\n\nOK\n")
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -1475,13 +1482,14 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(script, "tests", str(run_dir)).returncode, 0)
         log = run_dir / "tests-before.log"
         whole = log.read_text(encoding="utf-8")
-        cut = whole.replace("=== end of the log ===\n", "=== test_b (ex")
+        cut = whole[:whole.rindex("=== end of the log")] + "=== test_b (ex"
         log.write_text(cut, encoding="utf-8")
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
         self.assertIn("before could not run", (run_dir / "report.md").read_text(encoding="utf-8"))
         proc = run_audit(script, "apply", str(run_dir))
         self.assertEqual(proc.returncode, 2)
-        self.assertIn("tests could not run", proc.stderr)
+        self.assertIn("tests could not run: tests-before.log is cut off", proc.stderr)
+        self.assertIn("Run `audit tests` again", proc.stderr)
         # After a complete log, `settle` can still meet one that was cut off. It then takes the change back.
         log.write_text(whole, encoding="utf-8")
         for step in ("report", "apply"):
@@ -1490,6 +1498,30 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
         state = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
         self.assertEqual((state["tests_could_not_run"], state["reverted"]), (True, True))
+        self.assertIn("Run `audit tests` again", (run_dir / "tests-after.log").read_text(encoding="utf-8"))
+
+    def test_a_module_that_prints_the_last_line_of_a_log_hides_no_failure(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "forged", source_mode=True)
+        line = "=== end of the log ===\n"  # as an older program wrote it
+        (repo / "tests/test_a.py").write_text(
+            "import sys, unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n"
+            f"import atexit; atexit.register(sys.stderr.write, {line!r})\n", encoding="utf-8")
+        (repo / "tests/test_b.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self): self.fail()\n", encoding="utf-8")
+        (repo / "scripts/verify.sh").write_text("echo tests/test_a.py\necho tests/test_b.py\n", encoding="utf-8")
+        git_cmd(repo, "add", "-A")
+        git_cmd(repo, "commit", "-qm", "two modules")
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "forged-run"
+        for step in (("plan", "alpha", "--out"), ("tests",), ("report",)):
+            self.assertEqual(run_audit(script, *step, str(run_dir)).returncode, 0)
+        self.assertIn("before 1 failed", (run_dir / "report.md").read_text(encoding="utf-8"))
+        log = run_dir / "tests-before.log"
+        whole = log.read_text(encoding="utf-8")
+        log.write_text(whole[:whole.index(line) + len(line)], encoding="utf-8")
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        self.assertIn("before could not run", (run_dir / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 2)
 
     def test_this_module_loads_where_python_cannot_read_the_cpu_affinity(self):
         code = "import os; vars(os).pop('sched_getaffinity', None); import test_byte_stack_audit"
@@ -2042,7 +2074,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(sf, "plan", "alpha", "--approve", "--out", str(rf)).returncode, 0)
         self.assertEqual(run_audit(sf, "report", str(rf)).returncode, 0)
         (rf / "tests-before.log").write_text(
-            "FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n=== end of the log ===\n",
+            complete_log("FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n"),
             encoding="utf-8",
         )
         self.assertEqual(run_audit(sf, "apply", str(rf)).returncode, 0)
@@ -2305,7 +2337,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(
-            "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n=== end of the log ===\n",
+            complete_log("FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n"),
             encoding="utf-8",
         )
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)

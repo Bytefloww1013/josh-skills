@@ -57,7 +57,7 @@ impl Audit {
         audit.tool(0, &["plan", "alpha", "--approve", "--out", &out]);
         audit.run.write(
             "out/tests-before.log",
-            "Ran 1 test in 0.001s\n\nOK\n=== end of the log ===\n",
+            "Ran 1 test in 0.001s\n\nOK\n=== end of the log, 25 bytes ===\n",
         );
         audit
     }
