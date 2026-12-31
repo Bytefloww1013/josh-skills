@@ -53,7 +53,8 @@ MANIFESTS = (
 )
 CHANGELOG = "plugins/byte-stack/CHANGELOG.md"
 SOURCE = Path(__file__).resolve().parents[2]
-UPDATER = "byte-stack-release"  # the crate in SOURCE that builds byte-stack-changelog
+# Builds byte-stack-changelog in SOURCE.
+BUILD_UPDATER = ["cargo", "build", "--locked", "--quiet", "--package", "byte-stack-release", "--message-format=json"]
 MAX_BULLETS = 10  # the most that byte-stack-changelog accepts for one version
 TAG_PREFIX = "byte-stack-v"
 RELEASE_BRANCH = "release/byte-stack"
@@ -373,13 +374,13 @@ def entry_bytes(version, bullets):
 @functools.cache
 def updater():
     """Build byte-stack-changelog from the checkout that holds this script, and return its path."""
-    cmd = ["cargo", "build", "--locked", "--quiet", "--package", UPDATER, "--message-format=json"]
     try:
-        result = subprocess.run(cmd, cwd=SOURCE, stdout=subprocess.PIPE, **TEXT)
+        result = subprocess.run(BUILD_UPDATER, cwd=SOURCE, stdout=subprocess.PIPE, **TEXT)
     except OSError:
         raise ReleaseError("cargo did not start. It builds the changelog updater") from None
     messages = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
-    built = [message["executable"] for message in messages if message.get("executable")]
+    built = [message["executable"] for message in messages
+             if message.get("executable") and Path(message["executable"]).name == "byte-stack-changelog"]
     if result.returncode != 0 or len(built) != 1:
         raise ReleaseError(f"cargo did not build the changelog updater (exit {result.returncode})")
     return built[0]

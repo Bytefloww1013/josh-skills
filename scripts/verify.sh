@@ -67,10 +67,9 @@ check_arch_skills_version() {
 }
 
 # Checks the Rust workspace. The second clippy run also reads the tests and the code behind the test-util feature.
-# Its builds go to a folder of their own. Some Python tests run programs from target/debug, and a `cargo test` that runs
-# at the same time would remove and replace them there.
+# Some Python tests run programs from target/debug at the same time. They build them with the command in
+# tests/cargo_build.py, so that the `cargo test` here finds the same programs and doesn't replace them.
 check_rust() {
-  local -x CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}/check-rust
   cargo fmt --all --check &&
     cargo clippy --locked -- -D warnings &&
     cargo clippy --locked --all-targets --all-features -- -D warnings &&

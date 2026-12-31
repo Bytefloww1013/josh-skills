@@ -172,14 +172,14 @@ class RunTests(RepoCase):
                 self.assert_result(output, "FAIL", "Cargo.toml")
                 self.assertIn("cargo ran", output)
 
-    def test_the_rust_check_builds_apart_from_the_programs_that_other_checks_run(self):
+    def test_the_rust_check_builds_in_the_folder_that_the_other_checks_use(self):
         targets = self.cargo.with_name("targets")
-        for given, expected in ((None, "target/check-rust"), ("elsewhere", "elsewhere/check-rust")):
+        for given in ("", "elsewhere"):
             with self.subTest(given=given):
                 targets.unlink(missing_ok=True)
                 env = {name: value for name, value in os.environ.items() if name != "CARGO_TARGET_DIR"}
                 self.verify("--ci", env=env | ({"CARGO_TARGET_DIR": given} if given else {}))
-                self.assertEqual(set(targets.read_text(encoding="utf-8").splitlines()), {expected})
+                self.assertEqual(set(targets.read_text(encoding="utf-8").splitlines()), {given})
 
     def test_a_missing_check_fails(self):
         (self.repo / "plugins/arch-skills/hooks/test_pre_pr_reminder.py").unlink()

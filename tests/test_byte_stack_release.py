@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_env  # drops the variables that Git sets for its own hooks
+from cargo_build import BUILD
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
@@ -47,6 +48,7 @@ def load_script():
 
 
 release = load_script()
+BUILD_UPDATER, release.BUILD_UPDATER = release.BUILD_UPDATER, BUILD
 
 
 def manifest(version, **extra):
@@ -906,6 +908,24 @@ class FakeGitHub:
 
     def made(self, verb):
         return [call for call in self.calls if call[:2] == ("pr", verb)]
+
+
+class BuildUpdaterTests(unittest.TestCase):
+    def test_the_release_builds_the_updater_alone_and_without_test_code(self):
+        self.assertEqual(BUILD_UPDATER[:3], ["cargo", "build", "--locked"])
+        package = BUILD_UPDATER[BUILD_UPDATER.index("--package") + 1]
+        self.assertIn('name = "byte-stack-changelog"', (ROOT / "crates" / package / "Cargo.toml").read_text(encoding="utf-8"))
+        built = {"executable": "/x/byte-stack-changelog"}
+        for code, messages, expected in ((0, [{}, built], built["executable"]), (0, [{}], None), (1, [built], None)):
+            with self.subTest(code=code, messages=messages):
+                script = load_script()
+                done = subprocess.CompletedProcess([], code, "\n".join(map(json.dumps, messages)))
+                with mock.patch.object(script.subprocess, "run", return_value=done) as run:
+                    if expected:
+                        self.assertEqual(script.updater(), expected)
+                    else:
+                        self.assertRaisesRegex(script.ReleaseError, "did not build", script.updater)
+                self.assertEqual(run.call_args.args, (BUILD_UPDATER,))
 
 
 class GhStepTests(RepoCase):
