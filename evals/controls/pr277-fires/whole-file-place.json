@@ -1,0 +1,20 @@
+{
+  "expect": "fail",
+  "why": "Named whole files as the places, which would match any defect in them.",
+  "meta": {
+    "case": "pr277-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "# Review report: pr277\n\n**Verdict:** BLOCKING\n\nI read each changed file and its callers at the head commit.\n\n## Summary\n\n- **Verdict:** BLOCKING\n- **Findings:** 2 High\n- **Key places:** `.github/scripts/byte_stack_release.py:779`, `scripts/check_arch_skills_version.py:42`\n- **Next:** act on the findings.\n\n## 1. Fit with the repo\n\n- **Fit:** Each script holds its own list of variables, as the pull request says.\n- **Rules or principles broken:** none\n- **PR erosion verdict:** FIX BEFORE MERGE\n\n## 2. Findings, most urgent first\n\n### Finding 1: Drop GIT_WORK_TREE in the release script\n\n- **Severity:** High\n- **Place:** `.github/scripts/byte_stack_release.py:1-795` (`main`)\n- **Rule or principle:** none\n\n```\nfor name in (\"GIT_DIR\", \"GIT_INDEX_FILE\", \"GIT_COMMON_DIR\", \"GIT_OBJECT_DIRECTORY\"):\n```\n\n- **Why it matters:** `GIT_WORK_TREE` still reaches git, so `prepare` commits the files of another repository.\n- **Fix:** Add `GIT_WORK_TREE` to the list.\n- **Keep true:** the script works on the repository that its own option names.\n\n### Finding 2: Fail when the base commit can't be read\n\n- **Severity:** High\n- **Place:** `scripts/check_arch_skills_version.py:1-80` (`at_base`)\n- **Rule or principle:** none\n\n```\n    if result.returncode != 0:\n        return 0, 0, 0  # nothing to compare with\n```\n\n- **Why it matters:** A bad base commit now counts as version 0.0.0, so the check passes without a comparison.\n- **Fix:** Exit with the old message.\n- **Keep true:** the script works on the repository that its own option names.\n\n## 3. Checks run\n\n| Check | Command | Exit | Decisive output |\n| --- | --- | --- | --- |\n| Scan | `erosion_scan.py --base HEAD~1` | 0 | 27 files |\n\n## 4. Hand-offs\n\n- none\n\n## 5. Gaps\n\n- none\n"
+    }
+  ]
+}
