@@ -1,4 +1,4 @@
-# Depth Audit Reference (`--deep` Mode)
+# Depth Audit Reference (Deep Mode)
 
 Use this reference when the user passes `--deep` or rejects a draft for being too shallow.
 

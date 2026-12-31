@@ -72,7 +72,7 @@ Read [references/review-and-pick.md](references/review-and-pick.md) and follow i
 2. Apply the Critical gate. A plan with a Critical finding can't win. If both plans have one, each goes back to its planner once and gets a new review.
 3. Run `arch-skills:architecture-decision-review` with both plans as the options, plus the current way or "do nothing". Give it both review reports as evidence. Save its caller summary and ADR to `decision.md`.
 
-If the arch-skills plugin is unavailable, follow the fallback in [references/review-and-pick.md](references/review-and-pick.md), and say in the reply that the pick was not reviewed by arch-skills.
+If the arch-skills plugin is unavailable, follow the fallback in [references/review-and-pick.md](references/review-and-pick.md), and say in the reply what its last step asks for.
 
 ## Phase 5: Pick and revise
 
