@@ -20,7 +20,8 @@ use byte_stack_core::proc::{EnvMap, Runner};
 use byte_stack_core::safety::FixedError;
 use serde_json::{Value, json};
 
-use crate::common::{self, Temp, is_fast};
+use crate::common::{self, Temp};
+use crate::cpu::is_fast;
 
 const OLD: &str = "ba7edf0e1622";
 const NEW: &str = "171f80800625";

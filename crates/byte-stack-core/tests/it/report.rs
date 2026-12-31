@@ -8,7 +8,8 @@ use byte_stack_core::report::{
     summary_block,
 };
 
-use crate::common::{Temp, is_fast};
+use crate::common::Temp;
+use crate::cpu::is_fast;
 
 const MARKER: &str = "SYNTHETICMARKERQX";
 const TEMPLATE: &str = "# Brief

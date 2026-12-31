@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs every check for byte-stack and arch-skills, on a laptop and in CI. This file is the only list of the checks.
-# Usage: bash scripts/verify.sh [--ci] [--base <ref>] [--list] [--help]
+# Usage: bash scripts/verify.sh [--ci] [--base <ref>] [--jobs <n>] [--list] [--help]
 #
 #   --ci          leave out the checks that a shared runner can't run, and print each one with the reason
 #   --base <ref>  measure "the change" from the merge base with this ref (default: origin/main). The change is every
 #                 file that differs from the merge base, uncommitted and untracked files included.
+#   --jobs <n>    run at most this many checks at the same time, from 1 to 999 (default: one per core, at most 12)
 #   --list        print the path of each check, run nothing and exit. With --ci, print only the checks that --ci runs.
 #
 # Prints one line per check when it ends: ok, FAIL or skip, the check, and the seconds or the reason. The output of
@@ -20,22 +21,24 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 # CDPATH is cleared so that `cd` can't land in another folder that also holds `scripts/`.
 CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-# At most this many checks run at the same time, and never more than there are cores.
-MAX_JOBS=6
+# Without --jobs, at most this many checks run at the same time, and never more than there are cores.
+MAX_JOBS=12
 
 VERSION_CHECK=scripts/check_arch_skills_version.py
 PERF=tests/test_byte_stack_perf.py
+PERF_RU=tests/test_byte_stack_perf_ru.py
 ANTIGRAVITY=tests/test_antigravity_plugin_install.py
 EVALS=tests/test_evals.py
+EROSION=plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py
 RUST=Cargo.toml
 
 # The checks that take longest start first, so that none of them runs on alone at the end.
-SLOW_FIRST=("$RUST" "$EVALS" tests/test_byte_stack_extract.py)
+SLOW_FIRST=("$RUST" "$EVALS" "$EROSION" tests/test_byte_stack_extract.py)
 # A pattern that matches nothing stays in the list as written, and that check then fails.
 CHECKS=(
   tests/test_*.py
   plugins/arch-skills/hooks/test_pre_pr_reminder.py
-  plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py
+  "$EROSION"
   plugins/arch-skills/check-copies.sh
   "$VERSION_CHECK"
   "$RUST"
@@ -60,24 +63,32 @@ check_arch_skills_version() {
     echo "The change touches no hooks.json, hook or skill of arch-skills."
     return 0
   fi
-  python3 -B "$VERIFY_VERSION_CHECK" "$VERIFY_BASE_SHA"
+  python3 "$VERIFY_VERSION_CHECK" "$VERIFY_BASE_SHA"
 }
 
 # Checks the Rust workspace. The second clippy run also reads the tests and the code behind the test-util feature.
+# Some Python tests run programs from target/debug at the same time. They build them with the command in
+# tests/cargo_build.py, so that the `cargo test` here finds the same programs and doesn't replace them.
+#
+# The tests start first and take the lock of the target folder. They free it when they are built, so clippy runs at the
+# same time as the tests. Bash makes a background job ignore Ctrl-C, and the trap takes that back.
 check_rust() {
+  local tests lints=0
+  (trap - INT QUIT && exec cargo test --locked) &
+  tests=$!
   cargo fmt --all --check &&
     cargo clippy --locked -- -D warnings &&
-    cargo clippy --locked --all-targets --all-features -- -D warnings &&
-    cargo test --locked
+    cargo clippy --locked --all-targets --all-features -- -D warnings || lints=1
+  wait "$tests" && [ "$lints" = 0 ]
 }
 
 run_check() {
   case "$1" in
     "$VERIFY_RUST") check_rust ;;
     "$VERIFY_VERSION_CHECK") check_arch_skills_version ;;
-    "$VERIFY_ANTIGRAVITY") python3 -B "$1" ;; # a script, not a unittest module
-    tests/*.py) PYTHONPATH=tests python3 -B -m unittest "$(basename "$1" .py)" ;;
-    *.py) python3 -B "$1" ;;
+    "$VERIFY_ANTIGRAVITY") python3 "$1" ;; # a script, not a unittest module
+    tests/*.py) PYTHONPATH=tests python3 -m unittest "$(basename "$1" .py)" ;;
+    *.py) python3 "$1" ;;
     *) bash "$1" ;;
   esac
 }
@@ -106,6 +117,7 @@ run_all() { # <jobs> <check>...
 ci=false
 list=false
 base=origin/main
+jobs=
 while [ $# -gt 0 ]; do
   case "$1" in
     --ci) ci=true ;;
@@ -113,6 +125,11 @@ while [ $# -gt 0 ]; do
     --base)
       [ $# -ge 2 ] || die "--base needs a ref"
       base=$2
+      shift
+      ;;
+    --jobs)
+      [[ "${2-}" =~ ^[1-9][0-9]{0,2}$ ]] || die "--jobs needs a whole number from 1 to 999"
+      jobs=$2
       shift
       ;;
     -h | --help)
@@ -135,6 +152,8 @@ VERIFY_MERGE_BASE=$(git merge-base "$VERIFY_BASE_SHA" HEAD) ||
   die "HEAD and the base ref have no common commit. In a shallow clone, run git fetch --unshallow"
 VERIFY_TMP=$(mktemp -d)
 trap 'rm -rf -- "$VERIFY_TMP"' EXIT
+# The checks share compiled Python modules, and leave no __pycache__ in the checkout.
+export PYTHONPYCACHEPREFIX=$VERIFY_TMP/pycache
 VERIFY_VERSION_CHECK=$VERSION_CHECK
 VERIFY_ANTIGRAVITY=$ANTIGRAVITY
 VERIFY_RUST=$RUST
@@ -144,7 +163,7 @@ export -f changed check_arch_skills_version check_rust run_check report_check
 # Prints why a check is left out of this run, or nothing when it runs.
 skip_reason() {
   case "$1" in
-    "$PERF")
+    "$PERF" | "$PERF_RU")
       if [ "$ci" = true ]; then
         echo "it measures CPU and memory, which vary on a shared runner"
       fi
@@ -177,8 +196,8 @@ for check in "${CHECKS[@]}"; do
   elif [ -n "$reason" ]; then
     printf 'skip  %s  %s\n' "$check" "$reason"
     skipped=$((skipped + 1))
-  elif [ "$check" = "$PERF" ]; then
-    alone+=("$check") # it waits for a low load average and measures CPU
+  elif [ "$check" = "$PERF_RU" ]; then
+    alone+=("$check") # it limits the CPU time and the memory of real processes
   elif [[ " ${SLOW_FIRST[*]} " == *" $check "* ]]; then
     slow+=("$check")
   else
@@ -188,8 +207,11 @@ done
 
 [ "$list" = false ] || exit 0
 
-cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-run_all "$((cores < MAX_JOBS ? cores : MAX_JOBS))" ${slow[@]+"${slow[@]}"} "${together[@]}"
+if [ -z "$jobs" ]; then
+  cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+  jobs=$((cores < MAX_JOBS ? cores : MAX_JOBS))
+fi
+run_all "$jobs" ${slow[@]+"${slow[@]}"} "${together[@]}"
 [ "${#alone[@]}" -eq 0 ] || run_all 1 "${alone[@]}"
 
 failed=()

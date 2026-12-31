@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -17,6 +19,8 @@ import git_env  # drops the variables that Git sets for its own hooks
 from test_byte_stack_routing import host_program
 
 ROOT = Path(__file__).resolve().parents[1]
+# macOS has no call that says which cores this process may use.
+CORES = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
 PLUGIN = ROOT / "plugins/byte-stack"
 SKILL = PLUGIN / "skills/audit"
 LAUNCH = PLUGIN / "skills/bmode/bin/launch.sh"
@@ -32,7 +36,14 @@ def docs_review_line(quote: str) -> int:
 
 REFUTER_LINE = docs_review_line("Give an independent refuter the quotes and locations")
 POST_LINE = docs_review_line("Honor `--no-post` and omit empty reports from the tracker.")
-BEFORE_OK_LOG = "Ran 1 test in 0.001s\n\nOK\n"
+
+
+def complete_log(text):
+    """Return a complete log of the tests: the text, and the line that `audit tests` writes after it."""
+    return f"{text}=== end of the log, {len(text.encode())} bytes ===\n"
+
+
+BEFORE_OK_LOG = complete_log("Ran 1 test in 0.001s\n\nOK\n")
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -216,6 +227,7 @@ class AuditContractTests(unittest.TestCase):
         self.assertIn("references/plugin-evals.md", body)
         self.assertIn('bin/launch.sh" byte-stack audit`', body)
         self.assertIn("settle", body)
+        self.assertIn("`<script> tests <RUN_DIR>`", body)
         self.assertIn("findings with no proposed change", body)
         self.assertIn("section removal candidates", body)
         self.assertIn("Never edit any file outside `plugins/byte-stack/`", body)
@@ -1293,6 +1305,261 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("1 actionable", upheld_summary)
         self.assertIn("2 with no proposed change", upheld_summary)
 
+    def parallel_modules(self, repo):
+        """Give the repository two test modules that end only when both have started. Returns the folder of their marks."""
+        marks = self.tmp / "marks"
+        marks.mkdir()
+        (repo / "scripts/verify.sh").write_text("echo tests/test_left.py\necho tests/test_right.py\n", encoding="utf-8")
+        for name, other in (("left", "right"), ("right", "left")):
+            (repo / f"tests/test_{name}.py").write_text(
+                "from pathlib import Path\n"
+                "import time\n"
+                "import unittest\n"
+                f"marks = Path({str(marks)!r})\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_meet(self):\n"
+                f"        with (marks / '{name}').open('a') as mark:\n"
+                "            mark.write('run\\n')\n"
+                "        end = time.monotonic() + 30\n"
+                f"        while not (marks / '{other}').exists():\n"
+                "            self.assertLess(time.monotonic(), end, 'the other module did not start')\n"
+                "            time.sleep(0.01)\n",
+                encoding="utf-8",
+            )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "parallel modules").returncode, 0)
+        return marks
+
+    def assert_met(self, marks, log):
+        """Each module passed in its first run. A module that ran without the other one fails, and then runs again."""
+        self.assertEqual({mark.name: mark.read_text(encoding="utf-8") for mark in marks.iterdir()},
+                         {"left": "run\n", "right": "run\n"})
+        self.assertEqual(re.findall(r"(?m)^=== test_.* ===$", log.read_text(encoding="utf-8")),
+                         ["=== test_left (exit 0) ===", "=== test_right (exit 0) ==="])
+
+    @unittest.skipIf(CORES < 2, "one core runs one module at a time")
+    def test_tests_and_settle_run_the_modules_at_the_same_time(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "par", source_mode=True)
+        marks = self.parallel_modules(repo)
+        run_dir = self.tmp / "par-run"
+        script = plugin / "skills/bmode/bin/launch.sh"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        proc = run_audit(script, "tests", str(run_dir))
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        self.assert_met(marks, run_dir / "tests-before.log")
+
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+        for mark in marks.iterdir():
+            mark.unlink()
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        self.assert_met(marks, run_dir / "tests-after.log")
+        self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "settled")
+
+        # The plugin can hold changes now, so its tests no longer say how it was before.
+        before = (run_dir / "tests-before.log").read_text(encoding="utf-8")
+        late = run_audit(script, "tests", str(run_dir))
+        self.assertEqual((late.returncode, late.stderr), (2, "apply already ran for this RUN_DIR\n"))
+        self.assertEqual((run_dir / "tests-before.log").read_text(encoding="utf-8"), before)
+
+    def test_a_module_that_a_signal_ends_is_a_failure_before_and_after(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "sig", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        (repo / "scripts/verify.sh").write_text("echo tests/test_crash.py\necho tests/test_sample.py\n", encoding="utf-8")
+        crash = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        passes = "import unittest\nclass T(unittest.TestCase):\n    def test_pass(self):\n        pass\n"
+        for name, before in (("known", crash), ("new", passes)):
+            with self.subTest(name):
+                (repo / "tests/test_crash.py").write_text(before, encoding="utf-8")
+                self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+                self.assertEqual(git_cmd(repo, "commit", "-qm", name).returncode, 0)
+                run_dir = self.tmp / f"sig-{name}"
+                for step in (("plan", "alpha", "--out"), ("tests",), ("report",)):
+                    proc = run_audit(script, *step, str(run_dir))
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                problem = "Test module `test_crash` failed before apply."
+                self.assertEqual(problem in (run_dir / "findings.json").read_text(encoding="utf-8"), before == crash)
+                self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 0)
+                (repo / "tests/test_crash.py").write_text(crash, encoding="utf-8")
+                self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+                state = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+                self.assertEqual((state["reverted"], state["newly_failed"]), (False, []) if before == crash else (True, ["test_crash"]))
+                self.assertEqual(git_cmd(repo, "checkout", "-q", "--", "plugins").returncode, 0)
+
+    def test_nothing_of_a_module_outlives_the_command(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "end", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        # A shell starts a background job with SIGINT ignored, and a child process inherits that.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        marks = self.tmp / "marks"
+        marks.mkdir()
+        (repo / "tests/test_sample.py").write_text(
+            "from pathlib import Path\n"
+            "import os, subprocess, sys, tempfile, time, unittest\n"
+            f"marks = Path({str(marks)!r})\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_hang(self):\n"
+            "        folder = tempfile.mkdtemp()\n"
+            "        if (marks / 'hang').exists():\n"
+            "            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+            "            (marks / 'part').write_text(f'{os.getpid()} {child.pid} {folder}')\n"
+            "            (marks / 'part').rename(marks / 'started')\n"
+            "            time.sleep(300)\n"
+            "        (marks / 'folder').write_text(folder)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(git_cmd(repo, "add", "-A").returncode, 0)
+        self.assertEqual(git_cmd(repo, "commit", "-qm", "a module that hangs").returncode, 0)
+
+        def runs(pid):
+            stat = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, check=False).stdout
+            return bool(stat.strip()) and not stat.startswith("Z")
+
+        def stop(command, run_dir, number):
+            (marks / "hang").touch()
+            proc = subprocess.Popen(
+                ["/bin/sh", str(script), "byte-stack", "audit", command, str(run_dir)],
+                env={**os.environ, "BYTE_STACK_BIN": str(host_program())},
+            )
+            self.addCleanup(proc.kill)
+            end = time.monotonic() + 60
+            while not (marks / "started").exists():
+                self.assertLess(time.monotonic(), end, "the module did not start")
+                time.sleep(0.02)
+            worker, child, folder = (marks / "started").read_text(encoding="utf-8").split(" ", 2)
+            (marks / "started").unlink()
+            (marks / "hang").unlink()
+            proc.send_signal(number)
+            self.assertEqual(proc.wait(timeout=30), -number)
+            end = time.monotonic() + 10
+            try:
+                while runs(worker) or runs(child) or Path(folder).exists():
+                    self.assertLess(time.monotonic(), end, "a process or a folder of the module is left")
+                    time.sleep(0.02)
+            finally:
+                for pid in filter(runs, (worker, child)):
+                    os.kill(int(pid), signal.SIGKILL)
+
+        run_dir = self.tmp / "end-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
+        for number in signals:
+            with self.subTest(command="tests", number=number):
+                stop("tests", run_dir, number)
+                self.assertFalse((run_dir / "tests-before.log").exists())
+        for step in ("tests", "report", "apply"):
+            self.assertEqual(run_audit(script, step, str(run_dir)).returncode, 0)
+        self.assertFalse(Path((marks / "folder").read_text(encoding="utf-8")).exists())
+        for number in signals:
+            with self.subTest(command="settle", number=number):
+                stop("settle", run_dir, number)
+        # An interrupted `settle` can run again.
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        self.assertEqual(json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))["phase"], "settled")
+        self.assertEqual(list(repo.rglob("__pycache__")), [])
+
+    def test_a_relative_temporary_folder_leaves_nothing_in_the_checkout(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "rel", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        caller = self.tmp / "caller"
+        (caller / "reltmp").mkdir(parents=True)
+        run_dir = self.tmp / "rel-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        env = {**os.environ, "BYTE_STACK_BIN": str(host_program()), "TMPDIR": "reltmp"}
+        # With this variable Python writes no compiled file at all.
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        proc = subprocess.run(["/bin/sh", str(script), "byte-stack", "audit", "tests", str(run_dir)], cwd=caller, env=env,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(git_cmd(repo, "status", "--porcelain", "--ignored").stdout, "")
+        self.assertEqual(list((caller / "reltmp").iterdir()), [])
+
+    def test_a_log_that_was_cut_off_counts_as_not_run(self):
+        _, plugin = build_synthetic_plugin(self.tmp / "cut", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "cut-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "tests", str(run_dir)).returncode, 0)
+        log = run_dir / "tests-before.log"
+        whole = log.read_text(encoding="utf-8")
+        cut = whole[:whole.rindex("=== end of the log")] + "=== test_b (ex"
+        log.write_text(cut, encoding="utf-8")
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        self.assertIn("before could not run", (run_dir / "report.md").read_text(encoding="utf-8"))
+        proc = run_audit(script, "apply", str(run_dir))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("tests could not run: tests-before.log is cut off", proc.stderr)
+        self.assertIn("Run `audit tests` again", proc.stderr)
+        # After a complete log, `settle` can still meet one that was cut off. It then takes the change back.
+        log.write_text(whole, encoding="utf-8")
+        for step in ("report", "apply"):
+            self.assertEqual(run_audit(script, step, str(run_dir)).returncode, 0)
+        log.write_text(cut, encoding="utf-8")
+        self.assertEqual(run_audit(script, "settle", str(run_dir)).returncode, 0)
+        state = json.loads((run_dir / "apply.json").read_text(encoding="utf-8"))
+        self.assertEqual((state["tests_could_not_run"], state["reverted"]), (True, True))
+        self.assertIn("Run `audit tests` again", (run_dir / "tests-after.log").read_text(encoding="utf-8"))
+
+    def test_a_module_that_prints_the_last_line_of_a_log_hides_no_failure(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "forged", source_mode=True)
+        line = "=== end of the log ===\n"  # as an older program wrote it
+        (repo / "tests/test_a.py").write_text(
+            "import sys, unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n"
+            f"import atexit; atexit.register(sys.stderr.write, {line!r})\n", encoding="utf-8")
+        (repo / "tests/test_b.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self): self.fail()\n", encoding="utf-8")
+        (repo / "scripts/verify.sh").write_text("echo tests/test_a.py\necho tests/test_b.py\n", encoding="utf-8")
+        git_cmd(repo, "add", "-A")
+        git_cmd(repo, "commit", "-qm", "two modules")
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "forged-run"
+        for step in (("plan", "alpha", "--out"), ("tests",), ("report",)):
+            self.assertEqual(run_audit(script, *step, str(run_dir)).returncode, 0)
+        self.assertIn("before 1 failed", (run_dir / "report.md").read_text(encoding="utf-8"))
+        log = run_dir / "tests-before.log"
+        whole = log.read_text(encoding="utf-8")
+        log.write_text(whole[:whole.index(line) + len(line)], encoding="utf-8")
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        self.assertIn("before could not run", (run_dir / "report.md").read_text(encoding="utf-8"))
+        self.assertEqual(run_audit(script, "apply", str(run_dir)).returncode, 2)
+
+    def test_this_module_loads_where_python_cannot_read_the_cpu_affinity(self):
+        code = "import os; vars(os).pop('sched_getaffinity', None); import test_byte_stack_audit"
+        proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "tests", capture_output=True, text=True, check=False)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+    def test_tests_records_a_failing_module_and_refuses_when_it_cannot_run(self):
+        repo, plugin = build_synthetic_plugin(self.tmp / "bad", source_mode=True)
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "bad-run"
+        run_dir.mkdir()
+        for args, message in (([], "usage error"), (["--x"], "usage error"), ([str(run_dir)], "plan.json")):
+            proc = run_audit(script, "tests", *args)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn(message, proc.stderr)
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        sample = repo / "tests/test_sample.py"
+        sample.write_text(sample.read_text(encoding="utf-8").replace("assertTrue(True)", "fail('no')"), encoding="utf-8")
+        self.assertEqual(run_audit(script, "tests", str(run_dir)).returncode, 0)
+        self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)
+        findings = json.loads((run_dir / "findings.json").read_text(encoding="utf-8"))["findings"]
+        self.assertTrue([f for f in findings if f["evidence"] == "test" and "test_sample" in json.dumps(f)], findings)
+
+        (run_dir / "tests-before.log").unlink()
+        (repo / "scripts/verify.sh").write_text("exit 1\n", encoding="utf-8")
+        proc = run_audit(script, "tests", str(run_dir))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("tests could not run", proc.stderr)
+        self.assertFalse((run_dir / "tests-before.log").exists())
+
+    def test_tests_refuses_an_installed_copy(self):
+        _, plugin = build_synthetic_plugin(self.tmp / "inst")
+        script = plugin / "skills/bmode/bin/launch.sh"
+        run_dir = self.tmp / "inst-run"
+        self.assertEqual(run_audit(script, "plan", "alpha", "--out", str(run_dir)).returncode, 0)
+        proc = run_audit(script, "tests", str(run_dir))
+        self.assertEqual((proc.returncode, proc.stderr), (2, "nothing tested: the installed copy is read-only\n"))
+
     def test_apply_preconditions_idempotency_and_settle_noop(self):
         repo, plugin = build_synthetic_plugin(self.tmp / "precond", source_mode=True)
         run_dir = self.tmp / "precond-run"
@@ -1807,7 +2074,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertEqual(run_audit(sf, "plan", "alpha", "--approve", "--out", str(rf)).returncode, 0)
         self.assertEqual(run_audit(sf, "report", str(rf)).returncode, 0)
         (rf / "tests-before.log").write_text(
-            "FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
+            complete_log("FAIL: test_fail (test_sample.T)\nRan 1 test in 0.001s\nFAILED (failures=1)\n"),
             encoding="utf-8",
         )
         self.assertEqual(run_audit(sf, "apply", str(rf)).returncode, 0)
@@ -2070,7 +2337,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         script = plugin / "skills/bmode/bin/launch.sh"
         self.assertEqual(run_audit(script, "plan", "alpha", "--approve", "--out", str(run_dir)).returncode, 0)
         (run_dir / "tests-before.log").write_text(
-            "FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n",
+            complete_log("FAIL: test_broken (test_sample.SampleTest)\nRan 1 test in 0.001s\nFAILED (failures=1)\n"),
             encoding="utf-8",
         )
         self.assertEqual(run_audit(script, "report", str(run_dir)).returncode, 0)

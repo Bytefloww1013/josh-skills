@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use byte_stack_core::assets::{Scalar, parse_scalar};
+use byte_stack_core::assets::{Scalar, listed_skills, parse_scalar};
 use byte_stack_core::rx::{lines, rx, strip};
 
+use super::PLUGIN;
 use super::state::{Finding, Severity, Static};
 
 rx!(ASSET_REF = r"(?<![A-Za-z0-9_./:-])(?:references|scripts)/([A-Za-z0-9_./-]+)");
@@ -34,6 +35,11 @@ const DESCRIPTION_LIMIT: usize = 250;
 pub(super) const DESCRIPTION_BUDGET: i64 = 5000;
 /// The most characters for the descriptions of the skills that the model may start by itself.
 pub(super) const MODEL_INVOCABLE_BUDGET: i64 = 3000;
+/// The most bytes that one playbook makes an agent read: the playbook, and the skills and principles that it requires.
+///
+/// The largest one, `refactoring.md`, took 16,251 bytes when this limit was set. The room above it is small on
+/// purpose, so that text which every run of a playbook loads can't grow unnoticed.
+const PLAYBOOK_LIMIT: usize = 17_000;
 /// Skill names that a host already uses for a command of its own.
 const HOST_COMMANDS: [&str; 4] = ["compact", "grill-me", "plan", "swarm"];
 /// The longest body of a `SKILL.md`, in lines.
@@ -181,7 +187,7 @@ impl<'t> Head<'t> {
             .filter(|entry| matches!(entry.key, "skills" | "principles" | "optional-companions"))
     }
 
-    /// Returns the bare names of skills and principles that a playbook declares, each with its entry.
+    /// Returns the names of this plugin's skills and principles that a playbook declares, each with its entry.
     fn declared_skills(&self) -> impl Iterator<Item = (&Entry<'t>, &str)> {
         self.skill_lists()
             .filter_map(|entry| Some((entry, entry.value.as_ref()?.as_str())))
@@ -189,10 +195,18 @@ impl<'t> Head<'t> {
                 names
                     .split(',')
                     .map(strip)
+                    .map(own_name)
                     .filter(|name| !name.is_empty() && !name.contains(':'))
                     .map(move |name| (entry, name))
             })
     }
+}
+
+/// Drops the name of this plugin from `byte-stack:<name>`.
+fn own_name(name: &str) -> &str {
+    name.strip_prefix(PLUGIN)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or(name)
 }
 
 /// Reports whether a value goes on in the rows after it, as a nested map, a list or more text.
@@ -528,6 +542,7 @@ pub(super) fn run(files: &Files, scope: &Scope<'_>) -> Static {
     };
     for path in &paths {
         if let Some(text) = files.text(path) {
+            findings.extend(playbook_size(files, path, text));
             check_markdown(files, &skills, path, text, &mut findings);
         }
     }
@@ -625,6 +640,48 @@ fn skill_sizes(skill: &str, head: &Head<'_>) -> Vec<Finding> {
             &path,
             format!("SKILL.md body is {rows} lines (limit {BODY_LIMIT})."),
             "Move detail into references/ files.",
+        ));
+    }
+    found
+}
+
+/// Checks how much text a playbook makes an agent read. The agent opens an optional companion only when it needs one, so
+/// that text does not count.
+fn playbook_size(files: &Files, path: &str, text: &str) -> Vec<Finding> {
+    let mut found = Vec::new();
+    if !path.starts_with("skills/bmode/playbooks/") {
+        return found;
+    }
+    let mut bytes = text.len();
+    // `assets expand` refuses a list with a bad name, and `undeclared` reports it.
+    for (section, skill) in listed_skills(text).unwrap_or_default() {
+        if section == "optional-companions" {
+            continue;
+        }
+        if !skill.is_in(Some(PLUGIN)) {
+            found.push(size(
+                path,
+                format!(
+                    "The playbook requires `{skill}`, and an audit can't count the bytes of another plugin."
+                ),
+                "List it under optional-companions.",
+            ));
+            continue;
+        }
+        let file = if section == "principles" {
+            format!("{PRINCIPLES}{}.md", skill.slug)
+        } else {
+            format!("skills/{}/SKILL.md", skill.slug)
+        };
+        bytes += files.text(&file).map_or(0, str::len);
+    }
+    if bytes > PLAYBOOK_LIMIT {
+        found.push(size(
+            path,
+            format!(
+                "The playbook and what it requires are {bytes} bytes (limit {PLAYBOOK_LIMIT})."
+            ),
+            "Trim these files, or require fewer skills and principles.",
         ));
     }
     found
@@ -1322,8 +1379,84 @@ mod tests {
     }
 
     #[test]
+    fn the_playbook_limit_counts_what_the_playbook_requires() {
+        let head = "---\nskills: how\nprinciples: principle-a\noptional-companions: big\n---\n";
+        let text = |length: usize| "x".repeat(length);
+        let sizes = |playbook: usize, skill: usize, card: usize, scope: &str| {
+            let playbook = head.to_owned() + &text(playbook - head.len());
+            let files = plugin(&[
+                ("skills/bmode/playbooks/p.md", &playbook),
+                ("skills/bmode/SKILL.md", ""),
+                ("skills/how/SKILL.md", &text(skill)),
+                ("skills/big/SKILL.md", &text(PLAYBOOK_LIMIT)),
+                (
+                    "skills/bmode/references/principles/principle-a.md",
+                    &text(card),
+                ),
+            ]);
+            let skills = vec!["bmode".to_owned()];
+            let scope = Scope {
+                skills,
+                full: false,
+                playbook: scope,
+            };
+            let found = run(&files, &scope).findings;
+            let found = found.into_iter().filter(|found| found.kind == "size");
+            found.map(|found| found.problem).collect::<Vec<_>>()
+        };
+        for scope in ["", "p"] {
+            assert_eq!(sizes(5_000, 6_000, 6_000, scope), Vec::<String>::new());
+            for (playbook, skill, card) in [
+                (5_001, 6_000, 6_000),
+                (5_000, 6_001, 6_000),
+                (5_000, 6_000, 6_001),
+            ] {
+                assert_only(
+                    &sizes(playbook, skill, card, scope),
+                    "requires are 17001 bytes (limit 17000)",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_with_the_plugin_before_it_counts_like_a_bare_one() {
+        let long = "x".repeat(PLAYBOOK_LIMIT);
+        let found = |lists: &str| {
+            let files = plugin(&[
+                (
+                    "skills/bmode/playbooks/p.md",
+                    &format!("---\n{lists}\n---\n"),
+                ),
+                ("skills/bmode/SKILL.md", ""),
+                ("skills/how/SKILL.md", &long),
+                ("skills/bmode/references/principles/principle-a.md", &long),
+            ]);
+            let problems = audit(&files, true).findings.into_iter();
+            let problems = problems.filter(|found| found.path.ends_with("/p.md"));
+            problems.map(|found| found.problem).collect::<Vec<_>>()
+        };
+        for lists in [
+            "skills: byte-stack:how",
+            "principles: byte-stack:principle-a",
+        ] {
+            assert_only(&found(lists), "(limit 17000)");
+        }
+        // The bytes of the other files still count.
+        let both = found("skills: arch-skills:audit, byte-stack:how");
+        assert_eq!(both.len(), 2, "{both:?}");
+        for text in ["can't count the bytes of another plugin", "(limit 17000)"] {
+            assert!(both.iter().any(|found| found.contains(text)), "{both:?}");
+        }
+        assert_eq!(
+            found("optional-companions: arch-skills:audit, byte-stack:how"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn a_principle_is_a_card_and_not_a_skill() {
-        let playbook = "---\nskills: how\nprinciples: principle-a, how, principle-b\n---\n# P\n";
+        let playbook = "---\nskills: how\nprinciples: byte-stack:principle-a, how, byte-stack:principle-b\n---\n# P\n";
         let files = plugin(&[
             ("skills/bmode/SKILL.md", "# bmode\n"),
             ("skills/bmode/playbooks/p.md", playbook),

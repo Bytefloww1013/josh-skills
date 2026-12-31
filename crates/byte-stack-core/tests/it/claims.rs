@@ -11,7 +11,8 @@ use byte_stack_core::claims::{
 use byte_stack_core::proc::{EnvMap, Runner};
 use serde_json::{Value, json};
 
-use crate::common::{self, Temp, git, is_fast};
+use crate::common::{self, Temp, git};
+use crate::cpu::is_fast;
 
 const MARKER: &str = "SYNTHETICMARKERQX";
 const CARGO: &str = r#"[package]

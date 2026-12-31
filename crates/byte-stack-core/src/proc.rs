@@ -4,11 +4,14 @@ use std::backtrace::Backtrace;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -148,6 +151,13 @@ impl Call {
     }
 
     fn command(&self) -> Result<Command, ProcError> {
+        let mut command = Command::new(self.find()?);
+        self.set_up(command.args(&self.args));
+        Ok(command)
+    }
+
+    /// Returns the path of the program.
+    fn find(&self) -> Result<PathBuf, ProcError> {
         let empty = OsString::new();
         let path = match self.lookup {
             Lookup::Path => self.env.get(OsStr::new("PATH")).unwrap_or(&empty),
@@ -159,16 +169,15 @@ impl Call {
         } else {
             find_program(&self.program, path)
         };
-        let mut command = Command::new(program.ok_or_else(|| ProcError::new(Kind::Missing))?);
-        command
-            .args(&self.args)
-            .env_clear()
-            .envs(&self.env)
-            .process_group(0);
+        program.ok_or_else(|| ProcError::new(Kind::Missing))
+    }
+
+    /// Gives a command the environment and the folder of this call, and a process group of its own.
+    fn set_up(&self, command: &mut Command) {
+        command.env_clear().envs(&self.env).process_group(0);
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
-        Ok(command)
     }
 }
 
@@ -308,25 +317,36 @@ impl Runner {
         if let Some(mock) = &self.mock {
             return mock.answer(call);
         }
-        let mut child = call
-            .command()?
-            .stdin(if call.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| ProcError::new(Kind::Io(error)))?;
-        let result = collect(&mut child, call);
-        if result.is_err() {
-            kill_group(&child);
-            // The kill can only fail for a process that is gone, and then this returns at once.
-            let _ = child.kill();
-            let _ = child.wait();
+        let mut command = call.command()?;
+        command.stdin(if call.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        run_to_end(&mut command, call)
+    }
+
+    /// Runs a program as [`Self::run`] does, in a process group of its own that also ends when the guard does.
+    ///
+    /// The program gets no input: a [`Call::stdin`] has no effect. What it leaves in its group when it is done ends with
+    /// the guard.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProcError`] in the same cases as [`Self::run`].
+    pub fn run_guarded(&self, call: &Call, guard: &Guard) -> Result<Output, ProcError> {
+        #[cfg(feature = "test-util")]
+        if let Some(mock) = &self.mock {
+            return mock.answer(call);
         }
-        result
+        let mut command = guard.shell_for(&call.find()?)?;
+        call.set_up(command.args(&call.args));
+        let output = run_to_end(&mut command, call)?;
+        // Only the shell starts its first line of errors with this name, and only when it can't start the program.
+        if !output.success() && output.stderr.starts_with(MEMBER_NAME.as_bytes()) {
+            return Err(io_error(io::Error::other("the shell can't start it")));
+        }
+        Ok(output)
     }
 
     /// Starts a program and returns at once. Its input and output are empty, and it outlives this process.
@@ -347,6 +367,153 @@ impl Runner {
             .map(drop)
             .map_err(|error| ProcError::new(Kind::Io(error)))
     }
+}
+
+/// Starts a program of a [`Guard`], after a reader in the same process group that kills the group when the guard ends.
+///
+/// The input is the guard's socket. The reader waits for a line or the end of it, and gets one of them when the process
+/// that has the guard drops it or is gone, whatever the reason was. A `0` always means the group of the caller, so the
+/// `kill` can't reach another program, even when the number of a group that ended has a new owner. `exec` keeps the
+/// process, so the program leads the group, and its exit code or signal arrives as it is.
+///
+/// The reader holds none of the program's output, and the program doesn't get the socket. A background job reads
+/// `/dev/null` unless its input is named, so the socket moves to 3 first.
+const MEMBER: &str = r#"
+exec 3<&0 </dev/null
+( trap '' HUP INT QUIT TERM; { read -r line <&3; kill -s KILL 0; } >/dev/null 2>&1 & )
+exec 3<&-
+exec "$@"
+"#;
+
+/// The name that the shell of [`MEMBER`] gives itself in its own errors.
+const MEMBER_NAME: &str = "byte-stack guard: ";
+
+/// Makes the folder of a [`Guard`], prints its absolute path, and removes it when all groups are gone.
+///
+/// `PIPE` is ignored for the case that nobody reads the path any more.
+///
+/// The standard error is the other end of the socket that the readers of [`MEMBER`] have. When the input ends, `yes`
+/// writes a line for each reader. It stops when nobody has that end any more, so when each reader is dead. The `KILL`
+/// that ended a reader went to its whole group at once. A process that was just killed can still finish a write, so the
+/// folder may need a second try. A test can leave a folder that it made read-only.
+const CLEANER: &str = r#"
+exec 3>&2 2>/dev/null
+trap '' HUP INT PIPE QUIT TERM
+folder=$(mktemp -d) && folder=$(CDPATH='' cd -- "$folder" && pwd -P) || exit 1
+printf '%s\n' "$folder"
+exec >&-
+read -r line
+yes '' >&3
+exec 3>&-
+for try in 1 2 3 4 5 6 7 8 9 10; do
+	rm -rf -- "$folder" && exit
+	chmod -R u+rwX -- "$folder"
+	sleep 0.1
+done
+exit 1
+"#;
+
+/// Ends programs that must not outlive this process, and has a temporary folder for them.
+///
+/// [`Runner::run_guarded`] gives each program a process group of its own. When the guard is dropped, or this process is
+/// killed, each group kills itself, and then the folder is removed. A program that moves to another group or session is
+/// not covered.
+#[derive(Debug)]
+pub struct Guard {
+    /// The end of the socket that each program's reader gets a copy of.
+    members: Option<UnixStream>,
+    /// The input of the cleaner. Its end is the sign to clean up.
+    pipe: Option<ChildStdin>,
+    cleaner: Child,
+    folder: PathBuf,
+}
+
+impl Guard {
+    /// Starts the guard and waits for its folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProcError`] when the shell does not start or can't make the folder.
+    pub fn start(env: &EnvMap) -> Result<Self, ProcError> {
+        let (members, held) = UnixStream::pair().map_err(io_error)?;
+        let mut cleaner = Command::new("/bin/sh")
+            .args(["-c", CLEANER])
+            .env_clear()
+            .envs(env)
+            .env("PATH", SAFE_PATH)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(OwnedFd::from(held))
+            .spawn()
+            .map_err(io_error)?;
+        let mut line = Vec::new();
+        if let Some(out) = cleaner.stdout.take() {
+            BufReader::new(out)
+                .read_until(b'\n', &mut line)
+                .map_err(io_error)?;
+        }
+        if line.pop() != Some(b'\n') {
+            // The shell has ended, and this frees its number.
+            let _ = cleaner.wait();
+            return Err(io_error(io::Error::other("no temporary folder")));
+        }
+        Ok(Self {
+            members: Some(members),
+            pipe: cleaner.stdin.take(),
+            cleaner,
+            folder: OsString::from_vec(line).into(),
+        })
+    }
+
+    /// Returns the absolute path of the temporary folder. Only this user can read it.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Returns the shell that starts a program of this guard. The program's arguments can follow.
+    fn shell_for(&self, program: &Path) -> Result<Command, ProcError> {
+        let socket = self.members.as_ref().map(UnixStream::try_clone);
+        let socket = socket.transpose().map_err(io_error)?;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", MEMBER, MEMBER_NAME.trim_end_matches(": ")])
+            .arg(program)
+            .stdin(socket.map_or_else(Stdio::null, |end| OwnedFd::from(end).into()));
+        Ok(command)
+    }
+}
+
+impl Drop for Guard {
+    /// Waits until the groups are dead and the folder is gone.
+    fn drop(&mut self) {
+        self.members = None;
+        self.pipe = None;
+        // Nothing is left to do for a process that is gone already.
+        let _ = self.cleaner.wait();
+    }
+}
+
+fn io_error(error: io::Error) -> ProcError {
+    ProcError::new(Kind::Io(error))
+}
+
+/// Starts a program, and waits for its end. On an error its whole group is killed.
+fn run_to_end(command: &mut Command, call: &Call) -> Result<Output, ProcError> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io_error)?;
+    let result = collect(&mut child, call);
+    if result.is_err() {
+        kill_group(&child);
+        // The kill can only fail for a process that is gone, and then this returns at once.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn collect(child: &mut Child, call: &Call) -> Result<Output, ProcError> {

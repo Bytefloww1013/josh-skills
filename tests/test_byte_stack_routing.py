@@ -362,6 +362,18 @@ def host_program(programs: Path = LAUNCH.parent) -> Path:
     return program
 
 
+def run_audit(launch: Path) -> dict:
+    """Run the shipped `byte-stack audit` on the plugin that holds this launcher, and return its static checks."""
+    with tempfile.TemporaryDirectory() as tmp:
+        proc = subprocess.run(
+            ["/bin/sh", str(launch), "byte-stack", "audit", "plan", "--full", "--out", f"{tmp}/run"],
+            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(host_program())}, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"byte-stack audit failed: {proc.stderr}")
+        return json.loads(Path(tmp, "run/static.json").read_text(encoding="utf-8"))
+
+
 def audit_skills(skills_dir: Path) -> dict:
     """Run the shipped `byte-stack audit` on a folder of skills, and return its static checks.
 
@@ -384,14 +396,7 @@ def audit_skills(skills_dir: Path) -> dict:
             # The program looks for bmode to find its plugin. An empty description adds nothing to the budgets.
             (plugin / "skills/bmode/SKILL.md").write_text("---\nname: bmode\n---\n", encoding="utf-8")
             skills += 1
-        launch = plugin / "skills/bmode/bin/launch.sh"
-        proc = subprocess.run(
-            ["/bin/sh", str(launch), "byte-stack", "audit", "plan", "--full", "--out", f"{tmp}/run"],
-            cwd=tmp, env={**os.environ, "BYTE_STACK_BIN": str(host_program())}, capture_output=True, text=True, check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"byte-stack audit failed: {proc.stderr}")
-        static = json.loads(Path(tmp, "run/static.json").read_text(encoding="utf-8"))
+        static = run_audit(plugin / "skills/bmode/bin/launch.sh")
     if static["total_skills"] != skills:
         raise RuntimeError("byte-stack audit read another plugin")
     return static
@@ -405,6 +410,25 @@ def find_audit_errors(skills_dir: Path) -> list[str]:
         for found in audit_skills(skills_dir)["findings"]
         if found["kind"] in ("invocation", "size") and (has_bmode or not found["path"].startswith("skills/bmode/"))
     ]
+
+
+def playbook_size_problems(launch: Path) -> list[str]:
+    """Return each finding of the audit about the size of a playbook, also one about bytes that it can't count."""
+    return [
+        f"{Path(found['path']).name}: {found['problem']}"
+        for found in run_audit(launch)["findings"]
+        if found["kind"] == "size" and found["path"].startswith("skills/bmode/playbooks/")
+    ]
+
+
+def oversized_playbooks(launch: Path) -> dict[str, int]:
+    """Return each playbook that is over the byte limit of the audit, with the bytes that the audit counts for it."""
+    problem = re.compile(r"The playbook and what it requires are (\d+) bytes")
+    return {
+        Path(found["path"]).name: int(match[1])
+        for found in run_audit(launch)["findings"]
+        if (match := problem.match(found["problem"]))
+    }
 
 
 def _parse_yaml_scalar(raw_val: str, path: str) -> object:
@@ -1705,6 +1729,55 @@ class PlaybookMetadataTests(unittest.TestCase):
                     self.assertIn(section, ("skills", "principles", "optional-companions"))
                     self.assertEqual(status, "installed", row_line)
                     self.assertTrue(Path(skill_path).is_file(), f"missing SKILL.md for {ref}: {skill_path}")
+
+    def test_the_files_that_a_playbook_requires_stay_within_the_byte_limit(self):
+        self.assertEqual(playbook_size_problems(LAUNCH), [])
+
+    def test_a_required_skill_of_another_plugin_hides_no_byte(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "plugins/byte-stack"
+            shutil.copytree(ROOT / "plugins/byte-stack", plugin)
+            launch = plugin / LAUNCH.relative_to(ROOT / "plugins/byte-stack")
+            path = plugin / "skills/bmode/playbooks/refactoring.md"
+            text = path.read_text(encoding="utf-8")
+            foreign = re.sub(r"(?m)^skills:", "skills: arch-skills:state-machine-audit,", text, count=1)
+            self.assertNotEqual(foreign, text)
+            uncounted = ("refactoring.md: The playbook requires `arch-skills:state-machine-audit`, "
+                         "and an audit can't count the bytes of another plugin.")
+            path.write_text(foreign, encoding="utf-8")
+            self.assertEqual(playbook_size_problems(launch), [uncounted])
+            path.write_text(foreign + "x" * 3_000, encoding="utf-8")
+            self.assertIn(uncounted, playbook_size_problems(launch))
+            self.assertGreater(oversized_playbooks(launch).get("refactoring.md", 0), 17_000)
+
+    def test_the_audit_counts_the_bytes_that_expand_loads_for_every_playbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins = Path(tmp) / "plugins"
+            for name in ("byte-stack", "arch-skills"):
+                shutil.copytree(ROOT / "plugins" / name, plugins / name)
+            launch = plugins / LAUNCH.relative_to(ROOT / "plugins")
+            playbooks = sorted((plugins / "byte-stack/skills/bmode/playbooks").glob("*.md"))
+            # The audit names only a playbook that is over its limit, so each one gets more text.
+            for path in playbooks:
+                path.write_text(path.read_text(encoding="utf-8") + "x" * 20_000, encoding="utf-8")
+            for prefix in ("", "byte-stack:"):
+                with self.subTest(prefix=prefix):
+                    for path in playbooks:
+                        text = re.sub(
+                            r"(?m)^((?:skills|principles):)(.*)$",
+                            lambda row: row[1] + re.sub(r"(?<![\w:-])(?=[a-z])", prefix, row[2]),
+                            path.read_text(encoding="utf-8"), count=2,
+                        )
+                        path.write_text(text, encoding="utf-8")
+                    loaded = {}
+                    for path in playbooks:
+                        expanded = run_assets(launch, "expand", "playbooks", path.stem, "--strict")
+                        self.assertEqual(expanded.returncode, 0, expanded.stderr)
+                        rows = [row.split("\t") for row in expanded.stdout.splitlines()]
+                        self.assertTrue(all(row[1].startswith(prefix) for row in rows[1:] if row[0] in ("skills", "principles")))
+                        files = [row[-1] for row in rows if row[0] != "optional-companions"]
+                        loaded[path.name] = sum(Path(file).stat().st_size for file in files)
+                    self.assertEqual(oversized_playbooks(launch), loaded)
 
     def test_verification_baseline_is_stated_once_in_bmode(self):
         self.assertIn("`references/principles/principle-prove-it-works.md` says", BMODE_SKILL.read_text(encoding="utf-8"))

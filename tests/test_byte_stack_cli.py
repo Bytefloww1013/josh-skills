@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_env  # drops the variables that Git sets for its own hooks
+from cargo_build import BUILD
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ("assets", "audit", "capture-playbook", "check-claims", "check-report", "extract-assets", "fill-brief", "init",
@@ -47,8 +48,7 @@ PULL_REQUEST = {
 
 def build():
     """Build the program from this checkout and return its path."""
-    cmd = ["cargo", "build", "--locked", "--quiet", "--package", "byte-stack", "--message-format=json"]
-    result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    result = subprocess.run(BUILD, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     messages = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
     found = [Path(m["executable"]) for m in messages if m.get("executable")]
     return next(path for path in found if path.name == "byte-stack")
@@ -99,6 +99,14 @@ class CliCase(unittest.TestCase):
         result = self.start(["sh", self.skills / "bmode/bin/launch.sh", "byte-stack", tool, *args], stdin)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
+
+
+class BuildTests(unittest.TestCase):
+    def test_the_rust_check_of_verify_does_not_replace_a_program_that_runs(self):
+        program = build()
+        before = program.stat()
+        subprocess.run(["cargo", "test", "--locked", "--no-run", "--quiet"], cwd=ROOT, check=True)
+        self.assertEqual(program.stat().st_ino, before.st_ino)
 
 
 class ToolTests(CliCase):

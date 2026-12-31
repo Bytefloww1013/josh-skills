@@ -1,12 +1,15 @@
 //! Program calls that end, and that never run a program from the current folder.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use byte_stack_core::proc::{
-    Call, EnvMap, Runner, find_program, gh, gh_failure, is_executable, time_limit,
+    Call, EnvMap, Guard, Runner, find_program, gh, gh_failure, is_executable, time_limit,
 };
 
 use crate::common::{Temp, env};
@@ -17,8 +20,13 @@ fn sh(script: &str, timeout: Duration) -> Call {
     Call::new("sh", ["-c", script], env(), timeout)
 }
 
-fn program(folder: &Temp, name: &str, mode: u32) {
-    let path = folder.write(name, "#!/bin/sh\necho ran\n");
+/// Makes a program. `cp` writes the file, because the system starts no program that a process can still write to, and a
+/// process that another test starts at that moment has a copy of each file that is open here.
+fn program(folder: &Temp, name: &str, text: &str, mode: u32) {
+    let source = folder.write(&format!("{name}.txt"), text);
+    let path = folder.path().join(name);
+    let copied = Command::new("cp").arg(source).arg(&path).status().unwrap();
+    assert!(copied.success());
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -77,10 +85,163 @@ fn a_time_limit_ends_the_whole_group() {
 }
 
 #[test]
+fn a_guard_gives_programs_a_folder_and_removes_it() {
+    let guard = Guard::start(&env()).unwrap();
+    let folder = guard.folder().to_path_buf();
+    let run = |script: &str, timeout| {
+        let call = sh(script, timeout).cwd(&folder);
+        Runner::native().run_guarded(&call, &guard)
+    };
+    let output = run("cat; pwd; echo no >&2; exit 3", SECOND * 20).unwrap();
+    assert_eq!(
+        (output.code, output.stdout_text(), output.stderr_text()),
+        (3, format!("{}\n", folder.display()), "no\n".to_owned())
+    );
+    assert_eq!(run("kill -SEGV $$", SECOND * 20).unwrap().code, -11);
+    assert!(run("sleep 30", SECOND / 2).unwrap_err().is_timeout());
+    let missing = Call::new("no-such-program", [""; 0], env(), SECOND);
+    let error = Runner::native().run_guarded(&missing, &guard).unwrap_err();
+    assert!(error.is_missing(), "{error}");
+    // A test can leave a folder that nobody can write to.
+    run(
+        "mkdir locked && touch locked/file && chmod 500 locked",
+        SECOND * 20,
+    )
+    .unwrap();
+    assert!(folder.join("locked/file").exists());
+    drop(guard);
+    assert!(!folder.exists());
+}
+
+/// Reads two process numbers from a program's output.
+fn two_numbers(output: &str) -> (String, String) {
+    let (one, two) = output.trim().split_once(' ').expect("two numbers");
+    (one.to_owned(), two.trim().to_owned())
+}
+
+/// Reports a process that still runs. One that ended and that nobody has waited for doesn't count.
+fn runs(id: &str) -> bool {
+    let state = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
+    let state = state.unwrap().stdout;
+    !state.is_empty() && !state.starts_with(b"Z")
+}
+
+/// Waits until a process is gone. The system can need a moment to end it after a kill.
+fn ends(id: &str) -> bool {
+    let end = Instant::now() + SECOND * 20;
+    while runs(id) && Instant::now() < end {
+        thread::sleep(SECOND / 100);
+    }
+    !runs(id)
+}
+
+#[test]
+fn a_guard_ends_what_many_short_programs_leave_in_their_groups() {
+    let guard = Guard::start(&env()).unwrap();
+    // Each program is done at once, and leaves a process that holds none of its output.
+    let script = "sleep 60 >/dev/null 2>&1 & echo $! $(ps -o pgid= -p $$)";
+    let left: Vec<(String, String)> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..12)
+            .map(|_| {
+                scope.spawn(|| {
+                    let run = || Runner::native().run_guarded(&sh(script, SECOND * 60), &guard);
+                    [run(), run(), run()].map(|done| two_numbers(&done.unwrap().stdout_text()))
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .flat_map(|run| run.join().unwrap())
+            .collect()
+    });
+    let groups: BTreeSet<&String> = left.iter().map(|(_, group)| group).collect();
+    assert_eq!(groups.len(), 36, "each program has a group of its own");
+    assert!(left.iter().all(|(id, _)| runs(id)));
+    drop(guard);
+    for (id, _) in &left {
+        assert!(ends(id), "{id} outlived the guard");
+    }
+}
+
+#[test]
+fn a_time_limit_ends_the_whole_group_of_a_guarded_program() {
+    let guard = Guard::start(&env()).unwrap();
+    let ids = guard.folder().join("ids");
+    let script = "sleep 60 & echo $! $$ >ids; wait";
+    let call = sh(script, SECOND).cwd(guard.folder());
+    let error = Runner::native().run_guarded(&call, &guard).unwrap_err();
+    assert!(error.is_timeout(), "{error}");
+    let (child, program) = two_numbers(&fs::read_to_string(ids).unwrap());
+    // The guard still runs, and so do the other programs.
+    assert!(ends(&child), "the child outlived the limit");
+    assert!(ends(&program));
+    drop(guard);
+}
+
+#[test]
+fn a_guarded_program_that_kills_its_group_ends_no_other_program() {
+    let guard = Guard::start(&env()).unwrap();
+    let run = |script: &str| {
+        let call = sh(script, SECOND * 60).cwd(guard.folder());
+        Runner::native().run_guarded(&call, &guard)
+    };
+    thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            run("touch started; until test -e killed; do sleep 0.01; done; echo done").unwrap()
+        });
+        while !guard.folder().join("started").exists() {
+            thread::sleep(SECOND / 100);
+        }
+        for signal in ["KILL", "TERM"] {
+            let code = run(&format!("kill -s {signal} 0; sleep 60")).unwrap().code;
+            assert_eq!(code, if signal == "KILL" { -9 } else { -15 });
+        }
+        // A program still starts, and lets the first one end.
+        assert_eq!(run("touch killed").unwrap().code, 0);
+        assert_eq!(other.join().unwrap().stdout_text(), "done\n");
+    });
+}
+
+#[test]
+fn a_guarded_program_that_the_system_cannot_start_is_an_error() {
+    let temp = Temp::new();
+    program(&temp, "broken", "#!/no/such/program\n", 0o755);
+    let guard = Guard::start(&env()).unwrap();
+    let broken = temp.path().join("broken").to_str().unwrap().to_owned();
+    let call = Call::new(broken, [""; 0], env(), SECOND * 20);
+    for result in [
+        Runner::native().run_guarded(&call, &guard),
+        Runner::native().run(&call),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.fixed().to_string(), "the program did not start");
+    }
+    // The same exit code from a program that did start is its own.
+    let output = Runner::native().run_guarded(&sh("exit 127", SECOND * 20), &guard);
+    assert_eq!(output.unwrap().code, 127);
+}
+
+#[test]
+fn the_folder_of_a_guard_has_an_absolute_path() {
+    let temp = Temp::new();
+    let here = std::env::current_dir().unwrap();
+    let up = here.components().skip(1).map(|_| "../").collect::<String>();
+    let relative = up + temp.path().strip_prefix("/").unwrap().to_str().unwrap();
+    let mut env = env();
+    env.insert("TMPDIR".into(), relative.into());
+    let guard = Guard::start(&env).unwrap();
+    assert_eq!(
+        guard.folder().parent(),
+        Some(&*temp.path().canonicalize().unwrap())
+    );
+    drop(guard);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn a_program_comes_from_absolute_folders_only() {
     let folder = Temp::new();
-    program(&folder, "tool", 0o755);
-    program(&folder, "data", 0o644);
+    program(&folder, "tool", "#!/bin/sh\necho ran\n", 0o755);
+    program(&folder, "data", "#!/bin/sh\necho ran\n", 0o644);
     fs::create_dir(folder.path().join("dir")).unwrap();
     let path = folder.path().as_os_str();
     assert_eq!(find_program("tool", path), Some(folder.path().join("tool")));

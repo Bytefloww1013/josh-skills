@@ -15,6 +15,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cargo_build import BUILD
+
 ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG = ROOT / "plugins/byte-stack/CHANGELOG.md"
 RELEASE_SCRIPT = ROOT / ".github/scripts/byte_stack_release.py"
@@ -30,6 +33,7 @@ def load_release():
 
 
 release = load_release()
+release.BUILD_UPDATER = BUILD
 
 
 def entries(path):

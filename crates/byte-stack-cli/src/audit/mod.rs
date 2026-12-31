@@ -23,6 +23,9 @@ use crate::outcome::Outcome;
 
 const HELP: &str = include_str!("../help/audit.txt");
 
+/// The name of the plugin that an audit reads.
+const PLUGIN: &str = "byte-stack";
+
 /// The plugin in its source checkout, relative to the top.
 const PLUGIN_DIR: &str = "plugins/byte-stack";
 
@@ -91,16 +94,17 @@ fn dispatch(context: &Context, args: &[String]) -> Done {
     let plugin = Plugin::locate(context)?;
     match args.split_first() {
         None => Err(format!(
-            "usage error: pass plan, report, apply, or settle\nValid skills: {}",
+            "usage error: pass plan, tests, report, apply, or settle\nValid skills: {}",
             shown(&list_skills(&plugin.root))
         )
         .into()),
         Some((command, rest)) => match command.as_str() {
             "plan" => plan::run(context, &plugin, rest),
+            "tests" => apply::tests(context, &plugin, rest),
             "report" => report::run(context, &plugin, rest),
             "apply" => apply::apply(context, &plugin, rest),
             "settle" => apply::settle(context, &plugin, rest),
-            _ => Err("unknown subcommand; expected plan, report, apply, or settle".into()),
+            _ => Err("unknown subcommand; expected plan, tests, report, apply, or settle".into()),
         },
     }
 }
@@ -119,7 +123,7 @@ impl Plugin {
         let bmode = fs::canonicalize(bmode)?;
         let root = bmode.ancestors().nth(2).ok_or(ALONE)?.to_path_buf();
         let manifest = read_manifest(&root).ok_or(ALONE)?;
-        if manifest["name"] != "byte-stack" || !root.join("skills").is_dir() {
+        if manifest["name"] != PLUGIN || !root.join("skills").is_dir() {
             return Err(ALONE.into());
         }
         let version = match &manifest["version"] {
@@ -208,7 +212,7 @@ fn check_folder_text(raw: &str, refusal: &str) -> Done {
     Ok(())
 }
 
-/// Reads the only argument of `report`, `apply` and `settle`: the folder of an audit.
+/// Reads the only argument of `tests`, `report`, `apply` and `settle`: the folder of an audit.
 fn run_dir(context: &Context, raw: &str) -> Done<PathBuf> {
     check_folder_text(raw, "invalid RUN_DIR argument")?;
     let path = context.path(raw);

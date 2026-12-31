@@ -290,17 +290,25 @@ pub fn is_under(path: &Path, ancestor: &Path) -> bool {
     resolve_lenient(path).starts_with(resolve_lenient(ancestor))
 }
 
-/// Writes sorted, indented JSON and a newline to a file, in one step that leaves either the old or the new content.
+/// Writes sorted, indented JSON and a newline to a file, as [`write_text_atomic`] does.
+///
+/// # Errors
+///
+/// Returns an [`AssetError`] in the same cases as [`write_text_atomic`].
+pub fn write_json_atomic(path: &Path, value: &Value) -> Result<(), AssetError> {
+    write_text_atomic(path, &(dumps(value, Style::SORTED) + "\n"))
+}
+
+/// Writes text to a file, in one step that leaves either the old or the new content.
 ///
 /// # Errors
 ///
 /// Returns an [`AssetError`] when the path is a symlink or not a regular file, or when a system call fails.
-pub fn write_json_atomic(path: &Path, value: &Value) -> Result<(), AssetError> {
+pub fn write_text_atomic(path: &Path, text: &str) -> Result<(), AssetError> {
     check_regular(path)?;
     let fs = Fs::native();
     let parent = parent_of(path)?;
     fs::create_dir_all(parent).map_err(|error| AssetError::io(error, parent))?;
-    let text = dumps(value, Style::SORTED) + "\n";
     let staged = Staged::create(&fs, parent, ".assets-manifest-", ".tmp", text.as_bytes())?;
     check_regular(path)?;
     fs.replace(&staged.path, path)

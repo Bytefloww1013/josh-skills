@@ -36,6 +36,20 @@ bash scripts/verify.sh
 
 `scripts/verify.sh` holds the only list of the checks. The Antigravity install check runs in an isolated `HOME` and is skipped when `agy` is not on `PATH`. On each pull request, `.github/workflows/verify.yml` runs the script with `--ci`, which leaves out the checks that a shared runner can't run and prints the reason for each.
 
+By default the script runs one check per core at the same time, up to 12. To set another number, pass `--jobs <n>`. Compiled Python goes to a temporary folder that the script removes when it ends.
+
+`byte-stack audit` limits the text that an agent loads, and the checks fail when byte-stack goes over a limit. Each limit is a constant in `crates/byte-stack-cli/src/audit/checks.rs`:
+
+| Text | Constant |
+| --- | --- |
+| One skill description | `DESCRIPTION_LIMIT` |
+| All skill descriptions | `DESCRIPTION_BUDGET` |
+| The descriptions of skills that a model can start | `MODEL_INVOCABLE_BUDGET` |
+| The body of one `SKILL.md` | `BODY_LIMIT` |
+| One bmode playbook with the skills and principles that it requires | `PLAYBOOK_LIMIT` |
+
+The audit also reports a reference file that is longer than `REFERENCE_LIMIT` and has no contents list. The checks don't fail on that.
+
 The checks need Rust 1.89 or later with `rustfmt` and `clippy`, and Python 3, Git and `rg`. To run only the Rust checks:
 
 ```

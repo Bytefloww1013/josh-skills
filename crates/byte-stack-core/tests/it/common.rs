@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 use byte_stack_core::proc::{EnvMap, current_env};
 
@@ -99,13 +98,4 @@ pub fn git(cwd: &Path, args: &[&str]) -> String {
         .expect("text")
         .trim_end()
         .to_owned()
-}
-
-/// Fails when the work takes far longer than linear work does, even on a slow machine with an unoptimized build.
-pub fn is_fast<T>(what: &str, work: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let out = work();
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "{what} took {took:?}");
-    out
 }

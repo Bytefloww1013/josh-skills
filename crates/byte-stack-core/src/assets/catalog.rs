@@ -623,6 +623,21 @@ impl Expansion {
     }
 }
 
+/// Lists what the frontmatter of a playbook names, each with its section, in the order in which an agent loads them.
+///
+/// # Errors
+///
+/// Returns a [`FixedError`] for a frontmatter that can't be read, and for an entry that is not a skill name.
+pub fn listed_skills(playbook: &str) -> Result<Vec<(&'static str, SkillRef)>, FixedError> {
+    let front = parse_frontmatter(playbook)?;
+    let mut listed = Vec::new();
+    for section in EXPAND_SECTIONS {
+        let skills = parse_skill_list(front.get(section).unwrap_or(""))?;
+        listed.extend(skills.into_iter().map(|skill| (section, skill)));
+    }
+    Ok(listed)
+}
+
 /// Drops the frontmatter of a skill file or a principle card. It can hold YAML that is not flat, so nothing in it is read.
 fn after_frontmatter(text: &str) -> &str {
     text.strip_prefix("---\n")
@@ -650,25 +665,20 @@ pub fn expand_playbook(
     };
     let content = read_text(&path)?;
     let invalid = |error| AssetError::invalid(error, Some(&path));
-    let front = parse_frontmatter(&content).map_err(invalid)?;
     let mut finder = SkillFinder::new(hosts, owner, project);
     let mut skills = Vec::new();
-    for section in EXPAND_SECTIONS {
-        let listed = front.get(section).unwrap_or("");
-        for skill in parse_skill_list(listed).map_err(invalid)? {
-            let path = if section == "principles" && finder.is_own(&skill) {
-                let key = format!("principles/{}", skill.slug);
-                resolve(hosts.git(), Some(cwd), Kind::References, &key, owner)?
-                    .map(|(_, path)| path)
-            } else {
-                finder.find(&skill)
-            };
-            skills.push(Expanded {
-                section,
-                skill,
-                path,
-            });
-        }
+    for (section, skill) in listed_skills(&content).map_err(invalid)? {
+        let path = if section == "principles" && finder.is_own(&skill) {
+            let key = format!("principles/{}", skill.slug);
+            resolve(hosts.git(), Some(cwd), Kind::References, &key, owner)?.map(|(_, path)| path)
+        } else {
+            finder.find(&skill)
+        };
+        skills.push(Expanded {
+            section,
+            skill,
+            path,
+        });
     }
     Ok(Some(Expansion {
         source,
@@ -703,7 +713,7 @@ impl<'a> SkillFinder<'a> {
 
     /// Reports whether a name belongs to the owner's own plugin. Without a plugin root, every name does.
     fn is_own(&self, skill: &SkillRef) -> bool {
-        skill.plugin.is_none() || self.plugin_root.is_none() || skill.plugin == self.own_plugin
+        self.plugin_root.is_none() || skill.is_in(self.own_plugin.as_deref())
     }
 
     fn find(&mut self, skill: &SkillRef) -> Option<PathBuf> {

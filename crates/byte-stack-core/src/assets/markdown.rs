@@ -244,6 +244,14 @@ impl std::fmt::Display for SkillRef {
     }
 }
 
+impl SkillRef {
+    /// Reports whether a name in a playbook of `plugin` means a skill of that same plugin.
+    #[must_use]
+    pub fn is_in(&self, plugin: Option<&str>) -> bool {
+        self.plugin.is_none() || self.plugin.as_deref() == plugin
+    }
+}
+
 /// Reads a comma-separated list of skills, without repeats.
 ///
 /// # Errors

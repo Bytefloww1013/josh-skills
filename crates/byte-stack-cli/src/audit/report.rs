@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use byte_stack_core::fs_safe::write_json_atomic;
+use byte_stack_core::fs_safe::{write_json_atomic, write_text_atomic};
 use byte_stack_core::git::git_blob_sha1;
 use byte_stack_core::json::{Layout, Style, dumps};
 use byte_stack_core::rx::{rx, strip, unix_line_ends};
@@ -23,11 +23,56 @@ rx!(TEST_FAILED = concat!(
     r"^(?:FAIL|ERROR):\s+(?:([A-Za-z0-9_]+)\s+\(unittest\.loader\._FailedTest",
     r"|[^\s]+\s+\(([A-Za-z0-9_]+)\.)"
 ));
-rx!(MODULE_FAILED = r"^=== (test_[a-z0-9_]+) \(exit [1-9][0-9]*\) ===$");
+rx!(MODULE_ENDED = r"^=== (test_[a-z0-9_]+) \((.*)\) ===$");
 
 /// Reports a log or an output in which at least one test ran.
 pub(super) fn ran_tests(text: &str) -> bool {
     RAN_TESTS.is_match(text, false)
+}
+
+/// How a test module ended. Only [`Self::Passed`] is a pass, in memory and in a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    Passed,
+    /// The exit code, or minus the signal number when a signal ended the module.
+    Failed(i32),
+    TimedOut,
+    /// Python did not start.
+    CouldNotRun,
+}
+
+impl Ended {
+    /// The text of a pass in a log. Each other text is a failure.
+    const PASSED: &'static str = "exit 0";
+
+    pub(super) const fn from_code(code: i32) -> Self {
+        if code == 0 {
+            Self::Passed
+        } else {
+            Self::Failed(code)
+        }
+    }
+
+    /// Returns the line of a log that comes before the output of a module.
+    pub(super) fn heading(self, module: &str) -> String {
+        let how = match self {
+            Self::Passed => Self::PASSED.to_owned(),
+            Self::Failed(code) if code < 0 => format!("signal {}", code.unsigned_abs()),
+            Self::Failed(code) => format!("exit {code}"),
+            Self::TimedOut => "timed out".to_owned(),
+            Self::CouldNotRun => "could not run".to_owned(),
+        };
+        format!("=== {module} ({how}) ===")
+    }
+
+    /// Returns the module that a heading names, when it did not pass.
+    fn failed_module(line: &str) -> Option<&str> {
+        let groups = MODULE_ENDED.groups(line)?;
+        match groups[..] {
+            [_, Some(module), how] if how != Some(Self::PASSED) => Some(module),
+            _ => None,
+        }
+    }
 }
 
 /// The log of one run of the test modules.
@@ -35,13 +80,50 @@ pub(super) fn ran_tests(text: &str) -> bool {
 pub(super) struct TestLog {
     /// The modules that failed, in name order.
     pub(super) failed: Vec<String>,
-    /// Whether any test ran at all.
+    /// Whether the log is complete. A failure can be in the part that is gone.
+    whole: bool,
+    /// Whether any test ran, and the log is complete.
     pub(super) ran: bool,
     /// The lines that warn about skill descriptions that are too close to each other.
     pub(super) collisions: Vec<String>,
 }
 
 impl TestLog {
+    /// The start of the last line of a complete log.
+    const END: &'static str = "=== end of the log, ";
+
+    /// Returns the last line for the text before it. The size keeps a line that an older program copied from the output
+    /// of a module from looking like this one.
+    fn end(text: &str) -> String {
+        format!("{}{} bytes ===\n", Self::END, text.len())
+    }
+
+    /// Writes a log in one step. The start of the last line is taken out of `text`, so it stands in a log only once.
+    pub(super) fn write(path: &Path, text: &str) -> Done {
+        // `read` changes the line ends too, and a new line must not appear there.
+        let text = unix_line_ends(text.to_owned()).replace(Self::END, "=== end of a log, ");
+        let end = Self::end(&text);
+        Ok(write_text_atomic(path, &(text + &end))?)
+    }
+
+    /// Returns why the tests in this log prove nothing.
+    pub(super) const fn problem(&self) -> Option<&'static str> {
+        if !self.whole {
+            Some(
+                "tests-before.log is cut off or from an older version. Run `audit tests` again before `audit apply`",
+            )
+        } else if !self.ran {
+            Some("tests before apply did not run")
+        } else {
+            None
+        }
+    }
+
+    fn is_whole(text: &str) -> bool {
+        text.rfind(Self::END)
+            .is_some_and(|at| text[at..] == Self::end(&text[..at]))
+    }
+
     /// Reads a log, or returns `None` when the audit's folder has no such file.
     pub(super) fn read(path: &Path) -> Done<Option<Self>> {
         if !is_plain_file(path) {
@@ -58,15 +140,11 @@ impl TestLog {
             .lines()
             .filter_map(|line| {
                 let line = strip(line);
-                let groups = MODULE_FAILED
-                    .groups(line)
-                    .or_else(|| TEST_FAILED.groups(line))?;
-                groups
-                    .into_iter()
-                    .skip(1)
-                    .flatten()
-                    .next()
-                    .map(str::to_owned)
+                let failed = Ended::failed_module(line).or_else(|| {
+                    let groups = TEST_FAILED.groups(line)?;
+                    groups.into_iter().skip(1).flatten().next()
+                });
+                failed.map(str::to_owned)
             })
             .collect();
         failed.sort();
@@ -80,9 +158,11 @@ impl TestLog {
             })
             .map(|line| strip(line).to_owned())
             .collect();
+        let whole = Self::is_whole(text);
         Self {
             failed,
-            ran: ran_tests(text),
+            whole,
+            ran: whole && ran_tests(text),
             collisions,
         }
     }
@@ -307,11 +387,79 @@ fn delete_patch(snapshot: &Path, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::TestLog;
+    use std::fs;
+
+    use super::{Ended, TestLog};
+
+    #[test]
+    fn only_a_pass_reads_as_a_pass() {
+        for ended in [
+            Ended::from_code(0),
+            Ended::from_code(1),
+            Ended::from_code(-11),
+            Ended::TimedOut,
+            Ended::CouldNotRun,
+        ] {
+            let log = TestLog::parse(&ended.heading("test_a"));
+            assert_eq!(log.failed.is_empty(), ended == Ended::Passed, "{ended:?}");
+        }
+        // An older program wrote a signal as a negative code.
+        assert_eq!(
+            TestLog::parse("=== test_a (exit -11) ===\n").failed,
+            ["test_a"]
+        );
+    }
+
+    /// Writes a log, and returns its text.
+    fn written(name: &str, text: &str) -> String {
+        let name = format!("byte-stack-log-{name}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        TestLog::write(&path, text).unwrap();
+        let whole = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        whole
+    }
+
+    #[test]
+    fn a_log_that_was_cut_off_counts_as_not_run() {
+        let passed = Ended::Passed.heading("test_a");
+        let text = format!("{passed}\nRan 1 test in 0.1s\n");
+        let whole = written("cut", &format!("{text}=== test_b (exit 1) ===\n"));
+        let log = TestLog::parse(&whole);
+        assert_eq!((log.failed, log.ran), (vec!["test_b".to_owned()], true));
+        for end in 0..whole.len() {
+            assert!(!TestLog::parse(&whole[..end]).ran, "{:?}", &whole[..end]);
+        }
+    }
+
+    #[test]
+    fn a_module_cannot_print_the_last_line_of_a_log() {
+        let heading = Ended::Passed.heading("test_a");
+        let start = format!("{heading}\nRan 1 test in 0.1s\n");
+        // The module knows the size of all text before its line, and it can end a line in two other ways.
+        for before in ["", "x\r", "x\r\n"] {
+            let known = start.clone() + &before.replace("\r\n", "\n").replace('\r', "\n");
+            let forged = TestLog::end(&known);
+            let text = format!("{start}{before}{forged}=== test_b (exit 1) ===\n");
+            let whole = written("forged", &text);
+            assert!(TestLog::parse(&whole).ran);
+            for end in 0..whole.len() {
+                assert!(!TestLog::parse(&whole[..end]).ran, "{:?}", &whole[..end]);
+            }
+        }
+        // An older program copied each line as it was.
+        for line in [
+            "=== end of the log ===\n",
+            "=== end of the log, 9 bytes ===\n",
+        ] {
+            assert!(!TestLog::parse(&(start.clone() + line)).ran, "{line}");
+        }
+    }
 
     #[test]
     fn a_log_names_failed_modules_and_collision_warnings() {
-        let log = TestLog::parse(concat!(
+        let parse = |text: &str| TestLog::parse(&(text.to_owned() + &TestLog::end(text)));
+        let log = parse(concat!(
             "=== test_a (exit 1) ===\nFAIL: test_x (test_b.Case.test_x)\n",
             "ERROR: test_c (unittest.loader._FailedTest.test_c)\n",
             "=== test_d (exit 0) ===\n  Warning: collision of x and y\nRan 2 tests in 0.1s\n",
@@ -319,6 +467,6 @@ mod tests {
         assert_eq!(log.failed, ["test_a", "test_b", "test_c"]);
         assert_eq!(log.collisions, ["Warning: collision of x and y"]);
         assert!(log.ran);
-        assert!(!TestLog::parse("Ran 0 tests in 0.0s").ran);
+        assert!(!parse("Ran 0 tests in 0.0s\n").ran);
     }
 }

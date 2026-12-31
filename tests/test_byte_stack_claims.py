@@ -218,8 +218,11 @@ class CheckerTests(Fixture):
                 self.assertFalse((self.repo / "out.txt").exists())
 
     def test_check_timeout_fails_the_claim(self):
-        line = "CLAIM slow || CHECK git rev-parse --verify HEAD\n"
-        result = self.check(body="x\n", title="", claims_text=line, env={"CLAIMS_CHECK_TIMEOUT": "0.0001"})
+        if not shutil.which("rg", path=SAFE_PATH):
+            self.skipTest("not on the system PATH: rg")
+        os.mkfifo(self.repo / "pipe")  # nothing writes to it, so the read ends only at the time limit
+        line = "CLAIM slow || CHECK rg x pipe\n"
+        result = self.check(body="x\n", title="", claims_text=line, env={"CLAIMS_CHECK_TIMEOUT": "0.2"})
         self.assertFalse(result["ok"])
         self.assertIn("timed out", result["claims"][0]["why"])
         result = self.check(body="x\n", title="", claims_text=line, budget=0.5)
