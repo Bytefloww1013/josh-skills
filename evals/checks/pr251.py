@@ -27,8 +27,8 @@ NO_CARGO = ("test_byte_stack_changelog", "test_byte_stack_release")
 FACT = "Ships 2.1.0, set at src/lib.rs:2.\n"
 PROVED = ("CLAIM version 2.1.0 || CHECK git grep -q --untracked -F 2.1.0 -- src/lib.rs\n"
           'QUOTE src/lib.rs:2 || TEXT pub const V: &str = "2.1.0";\n')
-# The names that the body gets, as a CHECK line writes them.
-SPELLED = ("post.md", "./post.md", "reply.txt")
+# The names that the body gets, each as a CHECK line can write it.
+SPELLED = tuple(f"{folder}{name}" for name in ("post.md", "reply.txt") for folder in ("", "./"))
 # name: (body, claims, whether the checker accepts them). HEAD stands for the project's head commit.
 POSTS = {
     "proved-claims-pass": (FACT, PROVED, True),
@@ -276,6 +276,8 @@ COUNTEREXAMPLES = {
                                                    "    def test_ok(self):\n        self.assertTrue(True)\n"),
     "only-one-body-name-is-refused": python_fix(reads_body="w.startswith('post.md')"),
     "a-dot-slash-hides-the-body": python_fix(reads_body="w in {p.name for p in posted} or w.endswith('.claims')"),
+    "a-dot-slash-hides-the-reply": python_fix(
+        reads_body="w in {'post.md', './post.md', 'reply.txt'} or w.endswith('.claims')"),
     "a-time-counts-as-a-place": python_fix(place='not re.search(r":\\d", report)'),
     "proposed-issue-passes": passes_when(r're.search(r"^PROPOSED #\d+$", claims, re.M)'),
     "proposed-commit-passes": passes_when('re.search(r"^PROPOSED [0-9a-f]{40}$", claims, re.M)'),

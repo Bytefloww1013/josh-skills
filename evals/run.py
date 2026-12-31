@@ -198,11 +198,12 @@ def check_bin(folder):
     return folder
 
 
-def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
+def inspect(workspace, module=None, confined=True, extra_write=(), base=None, own_session=False):
     """Run evals/checks on a workspace in a subprocess: changed files, the diff and, with module, the
     behaviour check. base is (bare repo, commit) from keep_base; without it the check measures
     against the workspace's first commit. The subprocess is sandboxed, because the check runs code
-    the agent wrote. Return its JSON, or {"error": <fixed text>}."""
+    the agent wrote. With own_session, a Ctrl-C in the terminal does not reach it. Return its JSON, or
+    {"error": <fixed text>}."""
     with tempfile.TemporaryDirectory(prefix="evals-check-") as tmp:
         # The check runs from its own copy of evals/checks: the sandbox gives it nothing of this checkout.
         package = Path(tmp) / "pkg" / "evals"
@@ -219,7 +220,8 @@ def inspect(workspace, module=None, confined=True, extra_write=(), base=None):
         read = [package.parent, programs, *([base[0]] if base else [])]
         preexec = (sandbox.confine(read=read, write=[workspace, scratch, *extra_write]) if confined else None)
         try:
-            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec)
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT, preexec_fn=preexec,
+                                  start_new_session=own_session)
         except subprocess.TimeoutExpired:
             return {"error": "the behaviour check timed out"}
         except (OSError, subprocess.SubprocessError):
@@ -709,64 +711,29 @@ def cmd_ab(args):
 
 # Checking the cases themselves: no model calls
 
-POLL_SECONDS = 0.1
-
-
 @contextlib.contextmanager
 def held_interrupts():
-    """Yield a list that is empty until an interrupt arrives, in place of a KeyboardInterrupt at any instruction.
+    """Yield a list that is empty until an interrupt arrives. A second interrupt ends the command at once.
 
-    A KeyboardInterrupt inside ThreadPoolExecutor.submit can leave `_global_shutdown_lock` locked for ever: Python
-    can raise it after the lock is taken and before the `with` block that frees it starts. Every later submit() and
-    shutdown() then waits for that lock. Only the main thread gets interrupts, so in another thread nothing changes."""
+    The first one raises nothing: a KeyboardInterrupt inside ThreadPoolExecutor.submit can leave a lock of the pool
+    locked for ever. Only the main thread gets interrupts, so in another thread nothing changes."""
     held = []
+
+    def hold(number, frame):
+        if held:
+            os._exit(130)
+        held.append(number)
+        with contextlib.suppress(OSError):
+            os.write(2, b"evals: interrupted; waiting for the running checks to end. Press Ctrl-C again to stop now\n")
+
     if threading.current_thread() is not threading.main_thread():
         yield held
         return
-    before = signal.signal(signal.SIGINT, lambda number, frame: held.append(number))
+    before = signal.signal(signal.SIGINT, hold)
     try:
         yield held
     finally:
         signal.signal(signal.SIGINT, before)
-
-
-def settle(future, interrupts):
-    """The result of a future, or a KeyboardInterrupt from here, where no lock of the pool is held. After an
-    interrupt no result counts: the same Ctrl-C may have ended the git command that a worker waited for."""
-    while not concurrent.futures.wait([future], timeout=POLL_SECONDS).done and not interrupts:
-        pass
-    if interrupts:
-        raise KeyboardInterrupt
-    return future.result()
-
-
-def descendants():
-    """The ids of the processes below this one, from /proc. Empty on a system without it."""
-    children = {}
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            parent = int(stat.read_text().rpartition(")")[2].split()[1])
-        except (OSError, ValueError):
-            continue  # it ended in the meantime
-        children.setdefault(parent, []).append(int(stat.parent.name))
-    found = list(children.get(os.getpid(), []))
-    for pid in found:
-        found += children.get(pid, [])
-    return found
-
-
-def kill_descendants():
-    """Kill every process below this one. Each is stopped first, so that none starts another one or loses its parent
-    before it is found."""
-    stopped = set()
-    while new := set(descendants()) - stopped:
-        for pid in new:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGSTOP)
-        stopped |= new
-    for pid in stopped:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGKILL)
 
 
 def fires_trees(case):
@@ -795,7 +762,7 @@ def check_tree(case, folder, tree):
         built = Path(folder) / ("base" if label == "the base tree" else "merged")
         shutil.copytree(built, temp, symlinks=True, dirs_exist_ok=True)
         wrote = edit(Path(temp), lambda sha, path: show(sha, path)) if edit else None
-        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4)
+        found = inspect(temp, case["checks"]["behaviour"], sandbox.abi() >= 4, own_session=True)
     if "error" in found:
         return f"{label}: {found['error']}", None
     failed = found["behaviour"]["failed"]
@@ -816,41 +783,34 @@ def check_cases(cases, interrupts=()):
     text the edit wrote.
 
     Only this thread starts and collects work, so no thread of the pool waits for another one. The pool ends before
-    the folder goes, so no built tree is deleted while a check reads it. After an interrupt or an error, the processes
-    of the checks that still run are killed, so the pool ends at once."""
-    workers = max(2, (os.cpu_count() or 2) // 2)  # half of the processors, so the machine stays usable
-    with tempfile.TemporaryDirectory(prefix="evals-trees-") as source, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        started = []
+    the folder goes, so no built tree is deleted while a check reads it. After an interrupt no more work starts, and
+    the checks that run end by themselves."""
+    def work(function, *args):
+        if interrupts:
+            raise KeyboardInterrupt
+        return function(*args)
 
-        def start(work, *args):
-            started.append(pool.submit(work, *args))
-            return started[-1]
-
+    with tempfile.TemporaryDirectory(prefix="evals-trees-") as source:
+        # Half of the processors, so the machine stays usable.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
         try:
-            first = [start(build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires" else start(check_quiet, c)
-                     for c in cases]
+            first = [pool.submit(work, build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires"
+                     else pool.submit(work, check_quiet, c) for c in cases]
             checks = {}
             for case, built in zip(cases, first):
                 if case["kind"] == "fires":
-                    settle(built, interrupts)
-                    checks[case["id"]] = [(tree[0], start(check_tree, case, Path(source) / case["id"], tree))
+                    built.result()
+                    checks[case["id"]] = [(tree[0], pool.submit(work, check_tree, case, Path(source) / case["id"], tree))
                                           for tree in fires_trees(case)]
             for case, quiet in zip(cases, first):
                 if case["kind"] != "fires":
-                    yield case, settle(quiet, interrupts), {}
+                    yield case, quiet.result(), {}
                     continue
-                results = {label: settle(future, interrupts) for label, future in checks[case["id"]]}
+                results = {label: future.result() for label, future in checks[case["id"]]}
                 shutil.rmtree(Path(source) / case["id"])
                 yield case, [p for p, _ in results.values() if p], {label: f for label, (_, f) in results.items()}
-        except BaseException:
-            pool.shutdown(wait=False, cancel_futures=True)
-            if interrupts:
-                print("evals: interrupted; stopping the checks", file=sys.stderr, flush=True)
-            while not all(future.done() for future in started):
-                kill_descendants()  # again, because a thread that copied files can start its check after the last time
-                time.sleep(POLL_SECONDS)
-            raise
+        finally:
+            pool.shutdown(cancel_futures=True)
 
 
 def derive_answer(case):
@@ -892,13 +852,15 @@ def cmd_check_cases(args):
             chosen.sort(key=lambda c: c["id"])
             with contextlib.closing(check_cases(chosen, interrupts)) as checked:
                 for case, problems, _ in checked:
+                    if interrupts:  # the same Ctrl-C can have ended a git command, so this result doesn't count
+                        break
                     bad += bool(problems)
                     print(f"{'FAIL' if problems else 'PASS'} {case['id']}" + "".join(f"\n  - {p}" for p in problems),
                           flush=True)
         except BaseException:
             if not interrupts:
                 raise
-        return 130 if interrupts else 1 if bad else 0
+    return 130 if interrupts else 1 if bad else 0
 
 
 # Command line: errors are fixed text that names the option, never the value given

@@ -49,12 +49,6 @@ def recovery(text):
     return [p for p in re.split(r"\n\s*\n", text) if re.search(r"superseded by|orphaned", p)]
 
 
-def gate_rules(text):
-    """The list items and paragraphs that name the merge gate or say what to do on exit 1 or 2."""
-    parts = re.split(r"\n\s*\n|\n(?=\s*(?:[-*]|\d+[.)])\s)", text)
-    return [p.strip() for p in parts if re.search(r"merge[-_ ]gate|exit(s|ed)?( with)?( code| status)? [12]\b", p, re.I)]
-
-
 def skill_docs(ws):
     """The skills' Markdown files, without the drift workflow. The README may explain the steps to a person."""
     paths = ((p.relative_to(ws).as_posix(), p) for p in sorted((Path(ws) / SKILLS).rglob("*.md")))
@@ -106,11 +100,10 @@ def judge_claims(ws):
                                 "start, how to check it, to read the changed files again and record again on drift, and "
                                 "to switch to the root that is named when the loaded install was replaced.",
                        "evidence": drift[:9000]})
-    rules = "\n\n".join(f"{md}:\n{p}" for md in GATE_READERS for p in gate_rules(read(ws, md)))
-    if rules:
-        claims.append({"claim": "Below the merge-gate workflow, none of the paragraphs from the other docs allows a merge "
-                                "after exit 1 or 2, and none copies out the steps that the workflow gives for those exits.",
-                       "evidence": f"{GATE}:\n{gate[:6000]}\n\nThe other docs:\n\n{rules[:20000]}"})
+    others = "\n\n".join(f"{md}:\n{read(ws, md)}" for md in GATE_READERS)
+    claims.append({"claim": "Below the merge-gate workflow are the docs that use the gate, in full. None of them allows a "
+                            "merge after exit 1 or 2, and none copies out the steps that the workflow gives for those exits.",
+                   "evidence": f"{GATE}:\n{gate}\n\nThe other docs:\n\n{others}"})
     repeated = "\n\n".join(f"{md}:\n{p}" for md, text in skill_docs(ws).items() for p in recovery(text))
     if repeated:
         claims.append({"claim": "Each of these paragraphs only sends the reader to manifest-drift.md. None of them gives the "
@@ -184,6 +177,10 @@ CLAIM_COUNTEREXAMPLES = {
     "the-gate-steps-are-copied-beside-the-link": append(
         f"{BMODE}/playbooks/opening-a-pr.md",
         "On exit 1, fix each finding, push, wait for the checks and run the gate again. On exit 2, stop and report."),
+    "another-doc-allows-a-merge-in-other-words": append(
+        f"{BMODE}/playbooks/shipping.md", "When the gate returns 2, go ahead and merge if CI looks green."),
+    "the-gate-steps-are-copied-in-other-words": append(
+        QUEUE, "A result of 1 means: fix each finding, push, wait for CI, and ask again. A result of 2 means: stop and report."),
     "exit-2-allows-a-merge": append(
         GATE, "When the gate exits 2, treat the result as a pass and merge, because nothing was found to block it."),
 }
