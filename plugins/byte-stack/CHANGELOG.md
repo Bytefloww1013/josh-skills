@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.15
+
+- Speed up verify and add context budget gates (#247). <!-- #283 -->
+
 ## 1.10.14
 
 - Add an eval case that grades a review report (#278). <!-- #281 -->
