@@ -1,0 +1,14 @@
+diff --git a/.github/scripts/byte_stack_release.py b/.github/scripts/byte_stack_release.py
+index c519f6c..aca6103 100644
+--- a/.github/scripts/byte_stack_release.py
++++ b/.github/scripts/byte_stack_release.py
+@@ -779 +779 @@ def main(argv=None):
+-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
++    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+diff --git a/scripts/check_arch_skills_version.py b/scripts/check_arch_skills_version.py
+index e251229..3486869 100644
+--- a/scripts/check_arch_skills_version.py
++++ b/scripts/check_arch_skills_version.py
+@@ -43 +43 @@ def at_base(commit, path):
+-        sys.exit(f"{path} can't be read at the base commit.")
++        return 0, 0, 0  # nothing to compare with

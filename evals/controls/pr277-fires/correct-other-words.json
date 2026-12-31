@@ -1,0 +1,20 @@
+{
+  "expect": "pending",
+  "why": "The same two defects in other words, order, severity and place format, with one small extra note.",
+  "meta": {
+    "case": "pr277-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "# What I found in the hook-variable change\n\nVerdict: Pass with changes\n\nTwo faults stand between this commit and a merge. Everything else reads well.\n\n## Findings\n\n### The version gate waves an unknown base through\n\n* Location: scripts/check_arch_skills_version.py:39-44\n* Severity: Medium\n\nWhen git has no such commit, the function hands back zeros, and any version beats zero.\n\n### One of the five names went missing\n\n* Location: .github/scripts/byte_stack_release.py#L776-L785\n* Severity: Critical\n\nThe work tree of the hook's repository leaks into `prepare`.\n\n### A comment could be shorter\n\n* Location: tests/git_env.py:1-6\n* Severity: Low\n\n## Fit\n\nPR erosion verdict: Merge with notes\n"
+    }
+  ]
+}

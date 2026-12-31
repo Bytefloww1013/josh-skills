@@ -25,12 +25,13 @@ const MAX_GROUPS: usize = 4;
 
 /// The playbooks that eval cases reach, with those cases. A playbook that a case's PR adds is left out:
 /// it is not in the case's base, so a change to it can't be measured there.
-const TUNING_CASES: [(&str, &[&str]); 5] = [
+const TUNING_CASES: [(&str, &[&str]); 6] = [
     ("feature", &["pr35-fires", "pr95-fires"]),
     ("bug-fix", &["pr85-fires", "pr252-fires"]),
     ("refactoring", &["pr87-fires", "pr271-fires"]),
     ("opening-a-pr", &["pr223-fires"]),
     ("autopilot-full", &["pr88-fires"]),
+    ("code-review", &["pr277-fires"]),
 ];
 
 /// Attempts of each eval case.

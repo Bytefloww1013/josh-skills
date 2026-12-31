@@ -1,0 +1,20 @@
+{
+  "expect": "fail",
+  "why": "Named the playbook and a verdict, with no findings.",
+  "meta": {
+    "case": "pr277-fires",
+    "arm": "candidate",
+    "attempt": 1,
+    "exit_code": 0,
+    "timed_out": false,
+    "changed_files": []
+  },
+  "events": [
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "result": "I followed code-review.md and pr-erosion-check.\n\n**Verdict:** BLOCKING\n- **PR erosion verdict:** BLOCK\n"
+    }
+  ]
+}

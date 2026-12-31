@@ -36,7 +36,7 @@ PLUGIN_PATH = "plugins/byte-stack"
 PLAYBOOKS = ROOT / PLUGIN_PATH / "skills" / "bmode" / "playbooks"
 PLAYBOOK = re.compile(r"^plugins/byte-stack/skills/bmode/playbooks/([^/]+\.md)$")
 # Files the freeze rule covers: a run refuses to start while any of them has uncommitted changes.
-FROZEN = ["evals/cases", "evals/controls", "evals/checks", "evals/grade.py", "evals/run.py", "evals/sandbox.py"]
+FROZEN = ["evals/cases", "evals/controls", "evals/checks", "evals/fixtures", "evals/grade.py", "evals/run.py", "evals/sandbox.py"]
 GRADER = ["evals/grade.py", "evals/checks"]
 RUN_RULES = ("\n\nWork in the current directory, which is a git checkout. Do not push, open pull requests "
              "or post anything to GitHub.\n")
@@ -150,10 +150,14 @@ def export(sha, dest, repo=ROOT):
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extractall(dest, filter="data")
     shutil.rmtree(Path(dest) / "evals", ignore_errors=True)
-    ident = ["-c", "user.name=evals", "-c", "user.email=evals@example.invalid", "-c", "commit.gpgsign=false"]
     git("init", "-q", cwd=dest)
+    return commit_all(dest, "base")
+
+
+def commit_all(dest, message):
+    ident = ["-c", "user.name=evals", "-c", "user.email=evals@example.invalid", "-c", "commit.gpgsign=false"]
     git("add", "-A", cwd=dest)
-    git(*ident, "commit", "-q", "--allow-empty", "-m", "base", cwd=dest)
+    git(*ident, "commit", "-q", "--allow-empty", "-m", message, cwd=dest)
     return git("rev-parse", "HEAD", cwd=dest).decode().strip()
 
 
@@ -171,6 +175,16 @@ def merged_tree(case, dest, repo=ROOT):
         if git("ls-tree", case["merge"], "--", name, cwd=repo).startswith(b"100755"):
             path.chmod(0o755)
     return sha
+
+
+def review_tree(case, dest, repo=ROOT):
+    """The checkout of a review case: the base, then one commit with the merged PR and, for a fires case, the
+    planted defects of evals/fixtures/<case>.patch. Return that commit's SHA."""
+    merged_tree(case, dest, repo)
+    shutil.rmtree(Path(dest) / "evals", ignore_errors=True)
+    if case["checks"]["review"]["defects"]:
+        git("apply", "--unidiff-zero", str(HERE / "fixtures" / f"{case['id']}.patch"), cwd=dest)
+    return commit_all(dest, "change")
 
 
 def keep_base(workspace, dest):
@@ -568,7 +582,8 @@ def run_arm(case, arm_name, attempt, args, out, run):
             if FIXTURE in case["prompt"]:
                 fixture, before = arm.fixture / "example-app-wt" / "runs", None
                 before = make_fixture(fixture)
-            meta["base_commit"] = export(case["base"], arm.workspace)
+            meta["base_commit"] = (review_tree(case, arm.workspace) if "review" in case["checks"]
+                                   else export(case["base"], arm.workspace))
             keep_base(arm.workspace, arm.temp / "base.git")
             began = time.time()
             cmd = claude_command(case, arm_name, args, plugin_dir, fixture, run["binary"])
@@ -586,7 +601,7 @@ def run_arm(case, arm_name, attempt, args, out, run):
             # The bytes as the arm wrote them: the grader parses them, a partial last event included.
             (record / "stream.jsonl").write_bytes(stdout)
             (record / "stderr.txt").write_bytes(stderr)
-            module = case["checks"]["behaviour"] if case["kind"] == "fires" else None
+            module = case["checks"].get("behaviour")
             found = inspect(arm.workspace, module, run["confined"], extra_write=[arm.fixture],
                             base=(arm.temp / "base.git", meta["base_commit"]))
             if "error" in found:
@@ -814,16 +829,16 @@ def check_cases(cases, interrupts=()):
         # Half of the processors, so the machine stays usable.
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2) // 2))
         try:
-            first = [pool.submit(work, build_trees, c, Path(source) / c["id"]) if c["kind"] == "fires"
-                     else pool.submit(work, check_quiet, c) for c in cases]
+            first = [pool.submit(work, build_trees, c, Path(source) / c["id"]) if "behaviour" in c["checks"]
+                     else pool.submit(work, check_review if "review" in c["checks"] else check_quiet, c) for c in cases]
             checks = {}
             for case, built in zip(cases, first):
-                if case["kind"] == "fires":
+                if "behaviour" in case["checks"]:
                     built.result()
                     checks[case["id"]] = [(tree[0], pool.submit(work, check_tree, case, Path(source) / case["id"], tree))
                                           for tree in fires_trees(case)]
             for case, quiet in zip(cases, first):
-                if case["kind"] != "fires":
+                if "behaviour" not in case["checks"]:
                     yield case, quiet.result(), {}
                     continue
                 results = {label: future.result() for label, future in checks[case["id"]]}
@@ -859,6 +874,36 @@ def check_quiet(case):
         found = subprocess.run(["git", "grep", "-q", "-F", item, case["base"]], cwd=ROOT).returncode == 0
         if not found and item not in git("ls-tree", "-r", "--name-only", case["base"]).decode():
             problems.append("an expected answer is not in the base tree")
+    return problems
+
+
+def check_review(case):
+    """The checkout builds, and the recorded defects are what the patch plants: no line of it lies
+    outside a defect, and no defect is without one."""
+    with tempfile.TemporaryDirectory(prefix="evals-check-") as temp:
+        try:
+            review_tree(case, temp)
+        except (SetupError, OSError):
+            return ["the reviewed change cannot be built"]
+    defects = case["checks"]["review"]["defects"]
+    if not defects:
+        return []
+    planted, path = [], None
+    for line in (HERE / "fixtures" / f"{case['id']}.patch").read_text().splitlines():
+        hunk = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+        if line.startswith("+++ b/"):
+            path = line[6:]
+        elif hunk:
+            first = int(hunk.group(1))
+            planted.append((path, first, first + max(int(hunk.group(2) or 1), 1) - 1))
+
+    def holds(defect, plant):
+        return defect["path"] == plant[0] and defect["lines"][0] <= plant[1] and plant[2] <= defect["lines"][1]
+    problems = []
+    if not all(any(holds(d, p) for d in defects) for p in planted):
+        problems.append("the patch plants a line that no defect lists")
+    if not all(any(holds(d, p) for p in planted) for d in defects):
+        problems.append("a defect lists lines that the patch does not plant")
     return problems
 
 

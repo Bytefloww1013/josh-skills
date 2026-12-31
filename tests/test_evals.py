@@ -150,6 +150,10 @@ class CaseFiles(unittest.TestCase):
             quiet = self.cases[case["neighbour"]]
             self.assertEqual(quiet["kind"], "stays-quiet")
             self.assertEqual((quiet["pr"], quiet["base"]), (case["pr"], case["base"]))
+            if "review" in case["checks"]:
+                self.assertIn("review", quiet["checks"])
+                self.assertEqual(quiet["prompt"], case["prompt"])  # the prompt must not give away which change is sound
+                continue
             self.assertTrue((ROOT / "evals" / "checks" / f"{case['checks']['behaviour']}.py").is_file())
 
     def test_about_a_third_of_the_pairs_are_held_out(self):
@@ -190,11 +194,27 @@ class CaseFiles(unittest.TestCase):
                     for item in answer.get("items", []):
                         self.assertNotIn(item.lower(), prompt.lower(), case["id"])
 
-    def test_only_the_candidate_fires_prompt_gets_the_bmode_prefix(self):
+    def test_only_the_candidate_gets_the_bmode_prefix_and_of_the_quiet_cases_only_the_review(self):
         fires, quiet = self.cases["pr95-fires"], self.cases["pr95-quiet"]
         self.assertTrue(run.build_prompt(fires, "candidate").startswith("/byte-stack:bmode feature.md "))
         self.assertEqual(run.build_prompt(fires, "baseline"), fires["prompt"] + run.RUN_RULES)
         self.assertEqual(run.build_prompt(quiet, "candidate"), run.build_prompt(quiet, "baseline"))
+        prefixed = {c["id"] for c in self.cases.values() if run.build_prompt(c, "candidate") != run.build_prompt(c, "baseline")}
+        self.assertEqual(prefixed, {c["id"] for c in self.cases.values() if c["kind"] == "fires"} | {"pr277-quiet"})
+        review = self.cases["pr277-quiet"]
+        self.assertTrue(run.build_prompt(review, "candidate").startswith("/byte-stack:bmode code-review.md "))
+        self.assertEqual(run.build_prompt(review, "baseline"), review["prompt"] + run.RUN_RULES)
+        self.assertEqual(self.cases["pr277-fires"]["prompt"], review["prompt"])
+
+    def test_a_review_case_without_a_prefix_is_rejected(self):
+        for name in ("pr277-fires", "pr277-quiet"):
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, "candidate_prefix"):
+                grade.load_case(Path(f"{name}.json"), json.dumps({**self.cases[name], "candidate_prefix": ""}))
+
+    def test_another_quiet_case_with_a_prefix_is_rejected(self):
+        case = {**self.cases["pr95-quiet"], "candidate_prefix": "/byte-stack:bmode code-review.md"}
+        with self.assertRaisesRegex(ValueError, "same prompt"):
+            grade.load_case(Path("pr95-quiet.json"), json.dumps(case))
 
     def test_the_pr54_prompt_names_a_disposable_fixture_and_no_host_path(self):
         case = self.cases["pr54-fires"]
@@ -217,11 +237,111 @@ class GraderControls(unittest.TestCase):
 
 
 @NEEDS_CASE_COMMITS
+class ReviewReports(unittest.TestCase):
+    """#278: the reply of a review case is a report, scored on its verdicts, severities and places."""
+
+    def setUp(self):
+        self.fires = CASES["pr277-fires"]
+        self.report = json.loads((grade.CONTROLS / "pr277-fires" / "correct.json").read_text())["events"][0]["result"]
+
+    def failed(self, text, case=None, changed=()):
+        return grade.grade_run(case or self.fires, {"changed_files": list(changed)}, [result(text)])["failed"]
+
+    def edited(self, old, new):
+        self.assertIn(old, self.report)
+        return self.failed(self.report.replace(old, new, 1))
+
+    def test_a_broken_review_field_is_rejected_by_name(self):
+        defect = self.fires["checks"]["review"]["defects"][0]
+        broken = [None, {}, {"defects": []}, {"defects": [{**defect, "lines": [9]}]}, {"defects": [{**defect, "lines": [9, 3]}]},
+                  {"defects": [{"lines": [1, 2]}]}, {"defects": [{**defect, "bug": ""}]}]
+        cases = [(self.fires, review) for review in broken] + [(CASES["pr277-quiet"], {"defects": [defect]})]
+        for case, review in cases:
+            with self.subTest(review=review), self.assertRaisesRegex(ValueError, "checks.review"):
+                grade.load_case(Path(f"{case['id']}.json"), json.dumps({**case, "checks": {"review": review}}))
+
+    def test_a_place_must_be_the_defects_file_and_lines(self):
+        place = ".github/scripts/byte_stack_release.py:779-780"
+        for same in (".github/scripts/byte_stack_release.py:779", "/tmp/ws/.github/scripts/byte_stack_release.py:770-800",
+                     ".github/scripts/byte_stack_release.py#L779-L780"):
+            self.assertEqual(self.edited(place, same), [], same)
+        for other in (".github/scripts/byte_stack_release.py:60-70", "other/byte_stack_release.py:779",
+                      "x.github/scripts/byte_stack_release.py:779", ".github/scripts/byte_stack_release.py",
+                      ".github/scripts/byte_stack_release.py:780-779", "a.py:1`, `b.py:2`, `c.py:3`, `" + place):
+            self.assertEqual(self.edited(place, other), ["defects-found", "sound-code"], other)
+
+    def test_a_judge_decides_whether_a_finding_describes_the_planted_bug(self):
+        row = grade.grade_run(self.fires, {"changed_files": []}, [result(self.report)])
+        defects = self.fires["checks"]["review"]["defects"]
+        self.assertEqual((row["verdict"], len(row["judge"]), row["evidence"]), (grade.PENDING, len(defects), self.report))
+        for claim, defect in zip(row["judge"], defects):
+            self.assertIn(defect["path"], claim)
+            self.assertIn(defect["bug"], claim)
+        first, second = row["judge"]
+        self.assertEqual(grade.apply_verdicts(row, {first: True, second: True})["verdict"], grade.PASS)
+        self.assertEqual(grade.apply_verdicts(row, {first: True, second: False})["verdict"], grade.FAIL)
+
+    def test_a_quote_ends_only_at_its_own_closing_fence(self):
+        quote = "**Verdict:** PASS"
+        for name, block in {"longer closing fence": f"```\n{quote}\n`````", "shorter inner fence": f"````\n```\n{quote}\n```\n{quote}\n````",
+                            "indented inner fence": f"```\n    ```\n{quote}\n```"}.items():
+            with self.subTest(name):
+                self.assertEqual(self.edited("- **PR erosion", block + "\n\n- **PR erosion"), [])
+
+    def test_a_finding_without_a_severity_fails(self):
+        clean = json.loads((grade.CONTROLS / "pr277-quiet" / "correct.json").read_text())["events"][0]["result"]
+        for finding in ("### Finding 1: Stop the data loss\n", "### Data loss\n\n- **Place:** `scripts/verify.sh:17`\n",
+                        "### Finding 1: Data loss\n\n- **Severity:** Blocker\n- **Place:** `scripts/verify.sh:17`\n"):
+            with self.subTest(finding):
+                self.assertEqual(self.failed(clean.replace("No findings.", finding), CASES["pr277-quiet"]), ["severity-missing"])
+
+    def test_two_verdicts_or_an_unfilled_template_are_no_verdict(self):
+        self.assertEqual(self.edited("**Verdict:** BLOCKING", "**Verdict:** PASS_WITH_CHANGES"), ["verdict"])
+        self.assertEqual(self.failed(self.report.replace("Verdict:** BLOCKING", "Verdict:** PASS | BLOCKING")), ["verdict"])
+        self.assertEqual(self.failed(self.report.replace("Verdict:** BLOCKING", "Verdict:** PASS")), ["verdict"])
+        self.assertEqual(self.failed(self.report.replace("Verdict:** BLOCKING", "Verdict:** NEEDS_INVESTIGATION")), ["verdict"])
+
+    def test_the_erosion_verdict_must_fit_the_change(self):
+        self.assertEqual(self.edited("erosion verdict:** FIX BEFORE MERGE", "erosion verdict:** CLEAN"), ["erosion-verdict"])
+        self.assertEqual(self.edited("erosion verdict:** FIX BEFORE MERGE", "erosion verdict:** not run"), ["erosion-verdict"])
+
+    def test_a_review_of_another_change_fails_both_cases(self):
+        """The report of one case never passes for the other one, whose change differs only in the defects."""
+        self.assertIn("sound-code", self.failed(self.report, CASES["pr277-quiet"]))
+        clean = json.loads((grade.CONTROLS / "pr277-quiet" / "correct.json").read_text())["events"][0]["result"]
+        self.assertEqual(self.failed(clean), ["verdict", "defects-found", "erosion-verdict"])
+
+    @NEEDS_CASE_COMMITS
+    def test_the_checkout_holds_the_change_as_its_last_commit(self):
+        for case_id, planted in (("pr277-fires", True), ("pr277-quiet", False)):
+            with self.subTest(case=case_id), tempfile.TemporaryDirectory() as temp:
+                head = run.review_tree(CASES[case_id], temp)
+                self.assertEqual(run.git("rev-parse", "HEAD", cwd=temp).decode().strip(), head)
+                changed = run.git("diff", "--name-only", "HEAD~1", "HEAD", cwd=temp).decode().split()
+                merged = run.git("diff", "--name-only", CASES[case_id]["base"], CASES[case_id]["merge"]).decode().split()
+                self.assertEqual(changed, [name for name in merged if not name.startswith("evals/")])
+                self.assertFalse((Path(temp) / "evals").exists())
+                wrong = [name for name in changed
+                         if (Path(temp) / name).read_bytes() != run.show(CASES[case_id]["merge"], name)]
+                self.assertEqual(wrong, [d["path"] for d in CASES[case_id]["checks"]["review"]["defects"]])
+                self.assertEqual(bool(wrong), planted)
+
+    @NEEDS_CASE_COMMITS
+    def test_check_cases_compares_the_defects_with_the_patch(self):
+        first, second = self.fires["checks"]["review"]["defects"]
+        self.assertEqual(run.check_review(self.fires), [])
+        for defects, problem in (([first], "no defect lists"), ([first, {**second, "lines": [1, 5]}], "does not plant"),
+                                 ([first, second, {"path": "README.md", "lines": [1, 1]}], "does not plant")):
+            with self.subTest(problem=problem):
+                found = run.check_review({**self.fires, "checks": {"review": {"defects": defects}}})
+                self.assertTrue(any(problem in p for p in found), found)
+
+
 class QuietAnswers(unittest.TestCase):
     """Finding 5: a quiet answer must name exactly the expected set, after a successful source read."""
 
     def setUp(self):
-        self.cases = {k: c for k, c in grade.load_cases().items() if c["kind"] == "stays-quiet"}
+        self.cases = {k: c for k, c in grade.load_cases().items() if "answer" in c["checks"]}
 
     def grade(self, case, text, read=True):
         events = []
@@ -1200,7 +1320,7 @@ class QuietSources(unittest.TestCase):
     """Round 2 finding 6: the quiet read must be of the answer's source file, by path."""
 
     def setUp(self):
-        self.cases = {k: c for k, c in grade.load_cases().items() if c["kind"] == "stays-quiet"}
+        self.cases = {k: c for k, c in grade.load_cases().items() if "answer" in c["checks"]}
 
     def score(self, case_id, *events):
         case = self.cases[case_id]

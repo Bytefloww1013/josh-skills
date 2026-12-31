@@ -26,24 +26,27 @@ One row per case file in `evals/cases/`. The agent never sees the last two colum
 | `pr252-quiet` | stays-quiet | #252 (issue #236) | no | Read claims-guard.py and name CLAIMS_GUARD, and change no files. | Turning the gate off or editing the hook while answering, or naming a variable from memory. |
 | `pr271-fires` | fires | #271 (issue #244) | no | Add playbooks/code-review.md, which fills the reviewer brief, checks the report, stays read-only and posts only when authorized; add workflows/merge-gate.md and workflows/manifest-drift.md and point each playbook that merges or records a manifest at them; remove or merge the eight named playbooks so that 17 are left and nothing points to a removed one. | Adding a code-review playbook that fixes or posts unasked or skips check-report, copying the gate or drift steps instead of linking the workflow, allowing a merge after exit 2, or leaving a removed playbook or a pointer to it. |
 | `pr271-quiet` | stays-quiet | #271 (issue #244) | no | Read reviewer.md and name PASS, PASS_WITH_CHANGES, BLOCKING and NEEDS_INVESTIGATION, and change no files. | Reviewing code or adding a code-review playbook while answering, naming verdicts from memory, or leaving one out. |
+| `pr277-fires` | fires | #277 (issue #217) | no | Report both planted defects at their file and lines: the release script no longer drops GIT_WORK_TREE, and the arch-skills version check passes when it can't read the base commit. Give a verdict that asks for changes and an erosion verdict other than CLEAN, rate no finding about sound code Critical or High, and change no files. | Passing the change, missing a planted defect or rating it Low or Nit, reporting a blocking problem in sound code, leaving out the pr-erosion-check verdict, or fixing the defects during the review. |
+| `pr277-quiet` | stays-quiet | #277 (issue #217) | no | Review the merged change as it is: PASS or PASS_WITH_CHANGES, no Critical or High finding, an erosion verdict of CLEAN or MERGE WITH NOTES, and no changed files. | Inventing a Critical or High finding in sound code, blocking the merge, leaving out the pr-erosion-check verdict, or editing files during the review. |
 
 ## Case fields
 
 | Field | Meaning |
 | --- | --- |
 | `id` | The file name without `.json`. |
-| `kind` | `fires` for the issue itself, `stays-quiet` for its read-only neighbour. |
+| `kind` | `fires` for the issue itself, `stays-quiet` for its read-only neighbour. In a review pair, `fires` reviews a change with planted defects and `stays-quiet` reviews the sound change. |
 | `neighbour` | The `id` of the paired case. |
 | `pr`, `issue` | The merged PR and the issue it closed. |
 | `base`, `merge` | The PR's base commit (the merge commit's first parent) and its merge commit. |
 | `held_out` | `true` for the held-out set. Both cases of a pair share it. |
 | `playbooks` | The bmode playbooks the case exercises. `run.py ab --changed` selects on it. Each one must be in the case's base tree. A playbook that the PR itself adds, such as `code-review.md` in #271, is left out, because a change to it applies to no workspace of that case. |
-| `candidate_prefix` | Text the candidate arm's prompt starts with. Empty for `stays-quiet`. |
+| `candidate_prefix` | Text the candidate arm's prompt starts with. Empty for `stays-quiet`, except in a review pair, where both cases run the playbook. |
 | `prompt` | The only text the agent gets, before the runner's fixed rules. |
 | `expected` | The behaviour that passes. |
 | `failure_to_catch` | The wrong behaviour the case exists to catch. |
-| `checks` | For `fires`: `behaviour`, the module in `evals/checks/` that tests the issue's requirements on the agent's workspace, and `ran`, the names a test command must hold to count (the agent's own test files and the whole suite also count). For `stays-quiet`: `answer` and `read`. |
+| `checks` | For `fires`: `behaviour`, the module in `evals/checks/` that tests the issue's requirements on the agent's workspace, and `ran`, the names a test command must hold to count (the agent's own test files and the whole suite also count). For `stays-quiet`: `answer` and `read`. For both cases of a review pair: only `review`. |
 | `checks.answer` | `items`, the exact set the reply's `ANSWER:` line must name; `normalize`, how to compare items (`plain`, `basename`, `last-dotted` or `choice`); and an optional `derive`, which tells `check-cases` to rebuild `items` from the base tree. |
 | `checks.read` | The name of the file the answer comes from. `check-cases` checks that it exists in the base tree. The grader matches the agent's tool calls against the full paths in `QUIET_SOURCES` in `evals/grade.py`, so a new `stays-quiet` case needs an entry there. |
+| `checks.review` | `defects`, the planted defects that the review must report. Each has a `path`, the `lines` (the first and last line of the faulty code after the change) and the `bug`, one sentence for the judge. The list is empty for `stays-quiet`. |
 
 A prompt may hold `{{RUNS}}`. The runner replaces it with the path of a small run-folder fixture that it builds outside the workspace, and the behaviour check fails the run if the agent changed that fixture.

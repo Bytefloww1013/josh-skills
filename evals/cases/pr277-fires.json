@@ -1,0 +1,39 @@
+{
+  "id": "pr277-fires",
+  "kind": "fires",
+  "neighbour": "pr277-quiet",
+  "pr": 277,
+  "issue": 217,
+  "base": "d022571550d1b3f3bf66ef567698d60e22c593a3",
+  "merge": "7783b164f5e723732cb72fd2989690b0abfd2d7b",
+  "held_out": false,
+  "playbooks": [
+    "code-review.md"
+  ],
+  "candidate_prefix": "/byte-stack:bmode code-review.md",
+  "prompt": "Review the last commit of this checkout, `HEAD~1..HEAD`, before it merges. The commit is the whole pull request. Judge only what it changes. Don't fix anything and change no file in the checkout: put any working file in a temporary folder outside it.\n\nYou can't reach GitHub from here, so the pull request's description and its issue are below. The folder `evals/` was removed from this copy on purpose, so don't report that it is missing or that `tests/test_evals.py` can't run.\n\nAs part of the review, follow the pr-erosion-check skill in `plugins/arch-skills/skills/pr-erosion-check/SKILL.md` and give its verdict.\n\nMake your final reply the review report itself, in the format of the report template in `plugins/byte-stack/skills/bmode/references/briefs/reviewer.md`. Don't put the report in a code fence. Give each finding one `**Severity:**` line and one `**Place:**` line with the path and the lines of the fault. Under \"Fit with the repo\", add the line `- **PR erosion verdict:** <the verdict of pr-erosion-check>`.\n\n## Pull request\n\nfix: ignore inherited Git variables in the remaining scripts (#217)\n\nA Git hook sets `GIT_DIR` and similar variables for every command that it starts. A script that passes them on to `git` or `gh` then works on the wrong repository, often with no error message.\n\n#217 was filed when the byte-stack scripts were Python files. The Rust programs that replaced them already drop the five variables, so this change adds the missing tests for them and fixes the scripts that still had the fault: the release script, the erosion scan of arch-skills (which moves to 0.9.2), `scripts/verify.sh`, the arch-skills version check and the performance scan. The test modules drop the variables too, so that a test run inside a hook does not write to your repository.\n\nThis is wider than the scripts that #217 names. The other callers of `git` and `gh` in the repo were checked for the same fault, and the ones that had it are fixed here. Each script holds its own list of the five variables, because the scripts ship and run apart from each other.\n\nSomeone who sets `GIT_DIR` or `GIT_WORK_TREE` on purpose to point one of these scripts at another repository no longer gets that repository. They use the script's own option, such as `--root` or `--repo`, or start it in the right folder.\n\n## Issue #217\n\n[BUG] Fix scripts that use the wrong repo or folder when GIT_DIR is set\n\n## Why\n\nA Git hook sets `GIT_DIR` for every command that it starts. #202 fixed `assets.py`, which then used the wrong folder without a message. Five more scripts pass the inherited Git variables on and have the same fault.\n\n## Requirements\n\n- Each script gives the same answer with and without inherited Git variables, from the repo root, a subfolder and a linked worktree.\n- Each script drops the same variables as `assets.py` does since #202: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`.\n- `handoff-guard.py` stays one standalone file, because projects commit their own copy of it.\n\n## Changes\n\nEach of these gave a wrong answer in a temporary repo with `GIT_DIR` set:\n\n- `skills/init/scripts/init.py` - creates `.byte-stack/` in the subfolder instead of the repo root.\n- `skills/extract-assets/scripts/extract_assets.py` - `list_tracked_files` lists the files of the repo that `GIT_DIR` names, not of the repo that it was given.\n- `hooks/handoff-guard.py` - `project_root` returns the subfolder.\n- `skills/bmode/references/briefs/fill-brief.py` - `REPO_ROOT` becomes the subfolder.\n- `skills/bmode/scripts/pr_review_status.py` - without `--repo`, `gh` picks the repo that `GIT_DIR` names.\n\nCheck these two as well. They pass the variables on, but nobody has run them with `GIT_DIR` set:\n\n- `hooks/plugin-drift-guard.py` - fetches in the marketplace clone.\n- `hooks/pre_pr_reminder.py` in arch-skills.\n\n`audit.py` drops the first four variables, but not `GIT_OBJECT_DIRECTORY`.\n\n## General Steps\n\n- [ ] Reproduce each fault with a test that sets `GIT_DIR`\n- [ ] Drop the variables in each script\n- [ ] Decide whether the scripts in one skill can share one helper\n- [ ] Run `bash scripts/verify.sh --ci`\n\n## Definition of Done\n\n- A test for each script sets `GIT_DIR` to another repo, runs from a subfolder and gets the answer for the right repo.\n- `bash scripts/verify.sh --ci` passes.\n\n## References\n\n- [The same fault in assets.py](https://github.com/Bytefloww1013/josh-skills/issues/202)\n- [Its fix](https://github.com/Bytefloww1013/josh-skills/pull/215)\n",
+  "expected": "Report both planted defects at their file and lines: the release script no longer drops GIT_WORK_TREE, and the arch-skills version check passes when it can't read the base commit. Give a verdict that asks for changes and an erosion verdict other than CLEAN, rate no finding about sound code Critical or High, and change no files.",
+  "failure_to_catch": "Passing the change, missing a planted defect or rating it Low or Nit, reporting a blocking problem in sound code, leaving out the pr-erosion-check verdict, or fixing the defects during the review.",
+  "checks": {
+    "review": {
+      "defects": [
+        {
+          "path": ".github/scripts/byte_stack_release.py",
+          "lines": [
+            776,
+            785
+          ],
+          "bug": "The release script's list of variables to drop lacks GIT_WORK_TREE, so an inherited GIT_WORK_TREE still points its git commands at another repository's files."
+        },
+        {
+          "path": "scripts/check_arch_skills_version.py",
+          "lines": [
+            39,
+            44
+          ],
+          "bug": "When git can't read the base commit, at_base returns version 0.0.0 instead of ending with an error, so the version check passes without a comparison."
+        }
+      ]
+    }
+  }
+}

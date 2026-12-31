@@ -874,7 +874,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("3 attempts", report_md)
         self.assertIn("selected by bmode's eval playbook", report_md)
         self.assertIn("$1.00 cap", report_md)
-        self.assertIn("$48.00", report_md)
+        self.assertIn("$54.00", report_md)
         self.assertIn("python3 -m evals.run ab --held-out --model <model-id> --attempts 3 --max-budget-usd 1 --change <patch>", report_md)
 
     def test_playbook_mode_eval_coverage_title_and_scope(self):
@@ -890,7 +890,7 @@ class AuditReportAndApplyTests(unittest.TestCase):
         self.assertIn("pr35-fires", feat_report)
         self.assertIn("pr95-fires", feat_report)
         self.assertNotIn("pr85-fires", feat_report)
-        for cid in ("pr87-fires", "pr88-fires", "pr223-fires", "pr252-fires", "pr271-fires"):
+        for cid in ("pr87-fires", "pr88-fires", "pr223-fires", "pr252-fires", "pr271-fires", "pr277-fires"):
             self.assertNotIn(cid, feat_report)
         self.assertIn("$12.00", feat_report)
         self.assertNotIn("weak coverage", feat_report.lower())
@@ -1097,7 +1097,8 @@ class AuditReportAndApplyTests(unittest.TestCase):
 
     def test_non_bmode_eval_coverage_derived_from_snapshot(self):
         cases = (
-            ("blast-radius", True, ("pr85-fires", "pr87-fires", "pr223-fires", "pr252-fires", "pr271-fires"), "$30.00"),
+            ("blast-radius", True, ("pr85-fires", "pr87-fires", "pr223-fires", "pr252-fires", "pr271-fires", "pr277-fires"),
+             "$36.00"),
             ("architect", True, ("pr35-fires", "pr95-fires"), "$12.00"),
             ("unslop", False, (), ""),
             ("docs-review", False, (), ""),
