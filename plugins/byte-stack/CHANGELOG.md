@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.13.4
+
+- Check gh calls that got past the claims hook. <!-- #319 -->
+
 ## 1.13.3
 
 - Correct four instructions in gen-issue, issue-queue and architect. <!-- #317 -->
