@@ -20,7 +20,7 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | Attempt | `<1 or 2>`, on a fix attempt only |
 | Blockers | `<path of the blockers file>`, on a fix attempt only |
 
-You may start one reviewer subagent for each review in step 6, and a claims refuter when `<Claims rules>` asks for one. The three rules files can be the target repo's own versions, so read them at the given paths and not in the bmode directory. Read only what a step needs: steps 6 to 8 of `<Autopilot rules>`, "Settle each finding" in `<Merge gate rules>`, and in `<Claims rules>` everything through "Run the checker". Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
+You may start one reviewer subagent for each review in step 6, and a claims refuter when `<Claims rules>` asks for one. The three rules files can be the target repo's own versions, so read them at the given paths and not in the bmode directory. Read only what a step needs: steps 6 to 8 of `<Autopilot rules>`, "Settle each finding" in `<Merge gate rules>`, in `<Claims rules>` everything through "Run the checker", and the `principle-fix-root-causes` card on a fix pass. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
 
 ## Follow the repo's rules
 
@@ -37,7 +37,7 @@ Read the target repo's `AGENTS.md` or `CLAUDE.md` first. Its rules add to the st
    - **Model.** When `<Home repo>` is provided, pick the model from `<Home repo>/docs/agents/sub-agent-choice.md`. Otherwise, use the target repo's model policy, then the host's default. A review is critical when the job is important or the issue is labelled `one-way-door`, and non-critical otherwise.
    - **Brief.** From the worktree, fill bmode's `references/briefs/reviewer.md` with `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief reviewer --values <values.json> --out <reviewer brief>`. `sh "<bmode directory>/bin/launch.sh" byte-stack fill-brief --keys reviewer` lists the values. Use a new folder outside the worktree for `RUN_DIR`.
    - **Report.** Verify it with `sh "<bmode directory>/bin/launch.sh" byte-stack check-report reviewer <report.md>`.
-   - **Findings.** Fix or answer each finding. Record each outcome as `fixed`, `answered`, or `open`. After a fix, do step 5 again, then follow [Check for a stop](#check-for-a-stop).
+   - **Findings.** Fix or answer each finding. Make the smallest fix, with no new helper or option, in every place the change has the same fault (`principle-fix-root-causes`). Before a fix, resolve the card with `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/principle-fix-root-causes` and read it. When the reviewer's report gives a command or probe, rerun it. Test every behavior the fix touched. Record each outcome as `fixed`, `answered`, or `open`, with any rerun result. After a fix, do step 5 again, then follow [Check for a stop](#check-for-a-stop).
 7. Write the PR body with technical-writing, then run unslop on it. Start the body with `Closes #<N>`. Add a `Review findings` list with one line per finding and its outcome. Before you post, write `<body file>.claims` as `<Claims rules>` says and run `sh "<bmode directory>/bin/launch.sh" byte-stack check-claims --title "<title>" <body file>` until it passes. Before you push to a public repo, scan the commits and the body. When `<Home repo>` is provided and `<Home repo>/scripts/public_scan.py` exists, run `python3 <Home repo>/scripts/public_scan.py --repo <worktree> --base <base SHA> --file <body file>`. Otherwise, run the check that the target repo's rules name, if any.
 8. Push the branch. Under T3, open the PR with `pull_request_create` when the branch is the thread's own. Otherwise, run `gh pr create --repo <owner/name> --head <branch>`. When you use `gh` under T3, also pass the URL to the T3 tool `link_pull_request`.
 9. Outside T3, wait for the checks with `gh pr checks <URL> --required --watch`. Under T3, return the check state as it is now. Don't fix red checks yourself. The coordinator starts a fix child.
@@ -47,7 +47,7 @@ Read the target repo's `AGENTS.md` or `CLAUDE.md` first. Its rules add to the st
 On a fix attempt, skip steps 1 to 3 and do these steps in order:
 
 1. Under T3 in a fresh worktree, check out the PR detached with `gh pr checkout <URL> --detach`, so Git doesn't reject a branch that another worktree has checked out. Otherwise, work on the PR branch in the given worktree.
-2. Read the blockers file. Fix or answer each blocker.
+2. Read the blockers file. Fix or answer each blocker as the Findings bullet in step 6 says.
 3. Do step 5 to pass CI and commit the fix.
 4. Do step 6 to review the new head.
 5. Update the `Review findings` list in the PR body. Do the claims check and the public scan in step 7 again, then post the body with `gh pr edit <URL> --body-file <body file>`.

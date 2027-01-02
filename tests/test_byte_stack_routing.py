@@ -1697,6 +1697,38 @@ class ReviewWordsTests(unittest.TestCase):
         self.assertLessEqual(shipped, self.words(brief, r"^\*\*Verdict:\*\* ([^\n]+)$"))
 
 
+class ReviewLoopFixPassTests(unittest.TestCase):
+    """`review-loop` fixes the same fault elsewhere, reruns the probe and tests touched behavior."""
+
+    def test_agree_bullet_names_card_rerun_and_touched_behavior(self):
+        text = (BYTE_STACK_SKILLS / "review-loop/SKILL.md").read_text(encoding="utf-8")
+        answer = text.split("## 3. Answer findings", 1)[1].split("\n## ", 1)[0]
+        agree_matches = re.findall(r"^- Agree:.*?(?=\n- |\n\n|\Z)", answer, re.M | re.S)
+        self.assertEqual(len(agree_matches), 1, f"expected one Agree bullet in {answer!r}")
+        agree = " ".join(agree_matches[0].split())
+        self.assertIn("principle-fix-root-causes", agree)
+        commands = re.findall(r'`sh "<bmode directory>/bin/launch\.sh" byte-stack ([^`]+)`', agree)
+        self.assertEqual(commands, ["assets resolve references principles/principle-fix-root-causes"])
+        self.assertIn("same fault", agree)
+        self.assertIn("smallest fix", agree)
+        self.assertRegex(agree, r"\brerun\b")
+        self.assertRegex(agree, r"\bprobe\b")
+        self.assertRegex(agree, r"\bbehavior\b")
+        self.assertRegex(agree, r"\btouched\b")
+        self.assertIn("ledger", agree)
+
+        budget = text.split("## Budget", 1)[1].split("\n## ", 1)[0]
+        ledger_matches = re.findall(r"^- Keep a ledger:.*?(?=\n- |\n\n|\Z)", budget, re.M | re.S)
+        self.assertEqual(len(ledger_matches), 1)
+        self.assertRegex(" ".join(ledger_matches[0].split()), r"\brerun\b")
+
+        next_round = " ".join(text.split("## 4. Next round", 1)[1].split("\n## ", 1)[0].split())
+        self.assertRegex(next_round, r"`fixed:`[^)]*\brerun\b")
+
+        proc = run_assets(LAUNCH, *commands[0].split()[1:])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 class PlaybookMetadataTests(unittest.TestCase):
     def test_bundled_playbooks_expand_strict_and_obey_metadata_invariants(self):
         playbooks_dir = BYTE_STACK_SKILLS / "bmode/playbooks"

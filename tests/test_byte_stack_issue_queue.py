@@ -63,7 +63,7 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertIn("| bmode directory |", brief)
         self.assertNotRegex(brief, r"(fill-brief|check-report|check-claims)\.py")
         commands = re.findall(r'`sh "<bmode directory>/bin/launch\.sh" byte-stack ([^`]+)`', brief)
-        self.assertEqual({c.split()[0] for c in commands}, {"fill-brief", "check-report", "check-claims"})
+        self.assertEqual({c.split()[0] for c in commands}, {"assets", "fill-brief", "check-report", "check-claims"})
         self.assertIn("fill-brief --keys reviewer", commands)
         for command in commands:
             args = command.split() if "<" not in command else [command.split()[0], "--help"]
@@ -90,6 +90,32 @@ class IssueQueueSkillTests(unittest.TestCase):
 
         order = [step(p) for p in ("commit the fix", "review the new head", "gh pr edit", "Push the commits", "do step 9")]
         self.assertEqual(order, sorted(order))
+
+    def test_child_brief_fix_passes_require_same_fault_rerun_and_touched_behavior(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        read_limit = re.findall(r"^.*Read only what a step needs:.*$", brief, re.M)
+        self.assertEqual(len(read_limit), 1)
+        self.assertIn("principle-fix-root-causes", read_limit[0])
+
+        findings = re.findall(r"^\s*- \*\*Findings\.\*\* .+$", brief, re.M)
+        self.assertEqual(len(findings), 1)
+        bullet = findings[0]
+        self.assertIn("principle-fix-root-causes", bullet)
+        self.assertIn("assets resolve references principles/principle-fix-root-causes", bullet)
+        self.assertIn("same fault", bullet)
+        self.assertIn("smallest fix", bullet)
+        self.assertRegex(bullet, r"\brerun\b")
+        self.assertRegex(bullet, r"\bprobe\b")
+        self.assertRegex(bullet, r"\bbehavior\b")
+        self.assertRegex(bullet, r"\btouched\b")
+
+        fix = brief.split("## Do a fix attempt", 1)[1].split("\n## ", 1)[0]
+        steps = re.findall(r"^\d+\. (.+)$", fix, re.M)
+        self.assertGreaterEqual(len(steps), 2)
+        step_two = steps[1]
+        self.assertIn("Findings", step_two)
+        self.assertIn("step 6", step_two)
+        self.assertNotIn("principle-fix-root-causes", step_two)
 
     def test_child_brief_guards_every_home_repo_path(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
