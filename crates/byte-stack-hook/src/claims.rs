@@ -260,18 +260,27 @@ impl Gate<'_> {
             .clone()
             .next_back()
             .is_some_and(|part| part.eq_ignore_ascii_case("graphql"));
-        // An endpoint that only the shell knows can be this one too.
         let has_query = || {
             call.fields
                 .iter()
                 .any(|field| field.text.starts_with("query="))
         };
-        if is_graphql || (!is_known && has_query()) {
+        if !is_known && has_query() {
+            // A computed endpoint can be GraphQL or a REST path (even when it ends in `/graphql`), so run both checks.
+            self.graphql(at, command, call)?;
+            return self.rest(at, command, call);
+        }
+        if is_graphql {
             return self.graphql(at, command, call);
         }
         if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
             return Ok(());
         }
+        self.rest(at, command, call)
+    }
+
+    /// Checks a REST call's input file and text fields.
+    fn rest(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
         if let Some(input) = &call.input {
             self.request(at, command, input)?;
         }

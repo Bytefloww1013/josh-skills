@@ -901,3 +901,131 @@ fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
         ],
     );
 }
+
+#[test]
+fn a_computed_endpoint_with_a_query_field_checks_rest_text() {
+    let desk = Desk::new();
+    desk.world
+        .write("read.graphql", "query { viewer { login } }\n");
+    desk.world
+        .write_json("facts.json", &json!({"body": "Fixed in 2.1.0"}));
+    desk.world
+        .write_json("plain.json", &json!({"body": "Thanks"}));
+
+    let targets = [
+        "gh api \"repos/$R/issues/3/comments\" -f query='{ a }'",
+        "gh api -X PATCH \"repos/$R/issues/3\" -f query='{ a }'",
+        "gh api \"$ENDPOINT\" -f query='{ a }'",
+        "gh api \"$X/graphql\" -f query='{ a }'",
+    ];
+
+    // Each of the four calls with a read-only query and a body stating a fact is refused.
+    for target in targets {
+        desk.refuses_matching(
+            &["version `2.1.0`", "check-claims"],
+            &["the GraphQL query is computed"],
+            &[&format!("{target} -f body='Fixed in 2.1.0'")],
+        );
+        desk.refuses(
+            "claims file is missing",
+            &[&format!("{target} -F body=@{{B}}")],
+        );
+        desk.refuses(
+            "a title or body field is computed by the shell",
+            &[&format!("{target} -f body=\"$BODY\"")],
+        );
+        // The same call with a body that states no fact passes.
+        desk.allows(&[&format!("{target} -f body='Thanks'")]);
+    }
+
+    // A GraphQL read with a computed endpoint and only ID or owner fields passes, literal or computed.
+    desk.allows(&[
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=octo -f id=x",
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=\"$OWNER\" -f id=\"$ID\"",
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $number: Int!) { repository(owner: $owner, name: \"r\") { \
+         issue(number: $number) { id } } }' -f owner=\"$OWNER\" -F number=\"$PR\"",
+        "gh api \"$X/graphql\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=octo -f id=x",
+        "gh api \"$X/graphql\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=\"$OWNER\" -f id=\"$ID\"",
+    ]);
+
+    // The literal graphql endpoint keeps today's answer, including forms that enter Gate::api.
+    desk.allows(&[
+        "gh api graphql -f query='query { viewer { login } }' -f body='Fixed in 2.1.0'",
+        "gh api graphql -F query=@'{H}/read.graphql' -f body='Fixed in 2.1.0'",
+        "gh api graphql/ -f query='query { viewer { login } }' -f body='Fixed in 2.1.0'",
+    ]);
+
+    // `--input` beside a `query` field on a computed endpoint reads the input file and checks facts.
+    desk.refuses(
+        "claims file is missing",
+        &[
+            "gh api \"repos/$R/issues/3/comments\" --input '{H}/facts.json' -f query='{ a }'",
+            "gh api \"$ENDPOINT\" --input '{H}/facts.json' -f query='{ a }'",
+            "gh api \"$X/graphql\" --input '{H}/facts.json' -f query='{ a }'",
+        ],
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &[
+            "gh api \"repos/$R/issues/3/comments\" --input '{H}/plain.json' -f query='{ a }' -f body='Fixed in 2.1.0'",
+        ],
+    );
+    desk.allows(&[
+        "gh api \"repos/$R/issues/3/comments\" --input '{H}/plain.json' -f query='{ a }'",
+    ]);
+
+    // With valid claims beside the body file or input file, each of the four calls passes.
+    desk.claim(CLAIMS);
+    desk.world.write("facts.json.claims", CLAIMS);
+    for target in targets {
+        desk.allows(&[&format!("{target} -F body=@{{B}}")]);
+    }
+    desk.allows(&[
+        "gh api \"repos/$R/issues/3/comments\" --input '{H}/facts.json' -f query='{ a }'",
+    ]);
+}
+
+#[test]
+fn a_computed_endpoint_with_a_query_field_runs_graphql_first() {
+    let desk = Desk::new();
+
+    // A mutation that states a fact to repos/$R/issues keeps today's GraphQL refusal.
+    desk.refuses_matching(
+        &["version `2.1.0`", "check-claims"],
+        &[],
+        &[
+            "gh api \"repos/$R/issues\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { \
+             id } }'",
+        ],
+    );
+
+    // When both checks refuse, only the GraphQL reason is returned.
+    desk.refuses_matching(
+        &["the GraphQL query is computed by the shell", "check-claims"],
+        &["2.1.0"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query=\"$QUERY\" -f body='Fixed in 2.1.0'",
+            "gh api \"$X/graphql\" -f query=\"$QUERY\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+    desk.refuses_matching(
+        &["version `2.1.0`", "check-claims"],
+        &["claims file is missing"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in \
+             2.1.0\"}) { id } }' -F body=@{B}",
+        ],
+    );
+    desk.refuses_matching(
+        &["a GraphQL field is computed by the shell", "check-claims"],
+        &["2.1.0"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", \
+             body: $b}) { id } }' -f b=\"$B\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+}
