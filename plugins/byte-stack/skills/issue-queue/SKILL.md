@@ -11,9 +11,9 @@ Run a queue of issues in one repo. This skill picks the issues, starts the child
 
 ## Inputs
 
-- The target repo as `owner/name`, and the path of its local clone.
+- The target repo as `<owner/name>`, and the path of its local clone (`<clone>`).
 - Either a number `N` of issues to pick, or an explicit list of issue numbers.
-- The local path of the home repo (`Bytefloww1013/home-repo`), when present, for shared standards (`docs/standards.md`), model selection (`docs/agents/sub-agent-choice.md`), and optional helper scripts (`scripts/next_issues.py`, `scripts/names-check.ts`, `scripts/public_scan.py`). When no home repo is present, use the target repo's own rules and the host's default models.
+- The local path of the home repo (`<home>`, `Bytefloww1013/home-repo`), when present, for shared standards (`docs/standards.md`), model selection (`docs/agents/sub-agent-choice.md`), and optional helper scripts (`scripts/next_issues.py`, `scripts/names-check.ts`, `scripts/public_scan.py`). When no home repo is present, use the target repo's own rules and the host's default models.
 
 Ask once for a missing input. Before reading or touching the target clone, check the session's `AGENTS.md` (and the home repo's `AGENTS.md`) for off-limits repo rules. If a rule puts the target repo off limits without the user's consent, stop and ask. Then read the target repo's `AGENTS.md` or `CLAUDE.md`, and follow its rules over the defaults here.
 
@@ -59,25 +59,34 @@ Queue: #12, #15, #18
 For each issue in the queue:
 
 1. Run `sh "<bmode directory>/bin/launch.sh" byte-stack assets --cwd <clone> check --manifest <run dir>/manifest.json --project <session project dir>`. Continue only on exit 0. Otherwise follow `workflows/manifest-drift.md`.
-2. Fetch the target clone. Take the base SHA with `git rev-parse origin/<default branch>`.
-3. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path or `none`, `bmode` directory, the resolved paths of `autopilot-full.md`, `merge-gate.md` and `claims.md`, issue, base SHA, and worktree. If you save the filled brief, save it outside the run dir, because it names the `bmode` directory and the drift check scans the run dir. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
-4. Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.
-5. Read only the child's last line. It must match one of the two result forms in the brief.
-6. If the line matches neither form, find the PR by its branch with `gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid --jq '.[] | select(.headRefName | test("-issue<N>-"))'`. If you find one PR, read its checks with `pull_request_read` or `gh pr checks`, then go on with its URL, head SHA, and check state. If you find none, stop the queue.
-7. On `BLOCKED #N: <reason>`, stop the queue.
-8. On `checks and reviews pending`, wait for the checks on that head SHA, then go on with the state they end in. On `checks and reviews failed`, start a fix child as [Fix a red PR](#fix-a-red-pr) says. On `checks and reviews passed`, apply the [merge gate](#apply-the-merge-gate).
-9. Write the issue's result line to the ledger.
-10. Sync the default branch in the target clone with `git fetch`, `git switch <default branch>`, and `git pull --ff-only`. Then go to the next issue.
+2. Once per issue, before you make a worktree or start the first child for `#<N>`, look for earlier work:
+   - Worktree folder: `[ -e "<clone>-wt/issue<N>" ]`
+   - Local branch: `git -C <clone> branch --list '*-issue<N>-*'`
+   - Remote branch: `git -C <clone> ls-remote --heads origin '*-issue<N>-*'`
+   - Open PR: `gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid --jq '.[] | select(.headRefName | test("-issue<N>-"))'`
+
+   If `git` or `gh` exits non-zero, stop the queue and report the error. If any check finds earlier work, start no child for `#<N>` and change nothing there, because the work can belong to another session. Record what you found in the ledger, skip every later issue that depends on `#<N>`, and go to the next issue.
+3. Fetch the target clone with `git -C <clone> fetch origin`. Take `<base SHA>` with `git -C <clone> rev-parse origin/<default branch>`.
+4. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path or `none`, `bmode` directory, the resolved paths of `autopilot-full.md`, `merge-gate.md` and `claims.md`, issue, base SHA, and worktree. If you save the filled brief, save it outside the run dir, because it names the `bmode` directory and the drift check scans the run dir. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
+5. Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.
+6. Read only the child's last line. It must match one of the two result forms in the brief.
+7. If the line matches neither form, find the PR by its branch with `gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid --jq '.[] | select(.headRefName | test("-issue<N>-"))'`. If you find one PR, read its checks with `pull_request_read` or `gh pr checks`, then go on with `<PR URL>`, `<head SHA>`, and check state. If you find none, stop the queue.
+8. On `BLOCKED #<N>: <reason>`, stop the queue.
+9. On `checks and reviews pending`, wait for the checks on `<head SHA>`, then go on with the state they end in. On `checks and reviews failed`, go to [Fix a red PR](#fix-a-red-pr). On `checks and reviews passed`, apply the [merge gate](#apply-the-merge-gate).
+10. Write the issue's result line to the ledger.
+11. Run `git -C <clone> fetch origin`. Only when `git -C <clone> branch --show-current` prints `<default branch>`, run `git -C <clone> merge --ff-only --no-overwrite-ignore origin/<default branch>`. Never switch `<clone>` to `<default branch>` when it has another branch checked out, including the branch of any issue in the queue. Then go to the next issue.
 
 If a PR is not merged, leave it open and record it in the ledger. Skip every later issue that depends on it.
+
+When the loop finishes, report the ledger, each open PR, and any earlier work found for skipped issues, and tell the user to finish or remove that earlier work outside the queue.
 
 ## Apply the merge gate
 
 Follow `workflows/merge-gate.md` for the exit codes, the finding outcomes and the merge pinned to the head commit. The queue adds these conditions:
 
 - The user approved merges for this queue.
-- Every required check passes on the head SHA the child returned.
-- The child returned the `PR` line with no `open` finding. The child checks steps 6 through 8 of `playbooks/autopilot-full.md` itself, as [references/child-brief.md](references/child-brief.md) says. If you found the PR yourself in step 6 of the loop, nothing shows that those checks passed. Leave the PR open and ask the user.
+- Every required check passes on `<head SHA>` as the child returned it.
+- The child returned the `PR` line with no `open` finding. The child checks steps 6 through 8 of `playbooks/autopilot-full.md` itself, as [references/child-brief.md](references/child-brief.md) says. If you found the PR yourself in step 7 of the loop, nothing shows that those checks passed. Leave the PR open and ask the user.
 
 Right before the merge call, run this from the target clone:
 
@@ -88,16 +97,25 @@ sh "<bmode directory>/bin/launch.sh" byte-stack merge-gate <PR URL> --manifest <
 `<gate dir>` is a folder outside the run dir, such as `<run dir>-gates`. Make it before the first gate.
 
 - **Exit 0.** Read the whole file and confirm the points it lists. If the head it prints is not the head the child returned, stop the queue and report. Otherwise merge.
-- **Exit 1.** Recover from drift yourself, then rerun the gate. Stop the queue and report if the head moved, or if the PR is a draft, merged or closed. For any other blocker, go to [Fix a red PR](#fix-a-red-pr).
+- **Exit 1.** Recover from drift yourself, then rerun the gate. Stop the queue and report if the head moved while the checks ran, or if the PR is a draft, merged, or closed. For any other blocker, go to [Fix a red PR](#fix-a-red-pr).
 - **Exit 2.** Stop the queue and report.
 
 ## Fix a red PR
 
 The coordinator owns the count of fix attempts, at most two per PR. A fix attempt is one fresh fix child. The child that opened the PR doesn't fix red checks itself.
 
-If the merge gate exits 1 and `<gate dir>/pr<N>-gate.log` lists only `checks still running` as blocked, don't start a fix child. Wait as step 8 says and rerun the gate. If GitHub `has not worked out yet` whether the PR merges cleanly, wait a few seconds and rerun the gate first.
+Before you start a fix child, get the PR's current head and the blockers of that head:
 
-Start a fix child only for failed checks, a merge conflict, a change request, or unresolved review threads. Give it the same brief plus the PR URL, the head SHA, the attempt number, and the path of the blockers file. If the merge gate blocked the PR, the blockers file is `<gate dir>/pr<N>-gate.log`. If a check failed before the gate ran on this head, write the failed check names, one per line, to `<gate dir>/pr<N>-blockers.txt` and give that path. After the fix child ends, go back to step 5 of the loop.
+1. Read the full current `<head SHA>` with `gh pr view <PR URL> --json headRefOid --jq .headRefOid`.
+2. Run the merge gate from [Apply the merge gate](#apply-the-merge-gate) into `<gate dir>/pr<N>-gate.log`, unless it already ran on this `<head SHA>`. Make `<gate dir>` first if it doesn't exist yet. If the head in `<gate dir>/pr<N>-gate.log` doesn't match the start of `<head SHA>`, repeat steps 1 and 2.
+3. Act on the gate result:
+   - **Exit 0.** The current head has no blockers, so start no fix child. Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), which stops the queue and reports if `<head SHA>` is not the head the child returned.
+   - **Exit 2.** Stop the queue and report.
+   - **Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3.
+   - **Exit 1 with `the head moved`, `the PR is a draft`, `merged`, or `closed`.** Stop the queue and report.
+   - **Exit 1 with `GitHub has not worked out yet`.** Wait a few seconds, then repeat steps 1 to 3.
+   - **Exit 1 with `checks still running` and neither a merge conflict nor a branch behind its base.** Don't start a fix child yet. Wait for the checks on `<head SHA>` as step 9 of the loop says, then repeat steps 1 to 3. Never wait for checks when the PR has a merge conflict, because GitHub starts no `pull_request` workflow for it.
+4. If two fix attempts have already run on this PR, stop the queue as [Stop the queue](#stop-the-queue) says. Start a fix child only for failed checks, a merge conflict, a branch behind its base, a change request, or unresolved review threads. For any other blocker, stop the queue and report. Give the fix child the same brief plus `<PR URL>`, `<head SHA>`, the attempt number (`1` or `2`), and `<gate dir>/pr<N>-gate.log`. After the fix child ends, go back to step 6 of the loop.
 
 ## Stop the queue
 
@@ -107,7 +125,7 @@ Stop the queue, keep the ledger, and report to the user in each of these cases:
 - A blocker stays unresolved, such as a failed drift check or a review finding that a fix child could not fix or answer.
 - A PR is still red after two fix attempts. Report the raw CI logs of the failed checks. Under T3, get them from `ci_logs`. Otherwise, run `gh run view <run id> --log-failed`.
 
-A stopped queue starts no further child. Report the ledger, the stop reason, and each open PR.
+A stopped queue starts no further child. Report the ledger, the stop reason, each open PR, and any earlier work found for skipped issues, and tell the user to finish or remove that earlier work outside the queue.
 
 ## Under T3
 
@@ -116,7 +134,7 @@ You are running under T3 (T3 Code) when `orchestrator_capabilities` and `delegat
 - Call `orchestrator_capabilities` once before the first child.
 - Before the first child, compare `git -C <session project dir> rev-parse --path-format=absolute --git-common-dir` with `git -C <clone> rev-parse --path-format=absolute --git-common-dir` to pick one route. `<session project dir>` is the folder this thread started in, not one you changed to since. Omit `target.projectId` in both routes, because a local `delegate_task` runs only in this thread's project.
   - **Same repository.** When both commands succeed and print the same path, start each child with `delegate_task` and `isolation: "worktree"`. `delegate_task` makes the worktree, including a fresh one on each fix attempt. In the brief, write "the worktree `delegate_task` made" as the `Worktree` value, because it has no path yet. Step 3 of the brief switches it to the issue branch from `<base SHA>`. On a fix attempt, the child checks out the PR detached and pushes to the PR branch, as [references/child-brief.md](references/child-brief.md) says.
-  - **Other folder.** When the paths differ or `<session project dir>` is outside Git, create a detached worktree with `git -C <clone> worktree add --detach <clone>-wt/issue<N> <base SHA>`. Start the child with `delegate_task` and `isolation: "shared"`. Put that absolute worktree path in the brief and tell the child to run every command there, because a shared child starts in the thread's checkout. On a fix attempt, reuse that same worktree, which already has the PR branch. This route overrides T3's rule against creating a child checkout in the shell.
+  - **Other folder.** When the paths differ or `<session project dir>` is outside Git, create a detached worktree with `git -C <clone> worktree add --detach <clone>-wt/issue<N> <base SHA>`. Start the child with `delegate_task` and `isolation: "shared"`. Put that absolute worktree path in the brief and tell the child to run every command there, because a shared child starts in the thread's checkout. On a fix attempt, reuse that same worktree. This route overrides T3's rule against creating a child checkout in the shell.
 - Pick the child's model from the home repo's `docs/agents/sub-agent-choice.md`. A child is an implementor. Follow `sub-agent-choice.md`'s critical rule: a job is critical when it is important or its issue is labelled `one-way-door`, and non-critical otherwise.
 - Follow the child's `next`. Don't poll a child with `task_status`, sleep, watchers, or scheduled wakeups.
 - A T3 child doesn't watch PRs, so it may return `checks and reviews pending`. Call `watch_pull_request` on the PR and end the turn. When it wakes you, read the checks with `pull_request_read`.
