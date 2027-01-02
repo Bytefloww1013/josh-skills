@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use byte_stack_core::shell::{
-    Arg, ArgKind, Input, ShellAnalysis, ShellContext, ShellIssue, SimpleCommand, check_argv,
-    mutated_paths, parse_gh_api, parse_gh_post, parse_simple_commands, pipelines, sed_written_text,
-    tokenize,
+    Arg, ArgKind, GhReadings, Input, MAX_GH_READINGS, ShellAnalysis, ShellContext, ShellIssue,
+    SimpleCommand, check_argv, gh_readings, mutated_paths, parse_gh_api, parse_gh_post,
+    parse_simple_commands, pipelines, sed_written_text, tokenize,
 };
 
 use crate::cpu::CpuClock;
@@ -1435,4 +1435,190 @@ fn gh_api_records_a_plain_unknown_option() {
             .expect("a call")
             .creates_pull_request()
     );
+}
+
+fn reading_texts(cmd: &str) -> Vec<String> {
+    let analysis = read(cmd);
+    let args = analysis.commands[0].args();
+    let readings = gh_readings(args);
+    assert!(!readings.is_too_many(), "{cmd}");
+    readings
+        .iter()
+        .map(|slice| {
+            slice
+                .iter()
+                .map(|arg| arg.text.as_str())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+#[test]
+fn gh_readings_moves_the_command_first_without_dropping_today() {
+    // Already command-first calls borrow the slice with no allocation.
+    for cmd in [
+        "gh",
+        "gh pr",
+        "gh pr create --title T --body B",
+        "gh api repos/o/r/issues/1/comments -f body=hi",
+        "gh --help",
+        "gh \"$@\"",
+        "gh -- issue comment 1",
+    ] {
+        let analysis = read(cmd);
+        assert!(
+            matches!(gh_readings(analysis.commands[0].args()), GhReadings::One(_)),
+            "{cmd}"
+        );
+    }
+
+    // The five calls under Why, plus `--body=` and `-b` variants, yield today's reading first and command-first next.
+    for (cmd, expected_first) in [
+        (
+            "gh --body 'Fixed in 2.1.0' issue comment 1",
+            "issue|comment|--body|Fixed in 2.1.0|1",
+        ),
+        (
+            "gh --body='Fixed in 2.1.0' issue comment 1",
+            "issue|comment|--body=Fixed in 2.1.0|1",
+        ),
+        (
+            "gh -b 'Fixed in 2.1.0' issue comment 1",
+            "issue|comment|-b|Fixed in 2.1.0|1",
+        ),
+        (
+            "gh issue --body 'Fixed in 2.1.0' comment 1",
+            "issue|comment|--body|Fixed in 2.1.0|1",
+        ),
+        (
+            "gh issue --body='Fixed in 2.1.0' comment 1",
+            "issue|comment|--body=Fixed in 2.1.0|1",
+        ),
+        (
+            "gh issue -b 'Fixed in 2.1.0' comment 1",
+            "issue|comment|-b|Fixed in 2.1.0|1",
+        ),
+        (
+            "gh --silent repos/o/r/issues/1/comments api -f body='Fixed in 2.1.0'",
+            "api|--silent|repos/o/r/issues/1/comments|-f|body=Fixed in 2.1.0",
+        ),
+        (
+            "gh '' pr comment --body 'Fixed in 2.1.0'",
+            "pr|comment||--body|Fixed in 2.1.0",
+        ),
+        (
+            "gh $REPO_FLAG issue comment 1 --body 'Fixed in 2.1.0'",
+            "issue|comment|$REPO_FLAG|1|--body|Fixed in 2.1.0",
+        ),
+    ] {
+        let got = reading_texts(cmd);
+        assert!(got.len() >= 2, "{cmd}: {got:?}");
+        assert!(
+            got[1..].iter().any(|text| text == expected_first),
+            "{cmd}: want {expected_first} in {got:?}"
+        );
+    }
+}
+
+#[test]
+fn gh_readings_handles_empty_values_flags_and_computed_words() {
+    // Edge cases: empty values, `--`, `--help`, `--version`, lone `-`, single letter plain and computed, splitting values.
+    for (cmd, expected_first) in [
+        (
+            "gh --body '' --body x issue comment 1",
+            "issue|comment|--body||--body|x|1",
+        ),
+        ("gh -b'' x issue comment 1", "issue|comment|-b|x|1"),
+        ("gh --body -- issue comment 1", "issue|comment|--body|--|1"),
+        ("gh --help issue comment 1", "issue|comment|--help|1"),
+        ("gh issue --help comment 1", "issue|comment|--help|1"),
+        ("gh --version issue comment 1", "issue|comment|--version|1"),
+        (
+            "gh issue --version x comment 1",
+            "issue|comment|--version|x|1",
+        ),
+        ("gh - pr comment --body x", "pr|comment|-|--body|x"),
+        ("gh pr - comment --body x", "pr|comment|-|--body|x"),
+        ("gh -bx issue comment 1", "issue|comment|-bx|1"),
+        (
+            "gh -R\"$R\" o/r issue comment 1",
+            "issue|comment|-R$R|o/r|1",
+        ),
+        (
+            "gh --body $B x issue comment 1",
+            "issue|comment|--body|$B|x|1",
+        ),
+        (
+            "gh --body \"$@\" x issue comment 1",
+            "issue|comment|--body|$@|x|1",
+        ),
+        (
+            "gh --body \"${A[@]}\" x issue comment 1",
+            "issue|comment|--body|${A[@]}|x|1",
+        ),
+        (
+            "gh --repo=\"$R\" issue comment 1",
+            "issue|comment|--repo=$R|1",
+        ),
+    ] {
+        let got = reading_texts(cmd);
+        assert!(
+            got[1..].iter().any(|text| text == expected_first),
+            "{cmd}: want {expected_first} in {got:?}"
+        );
+    }
+
+    // `--version` in front of the first word leaves `x` as the command; quoted non-splitting `--body "$B"` consumes only `"$B"`.
+    for (cmd, absent) in [
+        ("gh --version x issue comment 1", "issue|comment"),
+        ("gh issue --version comment 1", "issue|comment"),
+        ("gh --body='' x issue comment 1", "issue|comment"),
+        ("gh --body \"$B\" x issue comment 1", "issue|comment"),
+        ("gh --body=\"$B\" x issue comment 1", "issue|comment"),
+    ] {
+        let got = reading_texts(cmd);
+        assert!(
+            !got[1..].iter().any(|text| text.starts_with(absent)),
+            "{cmd}: unexpected {absent} in {got:?}"
+        );
+    }
+    // Quoted `--repo="$R"` does not branch into taking `issue`.
+    assert_eq!(reading_texts("gh --repo=\"$R\" issue comment 1").len(), 2);
+}
+
+#[test]
+fn gh_readings_bounds_branching_and_runs_in_linear_time() {
+    let clock = CpuClock::start();
+    // 8 alternating `$A w` pairs give 28 command-first readings (<= MAX_GH_READINGS); 9 give 36 (> MAX_GH_READINGS).
+    const { assert!(28 <= MAX_GH_READINGS && 36 > MAX_GH_READINGS) };
+    let make_pairs = |n: usize, word: &str| {
+        let pairs = (1..=n)
+            .map(|i| format!("$A{i} {word}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("gh {pairs}")
+    };
+    let at_limit = read(&make_pairs(8, "w"));
+    let readings = gh_readings(at_limit.commands[0].args());
+    assert!(!readings.is_too_many());
+    assert_eq!(readings.iter().count(), 1 + 28);
+
+    let over_limit = read(&make_pairs(9, "w"));
+    let readings = gh_readings(over_limit.commands[0].args());
+    assert!(readings.is_too_many());
+    // TooMany still yields the original slice so callers keep today's refusal reason.
+    assert_eq!(readings.iter().count(), 1);
+
+    let many_api = format!("gh{}", " $X api".repeat(MAX_GH_READINGS + 1));
+    let many_api = read(&many_api);
+    assert!(gh_readings(many_api.commands[0].args()).is_too_many());
+
+    // Consecutive computed words deduplicate to linear time without hitting the limit.
+    let chain = format!("gh{} issue comment 1", " $A".repeat(10_000));
+    let chain = read(&chain);
+    let readings = gh_readings(chain.commands[0].args());
+    assert!(!readings.is_too_many());
+    assert_eq!(readings.iter().count(), 3);
+    clock.check("gh_readings 10_000 computed words");
 }

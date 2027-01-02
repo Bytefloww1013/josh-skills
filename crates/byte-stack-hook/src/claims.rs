@@ -13,7 +13,7 @@ use byte_stack_core::fs_safe::{read_bounded, resolve_lenient};
 use byte_stack_core::hook::{Event, HookOutput};
 use byte_stack_core::shell::{
     Arg, ArgKind, GhApiCommand, GhPost, Input, ShellAnalysis, SimpleCommand, WriteTarget,
-    parse_gh_api, parse_gh_post,
+    gh_readings, parse_gh_api, parse_gh_post,
 };
 use serde_json::Value;
 
@@ -61,6 +61,10 @@ const UNSURE_API: &str = "a part of the call is computed by the shell and can ad
     `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
     `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each command \
     substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+
+/// Fixed refusal when too many ambiguous words before the `gh` subcommand exceed the reading limit.
+const TOO_MANY_READINGS: &str = "too many computed words stand before the `gh` command, so the hook can't tell \
+    which command runs. Put the `gh` subcommand first, before its options, and quote option values";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
@@ -138,20 +142,30 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
         if !is_gh {
             continue;
         }
-        if let Some(post) = parse_gh_post(one.args()).filter(GhPost::posts) {
-            gate.post(at, one, &post).map_err(|reasons| Refusal {
-                label: post.command,
-                reasons,
-                with_guide: true,
-            })?;
-        } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
-            // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
-            let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
-            gate.api(at, one, &call).map_err(|reasons| Refusal {
-                label: "api",
-                reasons,
-                with_guide,
-            })?;
+        let readings = gh_readings(one.args());
+        for args in readings.iter() {
+            if let Some(post) = parse_gh_post(args).filter(GhPost::posts) {
+                gate.post(at, one, &post).map_err(|reasons| Refusal {
+                    label: post.command,
+                    reasons,
+                    with_guide: true,
+                })?;
+            } else if let Some(call) = parse_gh_api(args).filter(GhApiCommand::is_write) {
+                // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
+                let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
+                gate.api(at, one, &call).map_err(|reasons| Refusal {
+                    label: "api",
+                    reasons,
+                    with_guide,
+                })?;
+            }
+        }
+        if readings.is_too_many() {
+            return Err(Refusal {
+                label: "post",
+                reasons: vec![TOO_MANY_READINGS.to_owned()],
+                with_guide: false,
+            });
         }
     }
     if !analysis.complete && mentions_post(command.text) {

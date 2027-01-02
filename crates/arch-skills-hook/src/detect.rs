@@ -6,8 +6,8 @@ use byte_stack_core::git::Git;
 use byte_stack_core::hook::{HookInput, JsonObject, McpArgs};
 use byte_stack_core::proc::EnvMap;
 use byte_stack_core::shell::{
-    Arg, GhApiCommand, GhPost, ShellContext, SimpleCommand, parse_gh_api, parse_gh_post,
-    parse_simple_commands,
+    Arg, GhApiCommand, GhPost, ShellContext, SimpleCommand, gh_readings, parse_gh_api,
+    parse_gh_post, parse_simple_commands,
 };
 use serde_json::Value;
 
@@ -141,6 +141,29 @@ fn named_base(command: &SimpleCommand) -> Option<Base> {
     if command.name() != Some("gh") {
         return None;
     }
+    let readings = gh_readings(args);
+    let mut base: Option<Base> = None;
+    for reading in readings.iter() {
+        let Some(found) = gh_base(reading) else {
+            continue;
+        };
+        match &base {
+            None => base = Some(found),
+            Some(prev) if *prev != found => return Some(Base::Unknown),
+            Some(_) => {}
+        }
+    }
+    if readings.is_too_many()
+        && args
+            .iter()
+            .any(|arg| matches!(arg.known(), Some("create" | "new" | "api")))
+    {
+        return Some(Base::Unknown);
+    }
+    base
+}
+
+fn gh_base(args: &[Arg]) -> Option<Base> {
     if let Some(post) = parse_gh_post(args) {
         return (post.command == "pr create" && post.posts()).then(|| base_of(&post));
     }

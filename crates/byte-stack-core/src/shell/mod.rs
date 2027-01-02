@@ -20,7 +20,9 @@ pub use analyze::{
 #[doc(inline)]
 pub use check::{CHECK_FORMS, CheckArgv, CheckForm, check_argv, check_env, split_words};
 #[doc(inline)]
-pub use gh::{GhApiCommand, GhPost, parse_gh_api, parse_gh_post};
+pub use gh::{
+    GhApiCommand, GhPost, GhReadings, MAX_GH_READINGS, gh_readings, parse_gh_api, parse_gh_post,
+};
 #[doc(inline)]
 pub use sed::{sed_in_place, sed_written_text};
 #[doc(inline)]
