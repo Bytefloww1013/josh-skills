@@ -667,6 +667,16 @@ fn gh_api_shows_write_reads_method_fields_and_input() {
         ("gh api repos/o/$REPO/rulesets", false),
         ("gh api -H $HDR user", false),
         ("gh api repos/o/r/issues -f title=x", true),
+        // A field named `query` makes a read only on the `graphql` endpoint.
+        (
+            "gh api repos/o/r/issues/3/comments -f query=x -f body=y",
+            true,
+        ),
+        ("gh api /graphql -f query='{ viewer { login } }'", false),
+        (
+            "gh api 'graphql?x=1' -f query='{ viewer { login } }'",
+            false,
+        ),
         ("gh api repos/o/r/issues --input body.json", true),
         ("gh api repos/o/r/issues --input $FILE", true),
         ("gh api -X get search/issues -f q=$Q", false),

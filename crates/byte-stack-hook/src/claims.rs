@@ -50,10 +50,35 @@ const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the h
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
     Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
-    endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?` or `[`.";
+    endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
+    `{a,b}`. Quotes aren't enough for `$1`, `${NAME:-x}`, `${LIST[0]}` or `$((N + 1))`: set a plain variable first, \
+    as in `N=$1; gh api \"repos/o/r/pulls/$N\"`.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
+
+/// A `gh` command that the gate refuses.
+struct Refusal {
+    label: &'static str,
+    reasons: Refused,
+    /// Whether the text ends with the steps for a claims file.
+    with_guide: bool,
+}
+
+impl Refusal {
+    fn text(&self) -> String {
+        let text = format!(
+            "Claims gate refused `gh {}`:\n- {}",
+            self.label,
+            self.reasons.join("\n- ")
+        );
+        if self.with_guide {
+            format!("{text}\n{HOW_TO_POST}")
+        } else {
+            text
+        }
+    }
+}
 
 fn refused<T>(line: &str) -> Result<T, Refused> {
     Err(vec![line.to_owned()])
@@ -69,26 +94,23 @@ pub(crate) fn run(context: &Context<'_>, command: Option<&Command<'_>>) -> HookO
     }
     match check(context, command) {
         Ok(()) => HookOutput::default(),
-        Err((label, lines, true)) => HookOutput::denial(format!(
-            "Claims gate refused `gh {label}`:\n- {}\n{HOW_TO_POST}",
-            lines.join("\n- ")
-        )),
-        Err((label, lines, false)) => HookOutput::denial(format!(
-            "Claims gate refused `gh {label}`:\n- {}",
-            lines.join("\n- ")
-        )),
+        Err(refusal) => HookOutput::denial(refusal.text()),
     }
 }
 
-fn check(
-    context: &Context<'_>,
-    command: &Command<'_>,
-) -> Result<(), (&'static str, Refused, bool)> {
+fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
     let unread = "a part of the command is computed by the shell or incomplete, so the hook can't read it. Run the post alone, as a \
          plain `gh` command";
+    let refuse_unread = || {
+        Err(Refusal {
+            label: "post",
+            reasons: vec![unread.to_owned()],
+            with_guide: true,
+        })
+    };
     let Some(analysis) = command.analysis() else {
         return if mentions_post(command.text) {
-            Err(("post", vec![unread.to_owned()], true))
+            refuse_unread()
         } else {
             Ok(())
         };
@@ -109,17 +131,23 @@ fn check(
             continue;
         }
         if let Some(post) = parse_gh_post(one.args()).filter(GhPost::posts) {
-            gate.post(at, one, &post)
-                .map_err(|lines| (post.command, lines, true))?;
+            gate.post(at, one, &post).map_err(|reasons| Refusal {
+                label: post.command,
+                reasons,
+                with_guide: true,
+            })?;
         } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
             // Both `api` and `graphql` check `call.unsure` before any other refusal, so an unsure call can only return `UNSURE_API`.
             let with_guide = !call.unsure || call.shows_write();
-            gate.api(at, one, &call)
-                .map_err(|lines| ("api", lines, with_guide))?;
+            gate.api(at, one, &call).map_err(|reasons| Refusal {
+                label: "api",
+                reasons,
+                with_guide,
+            })?;
         }
     }
     if !analysis.complete && mentions_post(command.text) {
-        return Err(("post", vec![unread.to_owned()], true));
+        return refuse_unread();
     }
     Ok(())
 }

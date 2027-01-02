@@ -658,7 +658,9 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "a part of the call is computed by the shell and can add a flag, so the hook can't read it.",
         "Write each option out, with its value as a separate word: `--header \"$VALUE\"`.",
         "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
-         substitution, `*`, `?` or `[`.",
+         substitution, `*`, `?`, `[` or `{a,b}`.",
+        "Quotes aren't enough for `$1`, `${NAME:-x}`, `${LIST[0]}` or `$((N + 1))`: set a plain variable first, as in \
+         `N=$1; gh api \"repos/o/r/pulls/$N\"`.",
     ];
     let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
     desk.refuses_matching(
@@ -684,6 +686,11 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api repos/o/r/rulesets?per_page=100",
             "gh api user --jq .[].id",
             "gh api repos/o/$(basename x)/rulesets",
+            "gh api user --jq {login,id}",
+            "gh api \"repos/o/r/pulls/$1\"",
+            "gh api \"repos/o/${X:-r}/rulesets\"",
+            "gh api \"repos/o/r/pulls/${PRS[0]}\"",
+            "gh api \"repos/o/r/pulls/$((P + 1))\"",
         ],
     );
     // The same calls pass once they follow the advice.
@@ -696,6 +703,11 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "gh api \"repos/o/r/rulesets?per_page=100\"",
         "gh api user --jq \".[].id\"",
         "gh api \"repos/o/$(basename x)/rulesets\"",
+        "gh api user --jq \"{login,id}\"",
+        "N=$1; gh api \"repos/o/r/pulls/$N\"",
+        "N=${X:-r}; gh api \"repos/o/$N/rulesets\"",
+        "N=${PRS[0]}; gh api \"repos/o/r/pulls/$N\"",
+        "N=$((P + 1)); gh api \"repos/o/r/pulls/$N\"",
     ]);
     let mut write_wants = Vec::from(quoting);
     write_wants.extend(claims_guide);
