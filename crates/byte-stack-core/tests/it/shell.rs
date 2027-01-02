@@ -1386,12 +1386,10 @@ fn gh_api_allow_escape_sequences_is_a_switch() {
             .expect("a call")
             .creates_pull_request()
     );
-    let unknown_help = read("gh api --new-option repos/o/r/pulls -f title=t --help");
-    assert!(
-        parse_gh_api(unknown_help.commands[0].args())
-            .expect("a call")
-            .creates_pull_request()
-    );
+}
+
+#[test]
+fn gh_api_records_a_plain_unknown_option() {
     for cmd in [
         "gh api --new-option user",
         "gh api --new-option=1 user",
@@ -1429,4 +1427,11 @@ fn gh_api_allow_escape_sequences_is_a_switch() {
             "{cmd}"
         );
     }
+    // An unknown option can take `--help` as its value, so the call still counts as one that creates a PR.
+    let help = read("gh api --new-option repos/o/r/pulls -f title=t --help");
+    assert!(
+        parse_gh_api(help.commands[0].args())
+            .expect("a call")
+            .creates_pull_request()
+    );
 }

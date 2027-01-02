@@ -776,6 +776,8 @@ fn gh_api_allow_escape_sequences_works_like_other_switches() {
         "gh api --allow-escape-sequences=true user",
         "gh api --allow-escape-sequences=false user",
         "gh api user --allow-escape-sequences",
+        // Before `api` too, like `gh --silent=true api user`.
+        "gh --allow-escape-sequences=true api user",
         "gh api graphql --allow-escape-sequences -f query='query { viewer { login } }'",
         "gh api --allow-escape-sequences repos/o/r/issues/1/comments -f body='Thanks'",
     ]);
@@ -789,6 +791,7 @@ fn gh_api_allow_escape_sequences_works_like_other_switches() {
             "gh api --allow-escape-sequences=false -f body='Ships 2.1.0' repos/o/r/issues/1/comments",
             "gh api repos/o/r/issues/1/comments --allow-escape-sequences -f body='Ships 2.1.0'",
             "gh api --allow-escape-sequences user; gh api repos/o/r/issues/1/comments -f body='Ships 2.1.0'",
+            "gh --allow-escape-sequences=true api repos/o/r/issues/1/comments -f body='Ships 2.1.0'",
         ],
     );
     desk.refuses_matching(
@@ -820,7 +823,9 @@ fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
     let desk = Desk::new();
     let expected = "Claims gate refused `gh api`:\n\
         - the hook doesn't know an option of this call, or how it is written. \
-        Leave the option out, or write it in a form that `gh api --help` shows.";
+        Leave the option out, even when `gh api --help` lists it, because a newer `gh` can have options that the hook doesn't \
+        know. Give a switch its value in the long form: `--include=true`, not `-i=true`.";
+    desk.allows(&["gh api --include=true user"]);
     assert!(!expected.to_ascii_lowercase().contains("quote"));
     assert!(!expected.contains(".claims"));
 

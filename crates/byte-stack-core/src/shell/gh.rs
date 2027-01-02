@@ -538,9 +538,9 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
             call.unsure = true;
             continue;
         }
+        let is_known = call.parse_flag(word, &mut words);
         // The value of a computed word can hold more flags.
-        call.unsure |= word.known().is_none();
-        call.parse_flag(word, &mut words, false);
+        call.unsure |= !is_known || word.known().is_none();
     }
     if !found_api {
         return None;
@@ -559,10 +559,11 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
         } else if text == "--" {
             in_flags = false;
         } else {
+            let is_known = call.parse_flag(word, &mut words);
             let is_plain = word.known().is_some();
             // The value of a computed word can hold more flags.
-            call.unsure |= !is_plain;
-            call.parse_flag(word, &mut words, is_plain);
+            call.unsure |= !is_known || !is_plain;
+            call.unknown_option |= !is_known && is_plain;
         }
     }
     call.help &= !call.unsure;
@@ -570,22 +571,17 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
 }
 
 impl GhApiCommand {
-    /// Parses one flag token (`--name`, `--name=value`, or short flags).
-    fn parse_flag<'a>(
-        &mut self,
-        word: &Arg,
-        words: &mut impl Iterator<Item = &'a Arg>,
-        record_unknown: bool,
-    ) {
+    /// Parses one flag token (`--name`, `--name=value`, or short flags). Returns `false` when it holds an unknown flag.
+    fn parse_flag<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) -> bool {
         let text = word.text.as_str();
         if text.starts_with("--") {
             let (name, attached) = match text.split_once('=') {
                 Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
                 None => (text, None),
             };
-            self.flag(name, attached, words, record_unknown);
+            self.flag(name, attached, words)
         } else {
-            self.short_flags(word, words, record_unknown);
+            self.short_flags(word, words)
         }
     }
 
@@ -595,22 +591,17 @@ impl GhApiCommand {
         name: &str,
         attached: Option<Arg>,
         words: &mut impl Iterator<Item = &'a Arg>,
-        record_unknown: bool,
-    ) {
+    ) -> bool {
         let is_method = API_METHOD.contains(&name);
         let is_field = API_FIELDS.contains(&name);
         if name == "--help" {
             self.help = attached.is_none_or(|value| is_on(&format!("={}", value.text)));
-            return;
+            return true;
         }
         // `-h=false` leaves a `=` for the next round, which makes the call unsure.
         self.help |= name == "-h";
         if !is_method && !is_field && !API_VALUES.contains(&name) {
-            if !API_SWITCHES.contains(&name) {
-                self.unsure = true;
-                self.unknown_option |= record_unknown;
-            }
-            return;
+            return API_SWITCHES.contains(&name);
         }
         let value = attached.or_else(|| words.next().cloned());
         // A missing or splitting value can hide or add flags.
@@ -624,26 +615,23 @@ impl GhApiCommand {
         } else if name == "--hostname" {
             self.hostname = value;
         }
+        true
     }
 
     /// Reads one word of short flags, such as `-iX`. The first flag with a value takes the rest or the next word.
-    fn short_flags<'a>(
-        &mut self,
-        word: &Arg,
-        words: &mut impl Iterator<Item = &'a Arg>,
-        record_unknown: bool,
-    ) {
+    fn short_flags<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) -> bool {
         for (at, letter) in word.text.char_indices().skip(1) {
             let rest = &word.text[at + letter.len_utf8()..];
             // `-X=POST` and `-XPOST` mean the same.
             let value = rest.strip_prefix('=').unwrap_or(rest);
             let attached = (!rest.is_empty()).then(|| word.after(word.text.len() - value.len()));
             let name = format!("-{letter}");
-            self.flag(&name, attached, words, record_unknown);
+            let is_known = self.flag(&name, attached, words);
             // After an unknown letter, the rest of the word can mean anything.
             if !API_SWITCHES.contains(&name.as_str()) {
-                return;
+                return is_known;
             }
         }
+        true
     }
 }

@@ -50,7 +50,8 @@ const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the h
 /// Fixed refusal for `gh api` calls with a plain option after `api` that the parser doesn't know.
 /// Shared by REST and GraphQL.
 const UNKNOWN_API_OPTION: &str = "the hook doesn't know an option of this call, or how it is written. \
-    Leave the option out, or write it in a form that `gh api --help` shows.";
+    Leave the option out, even when `gh api --help` lists it, because a newer `gh` can have options that the hook doesn't \
+    know. Give a switch its value in the long form: `--include=true`, not `-i=true`.";
 
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
@@ -143,9 +144,7 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
                 with_guide: true,
             })?;
         } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
-            // Both `api` and `graphql` check `call.unknown_option` and then `call.unsure` before any other refusal,
-            // so an unknown option only returns `UNKNOWN_API_OPTION` (without the claims steps) and any other unsure
-            // call only returns `UNSURE_API`.
+            // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
             let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
             gate.api(at, one, &call).map_err(|reasons| Refusal {
                 label: "api",
@@ -242,6 +241,12 @@ impl Gate<'_> {
 
     /// Checks one `gh api` call that can change something.
     fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+        if call.unknown_option {
+            return refused(UNKNOWN_API_OPTION);
+        }
+        if call.unsure {
+            return refused(UNSURE_API);
+        }
         let endpoint = call.endpoint.as_ref();
         let path = endpoint.map_or("", |endpoint| endpoint.text.as_str());
         let mut parts = path
@@ -263,12 +268,6 @@ impl Gate<'_> {
         };
         if is_graphql || (!is_known && has_query()) {
             return self.graphql(at, command, call);
-        }
-        if call.unknown_option {
-            return refused(UNKNOWN_API_OPTION);
-        }
-        if call.unsure {
-            return refused(UNSURE_API);
         }
         if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
             return Ok(());
@@ -333,12 +332,6 @@ impl Gate<'_> {
         command: &SimpleCommand,
         call: &GhApiCommand,
     ) -> Result<(), Refused> {
-        if call.unknown_option {
-            return refused(UNKNOWN_API_OPTION);
-        }
-        if call.unsure {
-            return refused(UNSURE_API);
-        }
         if let Some(input) = &call.input {
             return self.request(at, command, input);
         }
