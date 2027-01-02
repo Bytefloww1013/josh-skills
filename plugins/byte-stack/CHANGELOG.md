@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.13.2
+
+- Start issue-queue children in the right checkout under T3. <!-- #314 -->
+
 ## 1.13.1
 
 - Cover text-search counts in the explain-the-number card. <!-- #312 -->
