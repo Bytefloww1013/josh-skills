@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.18
+
+- Say how to fix a refused gh api call. <!-- #302 -->
+
 ## 1.10.17
 
 - Sharpen the sub-agent prompts and add a stuck rule. <!-- #287 -->
