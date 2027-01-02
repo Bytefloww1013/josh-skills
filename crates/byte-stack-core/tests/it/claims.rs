@@ -705,7 +705,7 @@ fn a_passed_check_settles_nothing_else_in_a_later_reading() {
     let digest = &judgements(post, &claims)[0]["digest"];
     let verdicts =
         json!([{"index": 0, "digest": digest, "verdict": "upheld", "evidence": "Cargo.toml:7"}]);
-    repo.write("note.md.refuter.md", &format!("```json\n{verdicts}\n```\n"));
+    repo.write("note.md.refuter.md", format!("```json\n{verdicts}\n```\n"));
     let (checker, mock) = mocked(&[0; 20]);
     let mut passed = PassedChecks::new();
     reading(&checker, &repo, "", &claims, &mut passed).unwrap();
