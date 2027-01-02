@@ -659,8 +659,9 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "Write each option out, with its value as a separate word: `--header \"$VALUE\"`.",
         "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
          substitution, `*`, `?`, `[` or `{a,b}`.",
-        "Quotes aren't enough for `$1`, `${NAME:-x}`, `${LIST[0]}` or `$((N + 1))`: set a plain variable first, as in \
-         `N=$1; gh api \"repos/o/r/pulls/$N\"`.",
+        "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
+        "For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable \
+         first: `N=$1; gh api \"repos/o/r/pulls/$N\"`.",
     ];
     let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
     desk.refuses_matching(
@@ -689,6 +690,7 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api user --jq {login,id}",
             "gh api \"repos/o/r/pulls/$1\"",
             "gh api \"repos/o/${X:-r}/rulesets\"",
+            "gh api \"repos/o/${X%.git}/rulesets\"",
             "gh api \"repos/o/r/pulls/${PRS[0]}\"",
             "gh api \"repos/o/r/pulls/$((P + 1))\"",
         ],
@@ -705,7 +707,9 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "gh api \"repos/o/$(basename x)/rulesets\"",
         "gh api user --jq \"{login,id}\"",
         "N=$1; gh api \"repos/o/r/pulls/$N\"",
+        "gh api \"repos/o/${X}/rulesets\"",
         "N=${X:-r}; gh api \"repos/o/$N/rulesets\"",
+        "N=${X%.git}; gh api \"repos/o/$N/rulesets\"",
         "N=${PRS[0]}; gh api \"repos/o/r/pulls/$N\"",
         "N=$((P + 1)); gh api \"repos/o/r/pulls/$N\"",
     ]);

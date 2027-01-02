@@ -51,8 +51,9 @@ const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the h
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
     Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
     endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
-    `{a,b}`. Quotes aren't enough for `$1`, `${NAME:-x}`, `${LIST[0]}` or `$((N + 1))`: set a plain variable first, \
-    as in `N=$1; gh api \"repos/o/r/pulls/$N\"`.";
+    `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
+    `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first: \
+    `N=$1; gh api \"repos/o/r/pulls/$N\"`.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
