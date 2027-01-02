@@ -59,6 +59,25 @@ impl Desk {
         }
     }
 
+    fn refuses_matching(&self, wants: &[&str], omits: &[&str], commands: &[&str]) {
+        for command in commands {
+            let denial = self.denial(command);
+            assert!(!denial.is_empty(), "{command}\nwant refusal");
+            for part in wants {
+                assert!(
+                    denial.contains(part),
+                    "{command}\nwant {part:?}: {denial:?}"
+                );
+            }
+            for part in omits {
+                assert!(
+                    !denial.contains(part),
+                    "{command}\nwant no {part:?}: {denial:?}"
+                );
+            }
+        }
+    }
+
     fn allows(&self, commands: &[&str]) {
         for command in commands {
             let answer = self.world.bash(&self.fill(command));
@@ -629,4 +648,257 @@ fn piped_double_bracket_redirection_is_caught_as_a_concurrent_write() {
         &["gh pr comment 3 --body-file {B} | [[ 1 == 1 ]] > {B}"],
     );
     desk.allows(&["gh pr comment 3 --body-file {B}; [[ 1 == 1 ]] > {B}"]);
+}
+
+#[test]
+fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
+    let desk = Desk::new();
+    // Whole sentences, because single words survive an edit that reverses the advice.
+    let quoting = [
+        "a part of the call is computed by the shell and can add a flag, so the hook can't read it.",
+        "Write each option out, with its value as a separate word: `--header \"$VALUE\"`.",
+        "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
+         substitution, `*`, `?`, `[` or `{a,b}`.",
+        "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
+        "For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable \
+         first, and one more for each command substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); \
+         N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.",
+    ];
+    let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
+    desk.refuses_matching(
+        &quoting,
+        &[
+            "claims.md",
+            "check-claims",
+            ".claims",
+            "--body-file",
+            "$REPO",
+            "$HDR",
+            "$Q",
+            "rulesets",
+        ],
+        &[
+            "gh api repos/o/$REPO/rulesets",
+            "gh api -H $HDR user",
+            "gh api -X GET -H $HDR user",
+            "gh api -X GET search/issues -f q=$Q",
+            "gh api graphql -X GET -H $HDR",
+            "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f id=$ID",
+            "gh api --header=\"Accept: $HDR\" user",
+            "gh api repos/o/r/rulesets?per_page=100",
+            "gh api user --jq .[].id",
+            "gh api repos/o/$(basename x)/rulesets",
+            "gh api user --jq {login,id}",
+            "gh api \"repos/o/r/pulls/$1\"",
+            "gh api \"repos/o/${X:-r}/rulesets\"",
+            "gh api \"repos/o/${X%.git}/rulesets\"",
+            "gh api \"repos/o/r/pulls/${PRS[0]}\"",
+            "gh api \"repos/o/r/pulls/$((P + 1))\"",
+            "gh api -X GET \"repos/o/r/commits/${SHA:-$(git rev-parse HEAD)}\"",
+            "gh api -X GET \"repos/o/r/pulls/${PRS[$((I + 1))]}\"",
+            "gh api -X GET \"repos/o/r/commits/${SHA:-`git rev-parse HEAD`}\"",
+        ],
+    );
+    // The same calls pass once they follow the advice.
+    desk.allows(&[
+        "gh api \"repos/o/$REPO/rulesets\"",
+        "gh api -H \"$HDR\" user",
+        "gh api -X GET search/issues -f \"q=$Q\"",
+        "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f \"id=$ID\"",
+        "gh api --header \"Accept: $HDR\" user",
+        "gh api \"repos/o/r/rulesets?per_page=100\"",
+        "gh api user --jq \".[].id\"",
+        "gh api \"repos/o/$(basename x)/rulesets\"",
+        "gh api user --jq \"{login,id}\"",
+        "N=$1; gh api \"repos/o/r/pulls/$N\"",
+        "gh api \"repos/o/${X}/rulesets\"",
+        "N=${X:-r}; gh api \"repos/o/$N/rulesets\"",
+        "N=${X%.git}; gh api \"repos/o/$N/rulesets\"",
+        "N=${PRS[0]}; gh api \"repos/o/r/pulls/$N\"",
+        "N=$((P + 1)); gh api \"repos/o/r/pulls/$N\"",
+        "D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api -X GET \"repos/o/r/commits/$N\"",
+        "M=$((I + 1)); N=${PRS[$M]}; gh api -X GET \"repos/o/r/pulls/$N\"",
+    ]);
+    let mut write_wants = Vec::from(quoting);
+    write_wants.extend(claims_guide);
+    desk.refuses_matching(
+        &write_wants,
+        &["$REPO", "$METHOD", "$FILE", "$ID"],
+        &[
+            "gh api repos/$REPO/issues/3/comments -f body='Thanks'",
+            "gh api -X $METHOD repos/o/r/issues/3/comments",
+            "gh api repos/o/r/issues/3/comments --input $FILE",
+            "gh api -X PATCH repos/$REPO/issues/3",
+            "gh api graphql -f query='mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"Thanks\"}) { id } }' \
+             -f id=$ID",
+        ],
+    );
+}
+
+#[test]
+fn other_gh_refusals_keep_their_wording_and_the_claims_guide() {
+    let desk = Desk::new();
+    desk.refuses_matching(
+        &["literal path", "check-claims"],
+        &["double quotes"],
+        &["gh api repos/o/r/issues --input \"$FILE\""],
+    );
+    desk.refuses_matching(
+        &["computed by the shell", "check-claims"],
+        &["double quotes"],
+        &[
+            "gh api repos/o/r/issues/3/comments -f body=\"$BODY\"",
+            "gh api graphql -f query=\"$QUERY\"",
+        ],
+    );
+    // No query, so nothing shows a write, but every word is readable: the guide stays.
+    desk.refuses_matching(
+        &["Claims gate", "check-claims"],
+        &["double quotes"],
+        &["gh api graphql"],
+    );
+    // A post that the hook can't read at all, and one in a script that only the shell knows.
+    desk.refuses_matching(
+        &["Run the post alone", "check-claims"],
+        &["double quotes"],
+        &[
+            "gh pr comment 3 --body 'Thanks",
+            "eval \"$PREFIX gh pr comment 3 --body Thanks\"",
+        ],
+    );
+}
+
+#[test]
+fn gh_api_allow_escape_sequences_works_like_other_switches() {
+    let desk = Desk::new();
+    desk.allows(&[
+        "gh api --allow-escape-sequences user",
+        "gh api --allow-escape-sequences=true user",
+        "gh api --allow-escape-sequences=false user",
+        "gh api user --allow-escape-sequences",
+        // Before `api` too, like `gh --silent=true api user`.
+        "gh --allow-escape-sequences=true api user",
+        "gh api graphql --allow-escape-sequences -f query='query { viewer { login } }'",
+        "gh api --allow-escape-sequences repos/o/r/issues/1/comments -f body='Thanks'",
+    ]);
+    // In a write, the switch never consumes the next flag, and the claims steps stay.
+    desk.refuses_matching(
+        &["version `2.1.0`", "check-claims", ".claims"],
+        &[],
+        &[
+            "gh api --allow-escape-sequences -f body='Ships 2.1.0' repos/o/r/issues/1/comments",
+            "gh api --allow-escape-sequences=true -f body='Ships 2.1.0' repos/o/r/issues/1/comments",
+            "gh api --allow-escape-sequences=false -f body='Ships 2.1.0' repos/o/r/issues/1/comments",
+            "gh api repos/o/r/issues/1/comments --allow-escape-sequences -f body='Ships 2.1.0'",
+            "gh api --allow-escape-sequences user; gh api repos/o/r/issues/1/comments -f body='Ships 2.1.0'",
+            "gh --allow-escape-sequences=true api repos/o/r/issues/1/comments -f body='Ships 2.1.0'",
+        ],
+    );
+    desk.refuses_matching(
+        &["claims file is missing", "check-claims"],
+        &[],
+        &["gh api --allow-escape-sequences -F body=@{B} repos/o/r/issues/1/comments"],
+    );
+    // A computed value on the switch keeps the shell-expansion refusal.
+    desk.refuses_matching(
+        &["computed by the shell", "double quotes"],
+        &["check-claims", ".claims", "doesn't know an option"],
+        &[
+            "gh api --allow-escape-sequences=$S user",
+            "gh api --allow-escape-sequences=\"$S\" user",
+            // The value can hold `api` and a body, as in `true api -f body=x -p`.
+            "gh --allow-escape-sequences=$S api user",
+            "gh api --silent=$S user",
+        ],
+    );
+    desk.refuses_matching(
+        &["computed by the shell", "double quotes", "check-claims"],
+        &["doesn't know an option"],
+        &["gh api --allow-escape-sequences=$S repos/o/r/issues/1/comments -f body='Thanks'"],
+    );
+    desk.claim(CLAIMS);
+    desk.allows(&["gh api --allow-escape-sequences -F body=@{B} repos/o/r/issues/1/comments"]);
+}
+
+#[test]
+fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
+    let desk = Desk::new();
+    let expected = "Claims gate refused `gh api`:\n\
+        - the hook doesn't know an option of this call, or how it is written. \
+        If its name is misspelled, correct it. Otherwise leave the option out, even when `gh api --help` lists it, \
+        because a newer `gh` can have options that the hook doesn't know. Give a switch its value \
+        in the long form: `--include=true`, not `-i=true`.";
+    desk.allows(&["gh api --include=true user"]);
+    assert!(!expected.to_ascii_lowercase().contains("quote"));
+    assert!(!expected.contains(".claims"));
+
+    let unknown_calls = [
+        // Definition of Done calls.
+        "gh api --new-option user repos/o/r/issues/1/comments -f body=hi",
+        "gh api --new-option graphql repos/o/r/issues/1/comments -f query='{ a }' -f body=hi",
+        // Same calls with --method GET.
+        "gh api --new-option --method GET user repos/o/r/issues/1/comments -f body=hi",
+        "gh api --new-option --method GET graphql repos/o/r/issues/1/comments -f query='{ a }' -f body=hi",
+        "gh api --method GET --new-option user",
+        // Unknown option after the endpoint.
+        "gh api user --new-option repos/o/r/issues/1/comments -f body=hi",
+        "gh api graphql --new-option repos/o/r/issues/1/comments -f query='{ a }' -f body=hi",
+        "gh api user --new-option",
+        "gh api repos/o/r/issues/1/comments -f body=hi --new-option",
+        // GraphQL calls with an unknown option.
+        "gh api --new-option graphql -f query='query { viewer { login } }'",
+        "gh api graphql --new-option -f query='query { viewer { login } }'",
+        "gh api graphql --new-option -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { id } }'",
+        "gh api --new-option graphql",
+        // Other unknown plain forms, including short-switch `=` and prefix lookalike.
+        "gh api --new-option user",
+        "gh api --new-option=1 user",
+        "gh api --allow-escape-sequences-extra user",
+        "gh api -z user",
+        "gh api -iz user",
+        "gh api -i=true user",
+        "gh api -i=false user",
+        "gh api -i=true repos/o/r/issues/1/comments -f body='Ships 2.1.0'",
+        "gh api -i=true graphql -f query='query { viewer { login } }'",
+        "gh api -h=false user",
+        // Both an unknown plain option and a computed word: the new message wins.
+        "gh api --new-option repos/o/$REPO/rulesets",
+        "gh api --new-option -H $HDR user",
+        "gh api -H $HDR --new-option user",
+        "gh api --$NAME --new-option user",
+        "gh api --new-option --$NAME user",
+        "gh api --new-option $ARGS",
+        "gh api --new-option repos/$REPO/issues/1/comments -f body='Thanks'",
+        "gh api graphql --new-option -f query=\"$QUERY\"",
+    ];
+    for command in unknown_calls {
+        let denial = desk.denial(command);
+        assert_eq!(denial, expected, "{command}");
+    }
+
+    // Computed options and unknown options before `api` keep the shell-expansion refusal.
+    desk.refuses_matching(
+        &["computed by the shell", "double quotes"],
+        &["doesn't know an option", "check-claims", ".claims"],
+        &[
+            "gh api --$NAME user",
+            "gh api \"--$NAME\" user",
+            "gh api --new-option=$X user",
+            "gh api --new-option=\"$X\" user",
+            "gh api -i$X user",
+            "gh api \"-i$X\" user",
+            "gh api -i=$X user",
+            "gh --new-option api user",
+            "gh -z api user",
+            "gh -i=true api user",
+        ],
+    );
+    desk.refuses_matching(
+        &["computed by the shell", "double quotes", "check-claims"],
+        &["doesn't know an option"],
+        &[
+            "gh api --new-option=$X repos/o/r/issues/1/comments -f body='Thanks'",
+            "gh --new-option api repos/o/r/issues/1/comments -f body='Thanks'",
+        ],
+    );
 }
