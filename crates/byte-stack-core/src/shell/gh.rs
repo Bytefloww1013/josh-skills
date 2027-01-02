@@ -2,6 +2,244 @@
 
 use super::analyze::{Arg, ArgKind};
 
+/// The most command-first readings that [`gh_readings`] collects for one `gh` call.
+///
+/// Only plain words that can be a command word for [`parse_gh_post`] or [`parse_gh_api`] count
+/// toward this limit (`api`, a group in [`POSTS`], or a verb of that group). Normal calls produce
+/// 0 or 1 reordered reading. A limit of 32 leaves room for calls with several computed words
+/// before the command (up to 5 repeated `$A issue $B comment` groups, giving 25 readings, or 32
+/// `$X api` pairs) and keeps worst-case work small. Calls past this limit set
+/// [`GhReadings::is_too_many`] so hooks refuse them instead of hanging or letting them pass
+/// unread.
+pub const MAX_GH_READINGS: usize = 32;
+
+/// The readings of the arguments after `gh`.
+///
+/// The original argument slice always comes first so callers preserve every existing refusal and
+/// its reason before checking any reordered command-first reading. Command-first calls borrow the
+/// input slice without allocating.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhReadings<'a> {
+    original: &'a [Arg],
+    reordered: Vec<Vec<Arg>>,
+    too_many: bool,
+}
+
+impl<'a> GhReadings<'a> {
+    const fn one(original: &'a [Arg]) -> Self {
+        Self {
+            original,
+            reordered: Vec::new(),
+            too_many: false,
+        }
+    }
+
+    const fn too_many(original: &'a [Arg]) -> Self {
+        Self {
+            original,
+            reordered: Vec::new(),
+            too_many: true,
+        }
+    }
+
+    /// Reports whether the call exceeded [`MAX_GH_READINGS`].
+    #[must_use]
+    pub const fn is_too_many(&self) -> bool {
+        self.too_many
+    }
+
+    /// Iterates over the readings in order, with the original slice first.
+    ///
+    /// When [`Self::is_too_many`] is `true`, this yields only the original slice so callers can
+    /// preserve its refusal reason before reporting the limit.
+    pub fn iter(&self) -> impl Iterator<Item = &[Arg]> {
+        std::iter::once(self.original).chain(self.reordered.iter().map(Vec::as_slice))
+    }
+}
+
+/// Turns the arguments after `gh` into the readings to check: today's slice first, then each
+/// command-first reading that `gh` (Cobra `stripFlags`) can find for a command that
+/// [`parse_gh_post`] or [`parse_gh_api`] reads.
+///
+/// Each reordered reading puts the command words (`api`, or `<group> <verb>`) first, followed by
+/// every other word in its original order. Command-first calls borrow the input slice with no
+/// allocation.
+///
+/// # Examples
+///
+/// ```
+/// use byte_stack_core::shell::{Arg, gh_readings, parse_gh_post};
+///
+/// let args = ["--body", "Done.", "issue", "comment", "1"].map(Arg::literal);
+/// let readings = gh_readings(&args);
+/// assert!(!readings.is_too_many());
+/// let post = readings
+///     .iter()
+///     .find_map(parse_gh_post)
+///     .expect("found behind leading option");
+/// assert_eq!(post.command, "issue comment");
+/// assert_eq!(post.body, Some(Arg::literal("Done.")));
+/// ```
+#[must_use]
+pub fn gh_readings(args: &[Arg]) -> GhReadings<'_> {
+    let [first, rest @ ..] = args else {
+        return GhReadings::one(args);
+    };
+    if is_plain_word(first) {
+        let is_group = first
+            .known()
+            .is_some_and(|word| POSTS.iter().any(|(group, _, _)| *group == word));
+        if !is_group || rest.first().is_none_or(is_plain_word) {
+            return GhReadings::one(args);
+        }
+    }
+    let Some(firsts) = next_command_words(args, None, MAX_GH_READINGS) else {
+        return GhReadings::too_many(args);
+    };
+    let mut reordered: Vec<Vec<Arg>> = Vec::new();
+    for i1 in firsts {
+        if args[i1].known() == Some("api") {
+            if reordered.len() >= MAX_GH_READINGS {
+                return GhReadings::too_many(args);
+            }
+            reordered.push(move_to_front(args, &[i1]));
+            continue;
+        }
+        let remaining = MAX_GH_READINGS.saturating_sub(reordered.len());
+        let Some(seconds) = next_command_words(args, Some(i1), remaining) else {
+            return GhReadings::too_many(args);
+        };
+        for i2 in seconds {
+            reordered.push(move_to_front(args, &[i1, i2]));
+        }
+    }
+    GhReadings {
+        original: args,
+        reordered,
+        too_many: false,
+    }
+}
+
+/// Reports a literal, non-empty word that does not start with `-`.
+fn is_plain_word(arg: &Arg) -> bool {
+    !arg.splits
+        && arg
+            .known()
+            .is_some_and(|text| !text.is_empty() && !text.starts_with('-'))
+}
+
+/// Reports whether a literal option in front of the command takes the next word in `gh`.
+///
+/// Matches Cobra's `stripFlags` on `gh`: `--name` or a single-letter `-x` with no value attached
+/// takes the next word, except `--help` (never) and `--version` (not before the first word).
+fn option_takes_next(text: &str, is_first: bool) -> bool {
+    if text.contains('=') {
+        return false;
+    }
+    if text.starts_with("--") {
+        text != "--help" && !(text == "--version" && is_first)
+    } else {
+        text.len() == 2
+    }
+}
+
+/// Reports a non-splitting `--name=<computed>` word whose option name is literal.
+///
+/// Such a word always keeps its `=` after shell expansion, so `gh` never lets it take the next word.
+fn is_named_long_option(arg: &Arg) -> bool {
+    !arg.splits
+        && arg.text.starts_with("--")
+        && arg
+            .text
+            .split_once('=')
+            .is_some_and(|(name, _)| name.len() > 2 && !name.contains(['$', '`']))
+}
+
+/// Returns every index in `args` (excluding `group`) that `gh` can take as the next command word
+/// of a call read by [`parse_gh_post`] or [`parse_gh_api`], stopping early and returning `None`
+/// if more than `limit` positions are reachable.
+fn next_command_words(args: &[Arg], group: Option<usize>, limit: usize) -> Option<Vec<usize>> {
+    let len = args.len() - usize::from(group.is_some());
+    let index_at = |offset: usize| match group {
+        Some(at) if offset >= at => offset + 1,
+        _ => offset,
+    };
+    let group_text = group.and_then(|at| args[at].known());
+    let is_first = group.is_none();
+    let mut reachable = vec![false; len + 1];
+    // After the group, `gh` reads its words again from the start, where `--version` takes the next word. Start behind the
+    // group too, so that a call with `--version` in front gets the answer of its command-first form.
+    reachable[0] = true;
+    reachable[group.unwrap_or(0)] = true;
+    let mut found = Vec::new();
+    for offset in 0..len {
+        if !reachable[offset] {
+            continue;
+        }
+        let at = index_at(offset);
+        let arg = &args[at];
+        let mark = |reachable: &mut [bool], step: usize| {
+            if let Some(slot) = reachable.get_mut(offset + step) {
+                *slot = true;
+            }
+        };
+        if !arg.splits
+            && let Some(text) = arg.known()
+        {
+            if text.is_empty() {
+                mark(&mut reachable, 1);
+            } else if text == "--" {
+                // `--` ends option scanning; nothing after it is a command word.
+            } else if text.starts_with('-') {
+                let takes = option_takes_next(text, is_first);
+                if takes && offset + 1 < len && args[index_at(offset + 1)].splits {
+                    // The value can vanish or split into flags, so let it branch at the next word.
+                    mark(&mut reachable, 1);
+                } else {
+                    mark(&mut reachable, 1 + usize::from(takes));
+                }
+            } else if is_parsed_command(group_text, text) {
+                found.push(at);
+                if found.len() > limit {
+                    return None;
+                }
+            }
+        } else if is_named_long_option(arg) {
+            mark(&mut reachable, 1);
+        } else {
+            // A computed word (including `-R"$R"` or unquoted `$X`) can take 0 or 1 following word.
+            mark(&mut reachable, 1);
+            mark(&mut reachable, 2);
+        }
+    }
+    Some(found)
+}
+
+/// Reports whether `word` can be a command word that [`parse_gh_post`] or [`parse_gh_api`] reads:
+/// `api` or a group in [`POSTS`] when `group` is `None`, or a verb of `group` in [`POSTS`].
+fn is_parsed_command(group: Option<&str>, word: &str) -> bool {
+    match group {
+        None => word == "api" || POSTS.iter().any(|(name, _, _)| *name == word),
+        Some(group) => POSTS
+            .iter()
+            .any(|(name, verb, _)| *name == group && *verb == word),
+    }
+}
+
+/// Builds one command-first reading: the words at `command`, then every other word in its old order.
+fn move_to_front(args: &[Arg], command: &[usize]) -> Vec<Arg> {
+    let mut out = Vec::with_capacity(args.len());
+    for &at in command {
+        out.push(args[at].clone());
+    }
+    for (at, arg) in args.iter().enumerate() {
+        if !command.contains(&at) {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
 /// A `gh` call that writes text to an issue or a pull request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GhPost {

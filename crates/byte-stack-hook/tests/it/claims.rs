@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use byte_stack_core::proc::{Call, Runner};
+use byte_stack_hook::{Hook, Reply};
 use serde_json::json;
 
 use crate::common::{World, run_hook};
@@ -83,6 +85,32 @@ impl Desk {
             let answer = self.world.bash(&self.fill(command));
             assert!(answer.is_silent(), "{command}\n{answer:?}");
         }
+    }
+
+    /// Runs `command` through a mocked runner with `answers` passing outputs queued, returning the
+    /// reply and every program call that the hook made.
+    fn bash_mocked(&self, command: &str, answers: usize) -> (Reply, Vec<Call>) {
+        self.bash_mocked_codes(command, &vec![0; answers])
+    }
+
+    /// Like [`Self::bash_mocked`], with the exit code of each program call in order.
+    fn bash_mocked_codes(&self, command: &str, codes: &[i32]) -> (Reply, Vec<Call>) {
+        let (runner, mock) = Runner::new_mocked();
+        for &code in codes {
+            mock.output(code, "", "");
+        }
+        let mut env = self.world.env().clone();
+        env.entry("CLAUDE_PROJECT_DIR".into())
+            .or_insert_with(|| self.world.project.clone().into());
+        let data = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "shell",
+            "cwd": self.world.project,
+            "tool_name": "Bash",
+            "tool_input": {"command": self.fill(command)},
+        });
+        let reply = Hook::new(runner, env).run(data.to_string().as_bytes());
+        (reply, mock.calls())
     }
 }
 
@@ -905,4 +933,832 @@ fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
             "gh --new-option api repos/o/r/issues/1/comments -f body='Thanks'",
         ],
     );
+}
+
+#[test]
+fn a_computed_endpoint_with_a_query_field_checks_rest_text() {
+    let desk = Desk::new();
+    desk.world
+        .write("read.graphql", "query { viewer { login } }\n");
+    desk.world
+        .write_json("facts.json", &json!({"body": "Fixed in 2.1.0"}));
+    desk.world
+        .write_json("plain.json", &json!({"body": "Thanks"}));
+
+    let targets = [
+        "gh api \"repos/$R/issues/3/comments\" -f query='{ a }'",
+        "gh api -X PATCH \"repos/$R/issues/3\" -f query='{ a }'",
+        "gh api \"$ENDPOINT\" -f query='{ a }'",
+        "gh api \"$X/graphql\" -f query='{ a }'",
+    ];
+
+    // Each of the four calls with a read-only query and a body stating a fact is refused.
+    for target in targets {
+        desk.refuses_matching(
+            &["version `2.1.0`", "check-claims"],
+            &["the GraphQL query is computed"],
+            &[&format!("{target} -f body='Fixed in 2.1.0'")],
+        );
+        desk.refuses(
+            "claims file is missing",
+            &[&format!("{target} -F body=@{{B}}")],
+        );
+        desk.refuses(
+            "a title or body field is computed by the shell",
+            &[&format!("{target} -f body=\"$BODY\"")],
+        );
+        // The same call with a body that states no fact passes.
+        desk.allows(&[&format!("{target} -f body='Thanks'")]);
+    }
+
+    // A GraphQL read with a computed endpoint and only ID or owner fields passes, literal or computed.
+    desk.allows(&[
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=octo -f id=x",
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=\"$OWNER\" -f id=\"$ID\"",
+        "gh api \"$ENDPOINT\" -f query='query($owner: String!, $number: Int!) { repository(owner: $owner, name: \"r\") { \
+         issue(number: $number) { id } } }' -f owner=\"$OWNER\" -F number=\"$PR\"",
+        "gh api \"$X/graphql\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=octo -f id=x",
+        "gh api \"$X/graphql\" -f query='query($owner: String!, $id: ID!) { node(id: $id) { id } }' \
+         -f owner=\"$OWNER\" -f id=\"$ID\"",
+    ]);
+
+    // A call with no endpoint counts too, because `xargs` can add one.
+    desk.refuses(
+        "version `2.1.0`",
+        &["gh api -f query='{ a }' -f body='Fixed in 2.1.0'"],
+    );
+
+    // The literal graphql endpoint keeps today's answer, including forms that enter Gate::api.
+    desk.allows(&[
+        "gh api graphql -f query='query { viewer { login } }' -f body='Fixed in 2.1.0'",
+        "gh api graphql -F query=@'{H}/read.graphql' -f body='Fixed in 2.1.0'",
+        "gh api graphql/ -f query='query { viewer { login } }' -f body='Fixed in 2.1.0'",
+    ]);
+
+    // `--input` beside a `query` field on a computed endpoint reads the input file and checks facts.
+    desk.refuses(
+        "claims file is missing",
+        &[
+            "gh api \"repos/$R/issues/3/comments\" --input '{H}/facts.json' -f query='{ a }'",
+            "gh api \"$ENDPOINT\" --input '{H}/facts.json' -f query='{ a }'",
+            "gh api \"$X/graphql\" --input '{H}/facts.json' -f query='{ a }'",
+        ],
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &[
+            "gh api \"repos/$R/issues/3/comments\" --input '{H}/plain.json' -f query='{ a }' -f body='Fixed in 2.1.0'",
+        ],
+    );
+    desk.allows(&[
+        "gh api \"repos/$R/issues/3/comments\" --input '{H}/plain.json' -f query='{ a }'",
+    ]);
+
+    // With valid claims beside the body file or input file, each of the four calls passes.
+    desk.claim(CLAIMS);
+    desk.world.write("facts.json.claims", CLAIMS);
+    for target in targets {
+        desk.allows(&[&format!("{target} -F body=@{{B}}")]);
+    }
+    desk.allows(&[
+        "gh api \"repos/$R/issues/3/comments\" --input '{H}/facts.json' -f query='{ a }'",
+    ]);
+}
+
+#[test]
+fn a_graphql_read_refused_as_a_rest_post_names_the_literal_endpoint() {
+    let desk = Desk::new();
+    let way_out = "write the endpoint as `graphql`, and name another server with `--hostname`";
+    let read = "-f query='query($title: String!) { search(query: $title, type: ISSUE, first: 1) { issueCount } }' \
+                -f title=\"$T\"";
+    desk.refuses(way_out, &[&format!("gh api \"$API/graphql\" {read}")]);
+    // Following the advice works.
+    desk.allows(&[
+        &format!("gh api graphql {read}"),
+        &format!("gh api graphql --hostname \"$HOST\" {read}"),
+    ]);
+    // A reason of the GraphQL check, and a call without a query, keep their text.
+    desk.refuses_matching(
+        &["2.1.0"],
+        &[way_out],
+        &[
+            "gh api \"$API/graphql\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { \
+             id } }'",
+            "gh api \"repos/$R/issues/3/comments\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+}
+
+#[test]
+fn a_computed_endpoint_with_a_query_field_runs_graphql_first() {
+    let desk = Desk::new();
+    desk.world.write(
+        "change.graphql",
+        "mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { id } }\n",
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &["gh api \"$ENDPOINT\" -F query=@'{H}/change.graphql'"],
+    );
+
+    // A mutation that states a fact to repos/$R/issues keeps today's GraphQL refusal.
+    desk.refuses_matching(
+        &["version `2.1.0`", "check-claims"],
+        &[],
+        &[
+            "gh api \"repos/$R/issues\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { \
+             id } }'",
+        ],
+    );
+
+    // When both checks refuse, only the GraphQL reason is returned.
+    desk.refuses_matching(
+        &["the GraphQL query is computed by the shell", "check-claims"],
+        &["2.1.0"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query=\"$QUERY\" -f body='Fixed in 2.1.0'",
+            "gh api \"$X/graphql\" -f query=\"$QUERY\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+    desk.refuses_matching(
+        &["version `2.1.0`", "check-claims"],
+        &["claims file is missing"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in \
+             2.1.0\"}) { id } }' -F body=@{B}",
+        ],
+    );
+    desk.refuses_matching(
+        &["a GraphQL field is computed by the shell", "check-claims"],
+        &["2.1.0"],
+        &[
+            "gh api \"repos/$R/issues/3/comments\" -f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", \
+             body: $b}) { id } }' -f b=\"$B\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+}
+
+#[test]
+fn words_before_the_gh_command_match_the_command_first_answer() {
+    let desk = Desk::new();
+    let why = [
+        (
+            "gh --body 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh --body='Fixed in 2.1.0' issue comment 1",
+            "gh issue comment 1 --body='Fixed in 2.1.0'",
+        ),
+        (
+            "gh -b 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment 1 -b 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh issue --body 'Fixed in 2.1.0' comment 1",
+            "gh issue comment 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh issue --body='Fixed in 2.1.0' comment 1",
+            "gh issue comment 1 --body='Fixed in 2.1.0'",
+        ),
+        (
+            "gh issue -b 'Fixed in 2.1.0' comment 1",
+            "gh issue comment 1 -b 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh --silent repos/o/r/issues/1/comments api -f body='Fixed in 2.1.0'",
+            "gh api --silent repos/o/r/issues/1/comments -f body='Fixed in 2.1.0'",
+        ),
+        (
+            "gh '' pr comment --body 'Fixed in 2.1.0'",
+            "gh pr comment '' --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh $REPO_FLAG issue comment 1 --body 'Fixed in 2.1.0'",
+            "gh issue comment $REPO_FLAG 1 --body 'Fixed in 2.1.0'",
+        ),
+    ];
+    for (before, first) in why {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+}
+
+#[test]
+fn safe_bodies_and_claimed_body_files_before_the_command_match_command_first() {
+    let desk = Desk::new();
+    // With a body that states no fact, each form gives the answer of its command-first form.
+    for (before, first) in [
+        (
+            "gh --body 'Thanks' issue comment 1",
+            "gh issue comment 1 --body 'Thanks'",
+        ),
+        (
+            "gh --body='Thanks' issue comment 1",
+            "gh issue comment 1 --body='Thanks'",
+        ),
+        (
+            "gh -b 'Thanks' issue comment 1",
+            "gh issue comment 1 -b 'Thanks'",
+        ),
+        (
+            "gh issue --body 'Thanks' comment 1",
+            "gh issue comment 1 --body 'Thanks'",
+        ),
+        (
+            "gh issue --body='Thanks' comment 1",
+            "gh issue comment 1 --body='Thanks'",
+        ),
+        (
+            "gh issue -b 'Thanks' comment 1",
+            "gh issue comment 1 -b 'Thanks'",
+        ),
+        (
+            "gh --silent repos/o/r/issues/1/comments api -f body='Thanks'",
+            "gh api --silent repos/o/r/issues/1/comments -f body='Thanks'",
+        ),
+        (
+            "gh '' pr comment --body 'Thanks'",
+            "gh pr comment '' --body 'Thanks'",
+        ),
+        (
+            "gh $REPO_FLAG issue comment 1 --body 'Thanks'",
+            "gh issue comment $REPO_FLAG 1 --body 'Thanks'",
+        ),
+    ] {
+        assert_eq!(desk.denial(before), desk.denial(first), "{before}");
+    }
+
+    // With a body file, missing claims are refused and valid claims match the command-first form.
+    let body_forms = [
+        (
+            "gh --body-file {B} issue comment 1",
+            "gh issue comment 1 --body-file {B}",
+        ),
+        (
+            "gh --body-file={B} issue comment 1",
+            "gh issue comment 1 --body-file={B}",
+        ),
+        ("gh -F {B} issue comment 1", "gh issue comment 1 -F {B}"),
+        (
+            "gh issue --body-file {B} comment 1",
+            "gh issue comment 1 --body-file {B}",
+        ),
+        (
+            "gh issue --body-file={B} comment 1",
+            "gh issue comment 1 --body-file={B}",
+        ),
+        ("gh issue -F {B} comment 1", "gh issue comment 1 -F {B}"),
+        (
+            "gh --silent repos/o/r/issues/1/comments api -F body=@{B}",
+            "gh api --silent repos/o/r/issues/1/comments -F body=@{B}",
+        ),
+        (
+            "gh '' pr comment --body-file {B}",
+            "gh pr comment '' --body-file {B}",
+        ),
+        (
+            "gh $REPO_FLAG issue comment 1 --body-file {B}",
+            "gh issue comment $REPO_FLAG 1 --body-file {B}",
+        ),
+    ];
+    for (before, first) in body_forms {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "no claims: {before}");
+    }
+    let with_claims = Desk::with_claims();
+    for (before, first) in body_forms {
+        assert_eq!(
+            with_claims.denial(before),
+            with_claims.denial(first),
+            "with claims: {before}"
+        );
+    }
+}
+
+#[test]
+fn requirement_refusals_and_reads_before_the_command() {
+    let desk = Desk::new();
+    desk.world
+        .write_json("read.json", &json!({"query": "{viewer{login}}"}));
+
+    // Today's refusals stay refused with their existing reason (Requirement 2).
+    desk.refuses_matching(
+        &[
+            "Claims gate refused `gh issue create`",
+            "computed by the shell",
+        ],
+        &[],
+        &["gh issue --label new list --limit \"$N\""],
+    );
+    desk.refuses_matching(
+        &[
+            "Claims gate refused `gh api`",
+            "version `2.1.0`",
+            "check-claims",
+        ],
+        &[],
+        &["gh --paginate api repos/o/r/issues/1/comments -f body='Fixed in 2.1.0'"],
+    );
+
+    // Computed words and splitting values named in Requirements 4 and 5 match command-first.
+    for (before, first) in [
+        ("gh $X api user", "gh api user $X"),
+        (
+            "gh -R\"$R\" o/r issue comment 1 --body 'Fixed in 2.1.0'",
+            "gh issue comment -R\"$R\" o/r 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -b\"$B\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment -b\"$B\" 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh --body $B 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body $B 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh --body \"$@\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body \"$@\" 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh --body \"${A[@]}\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body \"${A[@]}\" 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh $X 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment $X 'Fixed in 2.1.0' 1",
+        ),
+    ] {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+
+    // The reads listed in the issue stay allowed.
+    desk.allows(&[
+        "gh --json title pr view 1",
+        "gh -X GET api search/issues -f q=fix",
+        "gh --jq .data api graphql --input '{H}/read.json'",
+        "gh $REPO_FLAG pr view 1",
+        "gh issue --label new list",
+        "gh \"$@\"",
+        "gh --jq \"$J\" api repos/o/r/issues/1",
+        "gh --silent graphql api -f query='{viewer{login}}'",
+        "gh -i repos/o/r/issues/1 api",
+        "gh --paginate repos/o/r/issues api",
+    ]);
+}
+
+#[test]
+fn edge_forms_and_reading_limit_before_the_gh_command() {
+    let desk = Desk::new();
+
+    // An option with an empty value.
+    desk.allows(&[
+        "gh --body '' issue comment 1",
+        "gh --body='' issue comment 1",
+        "gh --body='' 'Fixed in 2.1.0' issue comment 1",
+    ]);
+    for (before, first) in [
+        (
+            "gh --body '' --body 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body '' --body 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh --title '' --body 'Fixed in 2.1.0' issue create",
+            "gh issue create --title '' --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -b'' 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment -b 'Fixed in 2.1.0' 1",
+        ),
+    ] {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+
+    // `--` in front of the command stops command lookup, except when it is an option's value or today's `api` refusal.
+    desk.allows(&[
+        "gh -- issue comment 1 --body 'Fixed in 2.1.0'",
+        "gh issue -- comment 1 --body 'Fixed in 2.1.0'",
+    ]);
+    assert_eq!(
+        desk.denial("gh --body -- issue comment 1 --body 'Fixed in 2.1.0'"),
+        desk.denial("gh issue comment --body -- 1 --body 'Fixed in 2.1.0'"),
+    );
+    desk.refuses_matching(
+        &["Claims gate refused `gh api`", "computed by the shell"],
+        &[],
+        &["gh -- api repos/o/r/issues/1/comments -f body='Fixed in 2.1.0'"],
+    );
+
+    // `--help` never takes the next word; `--version` leaves it in front of the first word and takes it before the second.
+    desk.allows(&[
+        "gh --help issue comment 1 --body 'Fixed in 2.1.0'",
+        "gh issue --help comment 1 --body 'Fixed in 2.1.0'",
+        "gh --body 'Fixed in 2.1.0' issue --help comment 1",
+        "gh --body 'Fixed in 2.1.0' issue comment 1 --help",
+        "gh --version x issue comment 1 --body 'Fixed in 2.1.0'",
+    ]);
+    for (before, first) in [
+        (
+            "gh --body 'Fixed in 2.1.0' --help issue comment 1 --help=false",
+            "gh issue comment --body 'Fixed in 2.1.0' --help 1 --help=false",
+        ),
+        (
+            "gh issue --body 'Fixed in 2.1.0' --help comment 1 --help=false",
+            "gh issue comment --body 'Fixed in 2.1.0' --help 1 --help=false",
+        ),
+        (
+            "gh --version --body 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --version --body 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh issue --version x comment 1 --body 'Fixed in 2.1.0'",
+            "gh issue comment --version x 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb --version pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb --version 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb \"$X\" pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb \"$X\" 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb $X pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb $X 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb --version -c review pr 1 --body 'Fixed in 2.1.0'",
+            "gh pr review -cb --version -c 1 --body 'Fixed in 2.1.0'",
+        ),
+    ] {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+    desk.allows(&["gh -cb --version pr 1 review --body 'Thanks'"]);
+    desk.refuses(
+        "version `2.1.0`",
+        &["gh issue --version comment 1 --body 'Fixed in 2.1.0'"],
+    );
+}
+
+#[test]
+fn computed_option_name_before_the_gh_command_is_refused() {
+    let desk = Desk::new();
+
+    // A `--name=...` word whose `=` sits inside a shell substitution is not a literal option name,
+    // while a literal long option with a computed value stays allowed for reads.
+    desk.allows(&["gh --repo=\"$REPO\" issue list"]);
+    let expected = desk.denial("gh issue comment \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' 1");
+    assert_ne!(expected, "");
+    for (before, first) in [
+        (
+            "gh \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh \"--`x=body; printf body`\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment \"--`x=body; printf body`\" 'Fixed in 2.1.0' 1",
+        ),
+    ] {
+        assert_eq!(desk.denial(first), expected, "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+}
+
+#[test]
+fn lone_dash_and_attached_short_options_before_the_gh_command() {
+    let desk = Desk::new();
+
+    // A lone `-` is skipped without taking the next word.
+    desk.allows(&["gh - pr comment --body 'Thanks'"]);
+    for (before, first) in [
+        (
+            "gh - pr comment --body 'Fixed in 2.1.0'",
+            "gh pr comment - --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh pr - comment --body 'Fixed in 2.1.0'",
+            "gh pr comment - --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -F - issue comment 1 <<< 'Fixed in 2.1.0'",
+            "gh issue comment -F - 1 <<< 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh --title T --label - --body 'Fixed in 2.1.0' issue create",
+            "gh issue create --title T --label - --body 'Fixed in 2.1.0'",
+        ),
+    ] {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+
+    // A single letter with an attached value, plain and computed.
+    desk.allows(&[
+        "gh -Ro/r --body 'Thanks' issue comment 1",
+        "gh --repo=\"$R\" issue comment 1 --body 'Thanks'",
+    ]);
+    for (before, first) in [
+        (
+            "gh -b'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment -b'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh -b='Fixed in 2.1.0' issue comment 1",
+            "gh issue comment -b='Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh -cb'Fixed in 2.1.0' pr review 1",
+            "gh pr review -cb'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh -Ro/r --body 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment -Ro/r --body 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh -i\"$X\" repos/o/r/issues/1/comments api -f body='Fixed in 2.1.0'",
+            "gh api -i\"$X\" repos/o/r/issues/1/comments -f body='Fixed in 2.1.0'",
+        ),
+        (
+            "gh -f\"$X\" body='Fixed in 2.1.0' api repos/o/r/issues/1/comments",
+            "gh api -f\"$X\" body='Fixed in 2.1.0' repos/o/r/issues/1/comments",
+        ),
+        (
+            "gh --body \"$B\" issue comment 1",
+            "gh issue comment --body \"$B\" 1",
+        ),
+        (
+            "gh --body=$X 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body=$X 'Fixed in 2.1.0' 1",
+        ),
+    ] {
+        let expected = desk.denial(first);
+        assert!(!expected.is_empty(), "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+    // Today's hook already refuses `--body="$B"` before the command as an unsure flag (Requirement 2).
+    desk.refuses(
+        "a word of the call is computed by the shell",
+        &["gh --body=\"$B\" issue comment 1"],
+    );
+}
+
+#[test]
+fn reading_limit_counts_only_gh_command_words() {
+    let desk = Desk::new();
+
+    // Non-command plain words do not trigger the reading limit; hostile neighbours stay refused.
+    let non_commands = (1..=9)
+        .map(|i| format!("$A{i} w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let helm_set = (1..=9)
+        .map(|i| format!("--set key{i} \"$V{i}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    desk.allows(&[
+        &format!("gh {non_commands}"),
+        &format!("gh {non_commands} issue list"),
+        &format!("\"$BIN\" {helm_set} deploy"),
+    ]);
+    desk.refuses(
+        "computed by the shell",
+        &[
+            &format!("gh {non_commands} issue comment 1 --body 'Fixed in 2.1.0'"),
+            &format!("\"$BIN\" {helm_set} issue comment 1 --body 'Fixed in 2.1.0'"),
+        ],
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &[&format!(
+            "\"$BIN\" {helm_set} deploy; gh issue comment 1 --body 'Fixed in 2.1.0'"
+        )],
+    );
+
+    // Readings are bounded when parsed `gh` command words repeat past the limit.
+    let over_posts = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    desk.refuses_matching(
+        &["Claims gate refused", "subcommand first"],
+        &["$A1", "check-claims"],
+        &[
+            &format!("gh {over_posts}"),
+            &format!("gh {over_posts} 1 --body 'Fixed in 2.1.0'"),
+        ],
+    );
+    let many_computed = (1..=30)
+        .map(|i| format!("$A{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    desk.refuses(
+        "computed by the shell",
+        &[&format!(
+            "gh {many_computed} issue comment 1 --body 'Fixed in 2.1.0'"
+        )],
+    );
+
+    // A call past the limit still keeps the first reading's refusal text before the limit text.
+    let repeat_issue = std::iter::repeat_n("-R\"$A\" issue", 40)
+        .collect::<Vec<_>>()
+        .join(" ");
+    desk.refuses_matching(
+        &["can add a title, a body or a flag"],
+        &["too many computed words"],
+        &[&format!(
+            "gh -R\"$A\" issue -R\"$A\" create {repeat_issue} -t T -b 'Fixed in 2.1.0'"
+        )],
+    );
+}
+
+#[test]
+fn equal_parsed_readings_run_claims_checks_once_per_command() {
+    let desk = Desk::with_claims();
+    desk.world.write_json(
+        "facts.json",
+        &json!({"body": "Ships 2.1.0, set at src/lib.rs:2.\n"}),
+    );
+    desk.world.write("facts.json.claims", CLAIMS);
+
+    let grep_calls = |calls: &[Call]| {
+        calls
+            .iter()
+            .filter(|call| call.program() == "git" && call.args().iter().any(|arg| arg == "grep"))
+            .count()
+    };
+
+    // Options before the command give readings that parse to the same post or differ only in a
+    // flag such as `--title` or `--base`. Each command runs its CHECK once, not twice.
+    for command in [
+        "gh -R o/r pr create --title T --body-file {B}",
+        "gh pr -R o/r create --title T --body-file {B}",
+        "gh --repo o/r pr create --title T --body-file {B}",
+        "gh -R \"$REPO\" pr comment 1 --body-file {B}",
+        "gh -R o/r issue comment 1 --body-file {B}",
+        "gh --title=T issue create --body-file {B}",
+        "gh issue --title=T create --body-file {B}",
+        "gh -tT issue create --body-file {B}",
+        "gh --base=main pr create --title T --body-file {B}",
+        "gh --version issue --title=T create --body-file {B}",
+        "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
+        "gh --method POST api repos/o/r/issues --input '{H}/facts.json'",
+        // The GraphQL check and the REST check both read the body file of one call.
+        "gh api \"repos/$R/issues/3/comments\" -f query='mutation($body: String!) { addComment(input: {subjectId: \"x\", \
+         body: $body}) { id } }' -F body=@{B}",
+        "gh api -f query='mutation($body: String!) { addComment(input: {subjectId: \"x\", body: $body}) { id } }' \
+         -F body=@{B}",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert!(
+            reply.stdout.is_empty() && reply.stderr.is_empty() && reply.code == 0,
+            "{command}\n{reply:?}"
+        );
+        assert_eq!(grep_calls(&calls), 1, "{command}\n{calls:?}");
+    }
+
+    // A second command in the same line that repeats the post is still checked for itself.
+    for command in [
+        "gh -R o/r pr create --title T --body-file {B}; gh -R o/r pr create --title T --body-file {B}",
+        "gh --title=T issue create --body-file {B}; gh --title=T issue create --body-file {B}",
+        "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}; gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert!(
+            reply.stdout.is_empty() && reply.stderr.is_empty() && reply.code == 0,
+            "{command}\n{reply:?}"
+        );
+        assert_eq!(grep_calls(&calls), 2, "{command}\n{calls:?}");
+    }
+
+    // A second reading whose title holds a fact without a claim is still refused even when its
+    // CHECK already passed in the first reading.
+    for command in [
+        "gh --title='Fixed in 9.9.9' issue create --body-file {B}",
+        "gh issue --title='Fixed in 9.9.9' create --body-file {B}",
+        "gh -t'Fixed in 9.9.9' issue create --body-file {B}",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert_eq!(grep_calls(&calls), 1, "{command}\n{calls:?}");
+        assert!(
+            reply.stdout.contains("uncovered version `9.9.9`"),
+            "{command}\n{reply:?}"
+        );
+    }
+
+    // Two readings of one command that differ in any part are both checked: here the first passes
+    // the claims check and the reordered reading refuses `-R"$REPO"` as an unsure flag.
+    let (reply, calls) = desk.bash_mocked("gh -R\"$REPO\" pr comment 1 --body-file {B}", 20);
+    assert_eq!(grep_calls(&calls), 1, "{calls:?}");
+    assert!(reply.stdout.contains("computed by the shell"), "{reply:?}");
+}
+
+#[test]
+fn computed_program_name_refusals_explain_why_the_hook_reads_them_as_gh() {
+    let desk = Desk::new();
+    let note = "the shell computes the program's name or its path, so the hook reads the call as `gh`. \
+        If the call runs another program, write its name or its whole path out to let the call pass.";
+    let over_posts = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    // Refused `gh api` call: the added reason sits at the end, and writing the program name or
+    // whole path out passes.
+    for (command, hidden) in [
+        ("\"$PYTHON\" -m pytest api", "$PYTHON"),
+        ("\"$VENV/bin/python\" -m pytest api", "$VENV"),
+    ] {
+        let denial = desk.denial(command);
+        assert!(
+            denial.contains("the hook doesn't know an option"),
+            "{command}\n{denial}"
+        );
+        assert!(
+            denial.ends_with(&format!("\n- {note}")),
+            "{command}\n{denial}"
+        );
+        assert!(
+            !denial.contains(hidden) && !denial.contains("check-claims"),
+            "{command}\n{denial}"
+        );
+    }
+    desk.allows(&[
+        "python3 -m pytest api",
+        "pytest api",
+        "/opt/venv/bin/python -m pytest api",
+    ]);
+
+    // Refused post: the added reason sits as the last reason before the claims guide.
+    let post_denial = desk.denial("\"$GH\" issue comment 1 --body 'Fixed in 2.1.0'");
+    let literal_post = desk.denial("gh issue comment 1 --body 'Fixed in 2.1.0'");
+    assert!(
+        post_denial.contains("version `2.1.0`") && post_denial.contains("check-claims"),
+        "{post_denial}"
+    );
+    assert!(
+        post_denial.contains(&format!("\n- {note}\nRun `sh ")),
+        "{post_denial}"
+    );
+    assert!(!post_denial.contains("$GH"), "{post_denial}");
+    assert!(!literal_post.contains(note), "{literal_post}");
+
+    // Refused past the reading limit: the added reason sits at the end.
+    let limit_denial = desk.denial(&format!("\"$BIN\" {over_posts}"));
+    assert!(
+        limit_denial.contains("too many computed words")
+            && limit_denial.contains("subcommand first"),
+        "{limit_denial}"
+    );
+    assert!(
+        limit_denial.ends_with(&format!("\n- {note}")),
+        "{limit_denial}"
+    );
+    assert!(
+        !limit_denial.contains("$BIN") && !limit_denial.contains("check-claims"),
+        "{limit_denial}"
+    );
+
+    // Refusals for a literal `gh` (including a full path or a variable with a literal value) omit the note.
+    desk.refuses_matching(
+        &["Claims gate refused"],
+        &[note],
+        &[
+            "gh api --new-option user",
+            "gh issue comment 1 --body 'Fixed in 2.1.0'",
+            "/usr/bin/gh issue comment 1 --body 'Fixed in 2.1.0'",
+            "G=gh; $G issue comment 1 --body 'Fixed in 2.1.0'",
+            &format!("gh {over_posts}"),
+        ],
+    );
+}
+
+#[test]
+fn each_body_file_of_one_call_runs_its_own_checks() {
+    let desk = Desk::new();
+    for name in ["a.md", "b.md"] {
+        desk.world.write(name, "Ships 2.1.0.\n");
+        // Unlike a search, `git cat-file` keeps the same arguments for each body file.
+        desk.world.write(
+            &format!("{name}.claims"),
+            "CLAIM version 2.1.0 || CHECK git cat-file -e HEAD:src/lib.rs\n",
+        );
+    }
+    let command = "gh api repos/o/r/pulls/1/reviews -F body=@'{H}/a.md' \
+         -F 'comments[][path]=src/lib.rs' -F 'comments[][body]=@{H}/b.md'";
+    // Two Git lookups come before each file's CHECK. The CHECK passes for the first file only.
+    let (reply, _) = desk.bash_mocked_codes(command, &[0, 0, 0, 0, 0, 1]);
+    assert!(reply.stdout.contains("did not pass: exit 1"), "{reply:?}");
 }
