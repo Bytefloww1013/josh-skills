@@ -24,6 +24,7 @@ Record the commit (`git rev-parse --short HEAD`) for the report.
 Run a candidate scan and save it to `/tmp/sm-audit/candidates.txt`:
 
 ```bash
+mkdir -p /tmp/sm-audit
 rg -n --hidden -g '!node_modules' -g '!vendor' -g '!dist' -g '!*.lock' -i \
   -e '\b(status|state|phase|stage|step|mode|lifecycle)\b\s*[:=]' \
   -e '\benum\b' -e 'models\.TextChoices|IntegerChoices' \
@@ -43,7 +44,7 @@ Implicit machines usually look like:
 - multi-step UI (wizards, approval flows, modals), reducers, retry/backoff loops
 - background jobs, queues, webhooks, sync processes with started/finished markers
 
-Group hits by entity. For a large repo, run one subagent per area (backend models, API, UI, jobs) in parallel, each returning machines in the format below; tell them not to post or edit anything.
+Group hits by entity. For a large repo, run one subagent per area (backend models, API, UI, jobs) in parallel, each with the repo path, its area, its share of the candidate list and the full text of sections 3 and 4. Each returns its machines in the section 3 format, then the section 4 problems with the code path that reaches them, and what it didn't check. Tell them not to post or edit anything.
 
 ## 3. Map each machine
 

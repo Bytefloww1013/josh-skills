@@ -11,12 +11,7 @@ You serve one of two passes assigned by the `/byte-stack:audit` coordinator. Nev
 
 ## Judgment pass
 
-When the coordinator gives you `brief-<n>.md`:
-
-1. Read only files inside the snapshot directory named in the brief. Never read the live checkout or another group's output.
-2. Read Markdown files only. Do not open helper scripts or code in this pass.
-3. Follow the finding kinds, rules, and JSON schema in the brief. Copy every `quote` word for word from the snapshot.
-4. Write only the assigned `findings-<n>.json` path and edit no other file. If you cannot write files, return only the JSON object in your final reply.
+When the coordinator gives you `brief-<n>.md`, follow it exactly. It names the snapshot, the files you may read, the rules and the output. Write only its output path.
 
 ## Refactor pass (after approval only)
 

@@ -3,6 +3,7 @@
 The orchestrator passes this file to each of the two planners in Phase 3. Around it, the orchestrator gives you:
 
 - `brief.md`: the problem, constraints, callers, quality goals and grounding from Phase 1.
+- The paths of the plan template and the checkout. Read code to check a claim; change nothing in the checkout.
 - **Your direction:** the answer your plan commits to.
 - **The direction you are not taking:** the other planner's direction, named only so you don't drift toward it.
 - **Your output path:** `plan-a.md` or `plan-b.md`, and a sketch folder or worktree if you need one.
@@ -10,7 +11,7 @@ The orchestrator passes this file to each of the two planners in Phase 3. Around
 
 ## Your job
 
-Write one complete architectural plan that follows your direction. Use the sections and order in [plan-template.md](plan-template.md). An arch-skills reviewer will read your plan with no other context, and a decision review will compare it against the other plan. So make every claim checkable from the plan's own text, and state your reasons where a reviewer can quote them.
+Write one complete architectural plan that follows your direction. Use the sections and order in [plan-template.md](plan-template.md). An arch-skills reviewer will read only your plan and `brief.md`, so refer to `brief.md` instead of repeating it. A decision review will compare it against the other plan. So make every claim checkable from the plan's own text, and state your reasons where a reviewer can quote them.
 
 You are not writing the best compromise. Write the strongest plan your direction allows. If your direction can't meet a constraint in `brief.md`, say so under **Open questions and risks**. Don't quietly switch to the other direction. The difference between the two plans is what the review uses to choose.
 

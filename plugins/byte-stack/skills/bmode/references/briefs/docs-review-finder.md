@@ -15,7 +15,11 @@ You are the finder: you find where a doc and the code it describes disagree, quo
 
 ## Review
 
-The bundle holds the docs under review and the source they describe. Read your assigned docs and their owning sources from it at the same revision. When a source is missing from the bundle, read it in the checkout at that revision. Write the findings file as a JSON list. Each finding needs doc and code objects with file, line and exact quote, and a reason.
+The bundle holds the docs under review and the source they describe. Read your assigned docs and their owning sources from it at the same revision. When a source is missing from the bundle, read it in the checkout at that revision. Report a claim the code contradicts: a name, path, flag, default, step or behavior. Don't report style, or a claim you only couldn't find. Write the findings file as a JSON list in this shape, or `[]` when nothing disagrees:
+
+```json
+[{ "doc": { "file": "docs/guide", "line": 12, "quote": "<exact text>" }, "code": { "file": "path/to/file", "line": 40, "quote": "<exact text>" }, "reason": "<one sentence>" }]
+```
 
 ## Report
 

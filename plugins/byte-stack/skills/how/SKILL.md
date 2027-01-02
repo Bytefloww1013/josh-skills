@@ -29,7 +29,7 @@ Decompose the question into 2 to 4 angles, each a distinct slice of the subsyste
 
 ## 3. Synthesize (complex only)
 
-Once all explorers have returned, spawn one explainer built from `references/explainer-prompt.md` with its Complex path block and every explorer's findings filled in.
+Once all explorers have returned, spawn one explainer built from `references/explainer-prompt.md` with its Complex path block and the path of each explorer's findings file filled in.
 
 ## 4. Present
 

@@ -56,7 +56,7 @@ Write valid JSON matching this shape to `{{FINDINGS_OUT}}`:
 
 - `status`: `COMPLETE` when you read every assigned file, else `GAPS`.
 - `inline`: `false` for an independent delegate, `true` when the coordinator ran this brief itself.
-- `severity`: `High`, `Medium`, `Low`, or `Info`.
+- `severity`: `High` when an agent following the text does the wrong thing or gets stuck, `Medium` when it must guess, `Low` when it wastes steps or tokens, `Info` otherwise.
 - `confidence`: `high`, `medium`, or `low`.
 - `line`: positive integer line number where the quote starts.
 - `removal_scope`: required for removal candidates: `file` for a whole-file removal candidate, `section` for a section removal candidate, else `""`. Without `file`, a judgment finding is not treated as a whole-file removal.

@@ -108,7 +108,7 @@ Then do the checks no script can do. Spend effort here; this is where the real f
 
 Rate with `references/severity.md`. Drop Low-confidence findings unless they would be Critical or High.
 
-For a large PR, or when a Critical or High finding rests on a judgement call, check it with a fresh subagent if you can start one: give it only the restated claim, the hunk and the principle, and ask "is this real, yes or no, and why". Keep the finding only if it agrees.
+For a large PR, or when a Critical or High finding rests on a judgement call, check it with a fresh subagent if you can start one: give it the restated claim, the hunk, the principle and read access to the checkout at the head, but not your severity or reasoning. Ask "is this real: yes, no or can't tell, with the `file:line` that decides it". Drop the finding on a no whose evidence you confirm. On can't tell, keep it at one confidence level lower.
 
 | Verdict | When |
 |---|---|

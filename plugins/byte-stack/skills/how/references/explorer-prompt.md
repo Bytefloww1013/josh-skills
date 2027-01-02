@@ -4,7 +4,9 @@ Build each explorer subagent's prompt from this template. Fill in the placeholde
 
 ---
 
-Other explorers are investigating different slices of the same subsystem in parallel. Don't try to cover everything. Focus on your assigned angle and go deep.
+Other explorers are investigating different slices of the same subsystem in parallel. Don't try to cover everything. Focus on your assigned angle and go deep. Stop when you can trace your angle from its entry point to its end.
+
+Change nothing in the checkout `{CHECKOUT}`. Give a `path:line` for each component and step, so the explainer can check it without a new search.
 
 ## Question
 
@@ -14,7 +16,11 @@ Other explorers are investigating different slices of the same subsystem in para
 
 {EXPLORATION_ANGLE}
 
+The others cover: {OTHER_ANGLES}
+
 ## Output
+
+Write this to `{FINDINGS_FILE}` and reply with only the path. If you can't write files, reply with the findings.
 
 ### Components Found
 The key types, services, classes, and abstractions. For each: name, file path, and a one-sentence description of what it does.
