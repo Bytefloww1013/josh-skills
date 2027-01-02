@@ -87,7 +87,8 @@ class CheckReportCommandTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
             report.unlink()
             self.assertEqual(subprocess.run(shlex.split(filled), capture_output=True).returncode, 2)
-        self.assertIn("Go on to step 3 only when the check exits 0.", skill)
+        self.assertIn("Use the report in step 3 only when the check exits 0.", skill)
+        self.assertIn("take your own answers through step 3 too.", skill)
 
 
 class ReadingScopeTests(unittest.TestCase):
