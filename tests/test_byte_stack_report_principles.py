@@ -132,6 +132,25 @@ class ReportPrincipleTests(unittest.TestCase):
         brief.write_text(text.replace("## 7. Blockers and risks\n", "## 7. Blockers and risks\n\n" + memory), encoding="utf-8")
         self.assertEqual(self.check("None.\n", 0, head=HEAD.replace("- **Memory:** tools unavailable\n", "")).splitlines(), ["PASS"])
 
+    def test_checks_table_passes_with_and_without_the_unhappy_path_row(self):
+        base_rows = (
+            "| Check | Command | Exit | Decisive output |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Focused checks | `python3 -m unittest` | 0 | OK |\n"
+            "| Acceptance checks | `bash scripts/verify.sh` | 0 | PASS |\n"
+        )
+        with_row = base_rows + (
+            "| Error, empty, retry and concurrent paths | `python3 -m unittest` | 0 "
+            "| error: exit 1; empty: exit 0; retry: idempotent; concurrent: single-process CLI |\n"
+        )
+        one_line = base_rows + (
+            "| Error, empty, retry and concurrent paths | none | | no behavior changed |\n"
+        )
+        for label, body in (("without row", base_rows), ("with row", with_row), ("one-line non-behavioral", one_line)):
+            with self.subTest(label=label):
+                tail = TAIL.replace("## 5. Checks\n", f"## 5. Checks\n\n{body}")
+                self.assertEqual(self.check("None.\n", 0, tail).splitlines(), ["PASS"])
+
 
 if __name__ == "__main__":
     unittest.main()

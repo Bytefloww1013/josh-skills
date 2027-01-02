@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -470,6 +471,53 @@ class AssetTests(unittest.TestCase):
         for name in standards:
             self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
+
+    def test_bundled_implementor_brief_checks_the_reviewers_unhappy_paths(self):
+        reviewer = (SKILLS / "bmode/references/briefs/reviewer.md").read_text(encoding="utf-8")
+        reviewer_rules = reviewer.split("## Reviewer rules", 1)[1].split("\n## ", 1)[0]
+        match = re.search(r";\s*([^;]+?\bpaths);", reviewer_rules)
+        self.assertIsNotNone(match, "reviewer brief lost its unhappy-paths list")
+        paths_phrase = match.group(1)
+        words = [w for w in re.split(r"(?:,\s*|\s+)and\s+|,\s*", paths_phrase.removesuffix(" paths")) if w]
+        self.assertEqual(words, ["error", "empty", "retry", "concurrent"])
+
+        run_dir = self.temp / "impl-run"
+        run_dir.mkdir()
+        data = self.temp / "implementor.json"
+        data.write_text(json.dumps({
+            "TASK_ID": "fixture",
+            "RUN_DIR": str(run_dir),
+            "BRANCH": "feature/fixture",
+            "BASE_SHA": "0123456789abcdef",
+            "EXPECTED_HEAD": "0123456789abcdef",
+            "PLAYBOOK": "feature.md",
+            "ISSUE_NUMBER": "1",
+            "DOOR": "two-way door",
+            "PLAN_PATH": "none: the spec below is the plan",
+            "SPEC": "fixture",
+            "OWNED_FILES": "tests",
+            "EXTRA_CONSTRAINTS": "none",
+        }))
+        output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", "implementor",
+                                   "--values", data], self.nested)
+        self.assertNotIn("{{", output)
+
+        body, report = output.split("\n## Report\n", 1)
+        rules = body.split("## Implementor rules", 1)[1].split("\n## ", 1)[0]
+        rule_lines = [line for line in rules.splitlines() if line[:1].isdigit()]
+        self.assertEqual([int(line.split(".", 1)[0]) for line in rule_lines], list(range(1, 9)))
+        rule5 = next(line for line in rule_lines if line.startswith("5. "))
+        self.assertIn(paths_phrase, rule5)
+        for token in ("`DONE`", "Checks", "can't happen", "design rules", "behavior"):
+            self.assertIn(token, rule5)
+
+        checks = report.split("## 5. Checks", 1)[1].split("\n## ", 1)[0]
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                for line in checks.splitlines() if line.startswith("|")]
+        matching = [row for row in rows if row and row[0].lower() == paths_phrase.lower()]
+        self.assertEqual(len(matching), 1, f"expected one Checks row for {paths_phrase!r}, got {rows}")
+        self.assertEqual(len(matching[0]), 4)
+        self.assertIn("can't happen", matching[0][-1])
 
     def test_bundled_briefs_use_language_neutral_examples(self):
         briefs = sorted((SKILLS / "bmode/references/briefs").rglob("*.md"))
