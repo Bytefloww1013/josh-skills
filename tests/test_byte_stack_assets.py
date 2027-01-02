@@ -580,12 +580,13 @@ class AssetTests(unittest.TestCase):
             "pattern once and read the new matches, or left either pattern or the scope searched out of the evidence.",
         ):
             self.assertIn(phrase, body)
-        # "Skip the first two" points at places in the list, so the first three rules keep theirs.
+        # "Skip the first two" points at places in the list, so the rules keep their order.
         rules = re.findall(r"^- \*\*(.+?)\*\*", body, re.M)
-        self.assertEqual(rules[:3], [
+        self.assertEqual(rules, [
             "Write the decision before you run.",
             'Ask "why not double?"',
             "List what else the number could be measuring, and rule out each one with evidence.",
+            "Keep the evidence with the number.",
         ])
         investigation = (SKILLS / "bmode/playbooks/investigation.md").read_text(encoding="utf-8").split("---\n", 2)[2]
         self.assertIn("Before you report a number that you measured, or a count from a text search, apply `principle-explain-the-number`.", investigation)
