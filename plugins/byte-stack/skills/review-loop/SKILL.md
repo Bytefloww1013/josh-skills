@@ -26,7 +26,9 @@ of scope creep and don't be scared to push back.
   since review. Declined or refuted Medium, Low or Nit findings and edits that leave behavior unchanged
   need no new round on their own.
 - One reviewer only. The reviewer must not start subagents or reviewers.
-- Keep a ledger: id, severity, outcome, usage if returned. Never guess it.
+- Keep a ledger: id, severity, outcome, evidence, and usage if
+  returned. For a fix, evidence includes the rerun and test results.
+  Never guess usage.
 
 ## 1. Scope
 
@@ -90,9 +92,17 @@ Treat a verdict that conflicts with its reported findings as invalid, such as
 `PASS` with a finding, or `PASS_WITH_CHANGES` with a Critical or High finding.
 Treat a reply without one of the four verdicts as missing.
 
-- Agree: smallest fix. Prefer delete or narrow over new lock, cache,
-  helper, or option. Fix the case that happened. Add one focused test
-  that fails without the fix, if intent needs it.
+- Agree: make the smallest fix in every place this change has the same
+  fault (`principle-fix-root-causes`). Prefer delete or narrow over new
+  lock, cache, helper, or option. Fix the fault that happened, not
+  faults that might happen. When the reviewer gives the command or probe
+  that showed the finding, rerun it after the fix: the finding is
+  `fixed:` only when the fault no longer shows. Test every behavior the
+  fix touched, and record the rerun and test results in the ledger. Add
+  one focused test that fails without the fix, if intent needs it. With
+  bmode installed,
+  `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/principle-fix-root-causes`
+  finds the card.
 - Disagree: say why, with evidence (file:line, test, output).
   Under `PASS_WITH_CHANGES`, a finding with that evidence in the ledger
   (`disagree:`) is refuted. It is settled and needs no follow-up.
@@ -111,8 +121,9 @@ Start one only if budget remains and the last verdict is `BLOCKING`,
 question is open, or behavior changed since review (including workflow
 instructions in Markdown).
 Use a fresh `delegate_task` in T3, or start a fresh native review. Send the round 1 brief,
-the ledger (`fixed:` / `disagree:` / `declined:` + evidence), the same base
-diff, and the change since last round. Ask the reviewer to review only open findings and
+the ledger (`fixed:` with rerun and test results, `disagree:` with
+evidence, `declined:` with reason), the same base diff, and the change
+since last round. Ask the reviewer to review only open findings and
 instructions or code changed since the last round.
 If a question is open, also send it with the facts you found, and ask for a
 verdict on everything the earlier round could not judge. A question stays open

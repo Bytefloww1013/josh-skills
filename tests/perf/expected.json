@@ -22,7 +22,7 @@
       "stdout_sha256": "a474e49f6886b8fbd533e06bb141dd0e3b5799a24c0fd91142fd6e63c0c0b91d"
     },
     "brief_fill_scout": {
-      "stdout_sha256": "d109fc14bee95e2b3a5525d3ab511bb48519e0861c4e05597c8dadb2df5e07c2"
+      "stdout_sha256": "fdd195b64c7055453262f15c14c080813cfd68ad00700f70caadf343d4196b4f"
     },
     "capture_schema": {
       "stdout_sha256": "ffbd9c99a361c7c1e4149cb25ce74623b4986b4b95c162c742c840ef289547a7"
@@ -43,7 +43,7 @@
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     "extract_inventory_300": {
-      "stdout_sha256": "dc3901f81c1ae72a6876b8137dd8c4116dac8f39ce0d381857525d52a67b5027"
+      "stdout_sha256": "cec600f76b704f86ec9f21f163e4964bcc5492d8b8dd0154e641851aede229ef"
     },
     "extract_schema": {
       "stdout_sha256": "58341775ae0c299c5181f50349b30482b02257c603742a404d46229e1d3b8e9d"
