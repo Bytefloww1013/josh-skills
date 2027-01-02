@@ -66,7 +66,7 @@ For each issue in the queue:
    - Open PR: `gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid --jq '.[] | select(.headRefName | test("-issue<N>-"))'`
 
    If `git` or `gh` exits non-zero, stop the queue and report the error. If any check finds earlier work, start no child for `#<N>` and change nothing there, because the work can belong to another session. Record what you found in the ledger, skip every later issue that depends on `#<N>`, and go to the next issue.
-3. Fetch the target clone with `git -C <clone> fetch origin`. Take `<base SHA>` with `git -C <clone> rev-parse origin/<default branch>`.
+3. Fetch the target clone with `git -C <clone> fetch origin`. Read `<default branch>` with `gh repo view <owner/name> --json defaultBranchRef --jq .defaultBranchRef.name`, then take `<base SHA>` with `git -C <clone> rev-parse origin/<default branch>`.
 4. Fill [references/child-brief.md](references/child-brief.md) with the repo, clone path, home repo path or `none`, `bmode` directory, the resolved paths of `autopilot-full.md`, `merge-gate.md` and `claims.md`, issue, base SHA, and worktree. If you save the filled brief, save it outside the run dir, because it names the `bmode` directory and the drift check scans the run dir. Under T3, choose the worktree mode as [Under T3](#under-t3) says. Otherwise, give the path `<clone>-wt/issue<N>`.
 5. Start one fresh child with the brief and wait for it to finish. Start no second child while one runs.
 6. Read only the child's last line. It must match one of the two result forms in the brief.
@@ -74,7 +74,7 @@ For each issue in the queue:
 8. On `BLOCKED #<N>: <reason>`, stop the queue.
 9. On `checks and reviews pending`, wait for the checks on `<head SHA>`, then go on with the state they end in. On `checks and reviews failed`, go to [Fix a red PR](#fix-a-red-pr). On `checks and reviews passed`, apply the [merge gate](#apply-the-merge-gate).
 10. Write the issue's result line to the ledger.
-11. Run `git -C <clone> fetch origin`. Only when `git -C <clone> branch --show-current` prints `<default branch>`, run `git -C <clone> merge --ff-only --no-overwrite-ignore origin/<default branch>`. Never switch `<clone>` to `<default branch>` when it has another branch checked out, including the branch of any issue in the queue. Then go to the next issue.
+11. Run `git -C <clone> fetch origin`. Only when `git -C <clone> branch --show-current` prints `<default branch>`, run `git -C <clone> merge --ff-only --no-overwrite-ignore origin/<default branch>`. If the merge exits non-zero, record that in the ledger and go on, because `<base SHA>` comes from `origin/<default branch>`. Never switch `<clone>` to `<default branch>` when it has another branch checked out, including the branch of any issue in the queue. Then go to the next issue.
 
 If a PR is not merged, leave it open and record it in the ledger. Skip every later issue that depends on it.
 
@@ -107,14 +107,13 @@ The coordinator owns the count of fix attempts, at most two per PR. A fix attemp
 Before you start a fix child, get the PR's current head and the blockers of that head:
 
 1. Read the full current `<head SHA>` with `gh pr view <PR URL> --json headRefOid --jq .headRefOid`.
-2. Run the merge gate from [Apply the merge gate](#apply-the-merge-gate) into `<gate dir>/pr<N>-gate.log`, unless it already ran on this `<head SHA>`. Make `<gate dir>` first if it doesn't exist yet. If the head in `<gate dir>/pr<N>-gate.log` doesn't match the start of `<head SHA>`, repeat steps 1 and 2.
+2. Make `<gate dir>` if it doesn't exist yet, then run the merge gate from [Apply the merge gate](#apply-the-merge-gate) into `<gate dir>/pr<N>-gate.log`. Skip this run only when a gate run on this `<head SHA>` sent you here and you have not waited or recovered since. On exit 2, stop the queue and report. If the head in `<gate dir>/pr<N>-gate.log` doesn't match the start of `<head SHA>`, repeat steps 1 and 2 with a new gate run.
 3. Act on the gate result:
    - **Exit 0.** The current head has no blockers, so start no fix child. Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), which stops the queue and reports if `<head SHA>` is not the head the child returned.
-   - **Exit 2.** Stop the queue and report.
-   - **Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3.
+   - **Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3 with a new gate run.
    - **Exit 1 with `the head moved`, `the PR is a draft`, `merged`, or `closed`.** Stop the queue and report.
-   - **Exit 1 with `GitHub has not worked out yet`.** Wait a few seconds, then repeat steps 1 to 3.
-   - **Exit 1 with `checks still running` and neither a merge conflict nor a branch behind its base.** Don't start a fix child yet. Wait for the checks on `<head SHA>` as step 9 of the loop says, then repeat steps 1 to 3. Never wait for checks when the PR has a merge conflict, because GitHub starts no `pull_request` workflow for it.
+   - **Exit 1 with `GitHub has not worked out yet`.** Wait a few seconds, then repeat steps 1 to 3 with a new gate run.
+   - **Exit 1 with `checks still running` and neither a merge conflict nor a branch behind its base.** Wait for the checks on `<head SHA>` as step 9 of the loop says, then repeat steps 1 to 3 with a new gate run. Never wait for checks when the PR has a merge conflict, because GitHub starts no `pull_request` workflow for it.
 4. If two fix attempts have already run on this PR, stop the queue as [Stop the queue](#stop-the-queue) says. Start a fix child only for failed checks, a merge conflict, a branch behind its base, a change request, or unresolved review threads. For any other blocker, stop the queue and report. Give the fix child the same brief plus `<PR URL>`, `<head SHA>`, the attempt number (`1` or `2`), and `<gate dir>/pr<N>-gate.log`. After the fix child ends, go back to step 6 of the loop.
 
 ## Stop the queue
