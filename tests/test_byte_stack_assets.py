@@ -505,8 +505,8 @@ class AssetTests(unittest.TestCase):
         body, report = output.split("\n## Report\n", 1)
         rules = body.split("## Implementor rules", 1)[1].split("\n## ", 1)[0]
         rule_lines = [line for line in rules.splitlines() if line[:1].isdigit()]
-        self.assertEqual([int(line.split(".", 1)[0]) for line in rule_lines], list(range(1, 9)))
-        rule5 = next(line for line in rule_lines if line.startswith("5. "))
+        self.assertEqual([int(line.split(".", 1)[0]) for line in rule_lines], list(range(1, len(rule_lines) + 1)))
+        unhappy = next((line for line in rule_lines if "**Try the unhappy paths.**" in line), "")
         # Whole phrases, because single words such as `DONE` survive an edit that reverses the rule.
         for phrase in (
             f"Before you report `DONE`, run the {paths_phrase} of each behavior you changed.",
@@ -516,7 +516,7 @@ class AssetTests(unittest.TestCase):
             "When the design rules a state out, leave the code alone.",
             "If no behavior changed, say so in one line.",
         ):
-            self.assertIn(phrase, rule5)
+            self.assertIn(phrase, unhappy)
 
         checks = report.split("## 5. Checks", 1)[1].split("\n## ", 1)[0]
         rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -525,6 +525,11 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(len(matching), 1, f"expected one Checks row for {paths_phrase!r}, got {rows}")
         self.assertEqual(len(matching[0]), 4)
         self.assertEqual(matching[0][-1], "each case and its result, why it can't happen, or why you couldn't run it here")
+
+        # The rule sends other failures to this section, so a `DONE` report needs a place for them.
+        blockers = report.split("## 7. Blockers and risks", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("<for DONE: each failure you left alone, the command that shows it, and why your change didn't cause it>",
+                      blockers)
 
     def test_bundled_briefs_use_language_neutral_examples(self):
         briefs = sorted((SKILLS / "bmode/references/briefs").rglob("*.md"))

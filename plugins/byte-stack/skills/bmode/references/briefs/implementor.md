@@ -96,5 +96,6 @@ Write "None: followed the spec as written." when there are none.
 
 ## 7. Blockers and risks
 
-- <for BLOCKED: the question or the failing command with its output>, or none
+- <for BLOCKED: the question or the failing command with its output>
+- <for DONE: each failure you left alone, the command that shows it, and why your change didn't cause it>, or none
 ````
