@@ -49,8 +49,8 @@ const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the h
 
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
-    Write each option out. Put each value that holds a variable, such as the endpoint or a header value, in double \
-    quotes.";
+    Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
+    endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?` or `[`.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;

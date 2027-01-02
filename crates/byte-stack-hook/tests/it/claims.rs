@@ -653,11 +653,12 @@ fn piped_double_bracket_redirection_is_caught_as_a_concurrent_write() {
 #[test]
 fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
     let desk = Desk::new();
+    // Whole sentences, because single words survive an edit that reverses the advice.
     let quoting = [
-        "computed by the shell",
-        "double quotes",
-        "endpoint",
-        "header value",
+        "a part of the call is computed by the shell and can add a flag, so the hook can't read it.",
+        "Write each option out, with its value as a separate word: `--header \"$VALUE\"`.",
+        "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
+         substitution, `*`, `?` or `[`.",
     ];
     let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
     desk.refuses_matching(
@@ -678,9 +679,24 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api -X GET -H $HDR user",
             "gh api -X GET search/issues -f q=$Q",
             "gh api graphql -X GET -H $HDR",
+            "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f id=$ID",
+            "gh api --header=\"Accept: $HDR\" user",
+            "gh api repos/o/r/rulesets?per_page=100",
+            "gh api user --jq .[].id",
+            "gh api repos/o/$(basename x)/rulesets",
         ],
     );
-    desk.allows(&["gh api \"repos/o/$REPO/rulesets\""]);
+    // The same calls pass once they follow the advice.
+    desk.allows(&[
+        "gh api \"repos/o/$REPO/rulesets\"",
+        "gh api -H \"$HDR\" user",
+        "gh api -X GET search/issues -f \"q=$Q\"",
+        "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f \"id=$ID\"",
+        "gh api --header \"Accept: $HDR\" user",
+        "gh api \"repos/o/r/rulesets?per_page=100\"",
+        "gh api user --jq \".[].id\"",
+        "gh api \"repos/o/$(basename x)/rulesets\"",
+    ]);
     let mut write_wants = Vec::from(quoting);
     write_wants.extend(claims_guide);
     desk.refuses_matching(
@@ -707,6 +723,21 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         &[
             "gh api repos/o/r/issues/3/comments -f body=\"$BODY\"",
             "gh api graphql -f query=\"$QUERY\"",
+        ],
+    );
+    // No query, so nothing shows a write, but every word is readable: the guide stays.
+    desk.refuses_matching(
+        &["Claims gate", "check-claims"],
+        &["double quotes"],
+        &["gh api graphql"],
+    );
+    // A post that the hook can't read at all, and one in a script that only the shell knows.
+    desk.refuses_matching(
+        &["Run the post alone", "check-claims"],
+        &["double quotes"],
+        &[
+            "gh pr comment 3 --body 'Thanks",
+            "eval \"$PREFIX gh pr comment 3 --body Thanks\"",
         ],
     );
 }

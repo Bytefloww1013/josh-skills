@@ -679,6 +679,30 @@ fn gh_api_shows_write_reads_method_fields_and_input() {
         ("gh api -X POST repos/o/r/issues", true),
         ("gh api -X \"$METHOD\" user", true),
         ("gh api -X $METHOD repos/o/r/issues/3/comments", true),
+        (
+            "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f id=$ID",
+            false,
+        ),
+        (
+            "gh api graphql -X POST -f query='{ viewer { login } }'",
+            false,
+        ),
+        ("gh api graphql -H $HDR", false),
+        ("gh api graphql -f id=$ID", true),
+        ("gh api graphql -f query=@q.graphql", true),
+        ("gh api graphql -f query=\"$QUERY\"", true),
+        (
+            "gh api graphql -f query='{ viewer { login } }' -f $FIELD",
+            true,
+        ),
+        (
+            "gh api graphql -f query='{ viewer { login } }' --input q.json",
+            true,
+        ),
+        (
+            "gh api graphql -f query='mutation { addStar(input: {}) { id } }'",
+            true,
+        ),
     ] {
         let call = parse_gh_api(read(cmd).commands[0].args()).unwrap_or_else(|| panic!("{cmd}"));
         assert_eq!(call.shows_write(), expected, "{cmd}");

@@ -355,18 +355,8 @@ impl GhApiCommand {
         if self.unsure {
             return true;
         }
-        if endpoint.trim_start_matches('/').split('?').next() == Some("graphql") {
-            // GraphQL sends reads with POST too, so only the query tells. gh sends the last of several queries, and a
-            // query from a file is unknown.
-            let mut queries = self.fields.iter().filter(|field| may_be_query(field));
-            let is_read = |field: &Arg| {
-                field
-                    .known()
-                    .is_some_and(|text| !text.starts_with("query=@") && !text.contains("mutation"))
-            };
-            return self.input.is_some()
-                || !queries.next().is_some_and(is_read)
-                || !queries.all(is_read);
+        if is_graphql(endpoint) {
+            return !self.reads_graphql();
         }
         self.shows_write()
     }
@@ -374,10 +364,13 @@ impl GhApiCommand {
     /// Reports whether the readable method, fields or input show a write.
     ///
     /// Returns `true` for an explicit method other than `GET` or `HEAD`, a computed method, or,
-    /// with no method, a field or an input. Unlike [`Self::is_write`], this ignores `unsure`, an
-    /// unknown endpoint and GraphQL queries.
+    /// with no method, a field or an input. A call to `graphql` whose query only reads gives
+    /// `false`. Unlike [`Self::is_write`], this ignores `unsure` and an unknown endpoint.
     #[must_use]
     pub fn shows_write(&self) -> bool {
+        if self.reads_graphql() {
+            return false;
+        }
         match &self.method {
             Some(method) => method
                 .known()
@@ -385,6 +378,25 @@ impl GhApiCommand {
             // gh sends a POST as soon as there is a body.
             None => !self.fields.is_empty() || self.input.is_some(),
         }
+    }
+
+    /// Reports a call to `graphql` whose queries can all be read and hold no mutation.
+    fn reads_graphql(&self) -> bool {
+        // GraphQL sends reads with POST too, so only the query tells. gh sends the last of several queries, and a
+        // query from a file is unknown.
+        let is_read = |field: &Arg| {
+            field
+                .known()
+                .is_some_and(|text| !text.starts_with("query=@") && !text.contains("mutation"))
+        };
+        let mut queries = self.fields.iter().filter(|field| may_be_query(field));
+        self.endpoint
+            .as_ref()
+            .and_then(Arg::known)
+            .is_some_and(is_graphql)
+            && self.input.is_none()
+            && queries.next().is_some_and(is_read)
+            && queries.all(is_read)
     }
 
     /// Reports a call that surely opens a pull request: a `POST` to `repos/<owner>/<repo>/pulls`.
@@ -450,6 +462,10 @@ fn is_pulls(endpoint: &Arg) -> bool {
     let parts = repo.split('/').collect::<Vec<_>>();
     parts.iter().all(|part| !part.is_empty())
         && (parts.len() == 2 || (endpoint.known().is_none() && repo.contains(['$', '`'])))
+}
+
+fn is_graphql(endpoint: &str) -> bool {
+    endpoint.trim_start_matches('/').split('?').next() == Some("graphql")
 }
 
 /// Reports a field that is a GraphQL query, or whose name only the shell knows.
