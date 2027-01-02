@@ -368,10 +368,20 @@ impl GhApiCommand {
                 || !queries.next().is_some_and(is_read)
                 || !queries.all(is_read);
         }
+        self.shows_write()
+    }
+
+    /// Reports whether the readable method, fields or input show a write.
+    ///
+    /// Returns `true` for an explicit method other than `GET` or `HEAD`, a computed method, or,
+    /// with no method, a field or an input. Unlike [`Self::is_write`], this ignores `unsure`, an
+    /// unknown endpoint and GraphQL queries.
+    #[must_use]
+    pub fn shows_write(&self) -> bool {
         match &self.method {
-            Some(method) => method
-                .known()
-                .is_none_or(|name| !matches!(name.to_ascii_uppercase().as_str(), "GET" | "HEAD")),
+            Some(method) => method.known().is_none_or(|name| {
+                !(name.eq_ignore_ascii_case("GET") || name.eq_ignore_ascii_case("HEAD"))
+            }),
             // gh sends a POST as soon as there is a body.
             None => !self.fields.is_empty() || self.input.is_some(),
         }

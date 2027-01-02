@@ -661,6 +661,31 @@ fn gh_api_writes_are_found() {
 }
 
 #[test]
+fn gh_api_shows_write_reads_method_fields_and_input() {
+    for (cmd, expected) in [
+        ("gh api user", false),
+        ("gh api repos/o/$REPO/rulesets", false),
+        ("gh api -H $HDR user", false),
+        ("gh api repos/o/r/issues -f title=x", true),
+        ("gh api repos/o/r/issues --input body.json", true),
+        ("gh api repos/o/r/issues --input $FILE", true),
+        ("gh api -X get search/issues -f q=$Q", false),
+        (
+            "gh api --method=get repos/o/r/issues --input body.json",
+            false,
+        ),
+        ("gh api -X HEAD user", false),
+        ("gh api -X HEAD repos/o/r/issues -f a=b", false),
+        ("gh api -X POST repos/o/r/issues", true),
+        ("gh api -X \"$METHOD\" user", true),
+        ("gh api -X $METHOD repos/o/r/issues/3/comments", true),
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(call.shows_write(), expected, "{cmd}");
+    }
+}
+
+#[test]
 fn a_check_is_one_allowed_command() {
     for command in [
         "git grep -qF 'a | b' -- src",

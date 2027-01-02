@@ -47,8 +47,46 @@ const HOW_TO_POST: &str = "Run `sh \"<bmode directory>/bin/launch.sh\" byte-stac
 
 const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the hook can't read it";
 
+/// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
+const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
+    Write each option out. Put each value that holds a variable, such as the endpoint or a header value, in double \
+    quotes.";
+
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
+
+/// Why a command is refused and whether to append [`HOW_TO_POST`].
+struct Refusal {
+    lines: Refused,
+    how_to_post: bool,
+}
+
+impl Refusal {
+    fn new(line: &str, how_to_post: bool) -> Self {
+        Self {
+            lines: vec![line.to_owned()],
+            how_to_post,
+        }
+    }
+
+    fn format(&self, label: &str) -> String {
+        let reasons = self.lines.join("\n- ");
+        if self.how_to_post {
+            format!("Claims gate refused `gh {label}`:\n- {reasons}\n{HOW_TO_POST}")
+        } else {
+            format!("Claims gate refused `gh {label}`:\n- {reasons}")
+        }
+    }
+}
+
+impl From<Refused> for Refusal {
+    fn from(lines: Refused) -> Self {
+        Self {
+            lines,
+            how_to_post: true,
+        }
+    }
+}
 
 fn refused<T>(line: &str) -> Result<T, Refused> {
     Err(vec![line.to_owned()])
@@ -64,19 +102,16 @@ pub(crate) fn run(context: &Context<'_>, command: Option<&Command<'_>>) -> HookO
     }
     match check(context, command) {
         Ok(()) => HookOutput::default(),
-        Err((label, lines)) => HookOutput::denial(format!(
-            "Claims gate refused `gh {label}`:\n- {}\n{HOW_TO_POST}",
-            lines.join("\n- ")
-        )),
+        Err((label, refusal)) => HookOutput::denial(refusal.format(label)),
     }
 }
 
-fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static str, Refused)> {
+fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static str, Refusal)> {
     let unread = "a part of the command is computed by the shell or incomplete, so the hook can't read it. Run the post alone, as a \
          plain `gh` command";
     let Some(analysis) = command.analysis() else {
         return if mentions_post(command.text) {
-            Err(("post", vec![unread.to_owned()]))
+            Err(("post", Refusal::new(unread, true)))
         } else {
             Ok(())
         };
@@ -98,13 +133,14 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static s
         }
         if let Some(post) = parse_gh_post(one.args()).filter(GhPost::posts) {
             gate.post(at, one, &post)
-                .map_err(|lines| (post.command, lines))?;
+                .map_err(|lines| (post.command, Refusal::from(lines)))?;
         } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
-            gate.api(at, one, &call).map_err(|lines| ("api", lines))?;
+            gate.api(at, one, &call)
+                .map_err(|refusal| ("api", refusal))?;
         }
     }
     if !analysis.complete && mentions_post(command.text) {
-        return Err(("post", vec![unread.to_owned()]));
+        return Err(("post", Refusal::new(unread, true)));
     }
     Ok(())
 }
@@ -190,7 +226,7 @@ impl Gate<'_> {
     }
 
     /// Checks one `gh api` call that can change something.
-    fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+    fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refusal> {
         let endpoint = call.endpoint.as_ref();
         let path = endpoint.map_or("", |endpoint| endpoint.text.as_str());
         let mut parts = path
@@ -214,9 +250,7 @@ impl Gate<'_> {
             return self.graphql(at, command, call);
         }
         if call.unsure {
-            return refused(
-                "a part of the call is computed by the shell, so the hook can't read it",
-            );
+            return Err(Refusal::new(UNSURE_API, call.shows_write()));
         }
         if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
             return Ok(());
@@ -232,9 +266,10 @@ impl Gate<'_> {
                 continue;
             }
             if field.known().is_none() {
-                return refused(
+                return Err(Refusal::new(
                     "a title or body field is computed by the shell, so the hook can't read it",
-                );
+                    true,
+                ));
             }
             if name == "title" && !value.starts_with('@') {
                 title = value;
@@ -243,11 +278,13 @@ impl Gate<'_> {
             }
         }
         if bodies.is_empty() {
-            return self.inline(command, title, "");
+            self.inline(command, title, "")?;
+            return Ok(());
         }
         bodies
             .iter()
-            .try_for_each(|body| self.field(at, command, title, body))
+            .try_for_each(|body| self.field(at, command, title, body))?;
+        Ok(())
     }
 
     /// Checks a field's value. `@<path>` stands for a file, and `@-` for the standard input.
@@ -280,14 +317,13 @@ impl Gate<'_> {
         at: usize,
         command: &SimpleCommand,
         call: &GhApiCommand,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Refusal> {
         if call.unsure {
-            return refused(
-                "a part of the call is computed by the shell, so the hook can't read it",
-            );
+            return Err(Refusal::new(UNSURE_API, call.shows_write()));
         }
         if let Some(input) = &call.input {
-            return self.request(at, command, input);
+            self.request(at, command, input)?;
+            return Ok(());
         }
         // gh sends one of several queries, and which one depends on its version and on `-f` or `-F`. So each one counts.
         let mut queries = Vec::new();
@@ -299,7 +335,7 @@ impl Gate<'_> {
             has_text |= is_text_field(name);
             match (name, field.known(), value.strip_prefix('@')) {
                 (_, None, _) if name == "query" || !is_plain(name) => {
-                    return refused(HIDDEN_QUERY);
+                    return Err(Refusal::new(HIDDEN_QUERY, true));
                 }
                 (_, None, _) => has_hidden |= !is_id(field),
                 ("query", _, Some("-")) => queries.push(input_text(command)?.to_owned()),
@@ -313,7 +349,7 @@ impl Gate<'_> {
             }
         }
         if queries.is_empty() {
-            return refused(HIDDEN_QUERY);
+            return Err(Refusal::new(HIDDEN_QUERY, true));
         }
         let posts_text =
             |query: &String| changes_text(query) || (has_text && query.contains("mutation"));
@@ -321,12 +357,16 @@ impl Gate<'_> {
             return Ok(());
         }
         if has_hidden {
-            return refused("a GraphQL field is computed by the shell, so the hook can't read it");
+            return Err(Refusal::new(
+                "a GraphQL field is computed by the shell, so the hook can't read it",
+                true,
+            ));
         }
         self.inline(command, "", &queries.join("\n"))?;
         texts
             .iter()
-            .try_for_each(|value| self.field(at, command, "", value))
+            .try_for_each(|value| self.field(at, command, "", value))?;
+        Ok(())
     }
 
     /// Checks the JSON that `--input` sends. Its text needs a claims file as soon as it holds a fact.

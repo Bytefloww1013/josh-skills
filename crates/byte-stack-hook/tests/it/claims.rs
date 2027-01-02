@@ -59,6 +59,25 @@ impl Desk {
         }
     }
 
+    fn refuses_matching(&self, wants: &[&str], omits: &[&str], commands: &[&str]) {
+        for command in commands {
+            let denial = self.denial(command);
+            assert!(!denial.is_empty(), "{command}\nwant refusal");
+            for part in wants {
+                assert!(
+                    denial.contains(part),
+                    "{command}\nwant {part:?}: {denial:?}"
+                );
+            }
+            for part in omits {
+                assert!(
+                    !denial.contains(part),
+                    "{command}\nwant no {part:?}: {denial:?}"
+                );
+            }
+        }
+    }
+
     fn allows(&self, commands: &[&str]) {
         for command in commands {
             let answer = self.world.bash(&self.fill(command));
@@ -629,4 +648,65 @@ fn piped_double_bracket_redirection_is_caught_as_a_concurrent_write() {
         &["gh pr comment 3 --body-file {B} | [[ 1 == 1 ]] > {B}"],
     );
     desk.allows(&["gh pr comment 3 --body-file {B}; [[ 1 == 1 ]] > {B}"]);
+}
+
+#[test]
+fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
+    let desk = Desk::new();
+    let quoting = [
+        "computed by the shell",
+        "double quotes",
+        "endpoint",
+        "header value",
+    ];
+    let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
+    desk.refuses_matching(
+        &quoting,
+        &[
+            "claims.md",
+            "check-claims",
+            ".claims",
+            "--body-file",
+            "$REPO",
+            "$HDR",
+            "$Q",
+            "rulesets",
+        ],
+        &[
+            "gh api repos/o/$REPO/rulesets",
+            "gh api -H $HDR user",
+            "gh api -X GET -H $HDR user",
+            "gh api -X GET search/issues -f q=$Q",
+            "gh api graphql -X GET -H $HDR",
+        ],
+    );
+    desk.allows(&["gh api \"repos/o/$REPO/rulesets\""]);
+    let mut write_wants = Vec::from(quoting);
+    write_wants.extend(claims_guide);
+    desk.refuses_matching(
+        &write_wants,
+        &["$REPO", "$METHOD", "$FILE", "$ID"],
+        &[
+            "gh api repos/$REPO/issues/3/comments -f body='Thanks'",
+            "gh api -X $METHOD repos/o/r/issues/3/comments",
+            "gh api repos/o/r/issues/3/comments --input $FILE",
+            "gh api -X PATCH repos/$REPO/issues/3",
+            "gh api graphql -f query='mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"Thanks\"}) { id } }' \
+             -f id=$ID",
+        ],
+    );
+    // Other gh api refusals keep their own wording and claims-file instructions.
+    desk.refuses_matching(
+        &["literal path", "check-claims"],
+        &["double quotes"],
+        &["gh api repos/o/r/issues --input \"$FILE\""],
+    );
+    desk.refuses_matching(
+        &["computed by the shell", "check-claims"],
+        &["double quotes"],
+        &[
+            "gh api repos/o/r/issues/3/comments -f body=\"$BODY\"",
+            "gh api graphql -f query=\"$QUERY\"",
+        ],
+    );
 }
