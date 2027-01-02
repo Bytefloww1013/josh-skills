@@ -136,3 +136,96 @@ fn other_events_get_no_answer() {
         assert_eq!(world.run(&event), "", "{name}");
     }
 }
+
+#[test]
+fn a_pull_request_with_words_before_the_command_gets_the_reminder() {
+    let world = World::new();
+    for command in [
+        "gh --title T pr create --body b",
+        "gh --title=T pr create --body b",
+        "gh pr --title T create --body b",
+        "gh '' pr create --title T --body b",
+        "gh pr '' create --title T --body b",
+        "gh $REPO_FLAG pr create --title T --body b",
+        "gh -R\"$R\" o/r pr create --title T --body b",
+        "gh --silent repos/{owner}/{repo}/pulls api -f title=T",
+    ] {
+        assert!(world.claude_reminds(command), "{command}");
+    }
+    for command in [
+        "gh --json title pr view 1",
+        "gh $REPO_FLAG pr view 1",
+        "gh --help pr create --title T --body b",
+        "gh '' pr list",
+    ] {
+        assert!(!world.claude_reminds(command), "{command}");
+    }
+
+    // Past the reading limit, remind only when a word can open a PR (`create`, `new` or `api`).
+    let over_limit = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(world.claude_reminds(&format!("gh {over_limit} pr create --title T --body b")));
+    assert!(!world.claude_reminds(&format!("gh {over_limit} pr list")));
+}
+
+#[test]
+fn disagreeing_bases_across_readings_count_as_unknown() {
+    let world = World::new();
+    let repo = world.root.join("repo");
+    fs::create_dir(&repo).expect("repo folder");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-C", repo.to_str().expect("utf8")])
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("README.md"), "hi\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+    git(&["checkout", "-q", "-b", "topic"]);
+    fs::write(repo.join("src.rs"), "fn f() {}\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "code"]);
+    git(&["branch", "same-code"]);
+    fs::write(repo.join("notes.md"), "docs\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "docs"]);
+    git(&["update-ref", "refs/remotes/origin/same-code", "same-code"]);
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/same-code",
+    ]);
+
+    let reminds = |command: &str| {
+        let answer = world.run(&json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "cwd": repo,
+            "tool_input": {"command": command},
+        }));
+        answer.contains("pr-erosion-check")
+    };
+    // Against `same-code`, the branch is docs-only; against `main`, it changes `src.rs`.
+    assert!(!reminds("gh --base same-code --title T pr create --body b"));
+    assert!(reminds("gh --base main --title T pr create --body b"));
+    // Today's reading sees Default (`same-code`, docs-only), while command-first sees `main`.
+    assert!(reminds("gh --base=main pr create --title T --body b"));
+
+    // With `main` as default, today's reading sees Default (`main`), while command-first sees
+    // `same-code` (docs-only). Disagreeing bases still count as unknown rather than last-one-wins.
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    assert!(!reminds("gh --base same-code --title T pr create --body b"));
+    assert!(reminds("gh --base=same-code pr create --title T --body b"));
+}

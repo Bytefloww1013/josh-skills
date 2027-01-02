@@ -3,7 +3,7 @@
 //! [`facts`] finds the facts in a text. [`parse_claims`] reads the claims file beside the body, and
 //! [`ClaimsChecker::check`] runs its checks. A result never repeats a claim's text, its command or the output.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -736,6 +736,42 @@ pub struct CheckInput<'a> {
     pub files: &'a [&'a Path],
 }
 
+/// The CHECK commands that already passed for each body file, each with the folder it ran in.
+///
+/// Pass one to [`ClaimsChecker::check_body_file`] each time that it checks a file of one command, then drop it, so that
+/// it hides no later change of a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassedChecks {
+    seen: BTreeMap<PathBuf, BTreeSet<CheckKey>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CheckKey {
+    root: PathBuf,
+    program: &'static str,
+    args: Vec<String>,
+}
+
+impl CheckKey {
+    fn new(root: &Path, check: &CheckArgv) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            program: check.name(),
+            args: check.args().to_vec(),
+        }
+    }
+}
+
+impl PassedChecks {
+    /// Starts with no remembered CHECKs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            seen: BTreeMap::new(),
+        }
+    }
+}
+
 /// Runs the checks of a claims file.
 #[derive(Clone, Debug)]
 pub struct ClaimsChecker {
@@ -812,6 +848,15 @@ impl ClaimsChecker {
     /// Every CHECK is read before the first one runs. When one is refused, none runs.
     #[must_use]
     pub fn check(&self, input: CheckInput<'_>, root: &Path) -> CheckResult {
+        self.check_inner(input, root, None)
+    }
+
+    fn check_inner(
+        &self,
+        input: CheckInput<'_>,
+        root: &Path,
+        passed: Option<&mut BTreeSet<CheckKey>>,
+    ) -> CheckResult {
         let names = self.place_names(root);
         let (claims, mut problems) = parse_claims(input.claims, &names);
         let has_judgement = claims
@@ -841,6 +886,9 @@ impl ClaimsChecker {
             })
             .collect();
         let refused = prepared.iter().flatten().any(Result::is_err);
+        // What passes now counts from the next check of this file on, so that one check runs a CHECK that stands twice in
+        // the file twice, as `check-claims` does.
+        let mut now = BTreeSet::new();
         let started = Instant::now();
         let results = claims
             .iter()
@@ -854,7 +902,18 @@ impl ClaimsChecker {
                     (_, Some(Ok(_))) if refused => Some(FixedError::new(
                         "not run: another CHECK in this file is refused",
                     )),
-                    (_, Some(Ok(check))) => self.run(&check, root, started),
+                    (_, Some(Ok(check))) => {
+                        let key = CheckKey::new(root, &check);
+                        if passed.as_ref().is_some_and(|passed| passed.contains(&key)) {
+                            None
+                        } else {
+                            let why = self.run(&check, root, started);
+                            if why.is_none() {
+                                now.insert(key);
+                            }
+                            why
+                        }
+                    }
                     (Statement::Quote { path, .. }, None)
                         if input.files.iter().any(|file| {
                             resolve_lenient(&root.join(file)) == resolve_lenient(&root.join(path))
@@ -888,6 +947,9 @@ impl ClaimsChecker {
                 }
             })
             .collect();
+        if let Some(passed) = passed {
+            passed.append(&mut now);
+        }
         CheckResult {
             claims: results,
             uncovered: uncovered(input.post, &claims, &names),
@@ -926,12 +988,19 @@ impl ClaimsChecker {
         }
     }
 
-    /// Checks a body file with the claims file and the refuter's report beside it.
+    /// Checks a body file with the claims file and the refuter's report beside it. A CHECK that `passed` holds for this
+    /// file isn't run again. Another file with the same CHECK runs its own.
     ///
     /// # Errors
     ///
     /// Returns the lines that say why the post is refused.
-    pub fn check_body_file(&self, body: &Path, title: &str, cwd: &Path) -> Result<(), Vec<String>> {
+    pub fn check_body_file(
+        &self,
+        body: &Path,
+        title: &str,
+        cwd: &Path,
+        passed: &mut PassedChecks,
+    ) -> Result<(), Vec<String>> {
         let body_path = resolve_lenient(&cwd.join(body));
         let claims_path = beside(&body_path, ".claims");
         let Some(body) = read_text(&body_path) else {
@@ -952,7 +1021,8 @@ impl ClaimsChecker {
             verdicts: verdicts.as_deref(),
             files: &[&body_path, &claims_path, &verdicts_path],
         };
-        let result = self.check(input, &self.repo_root(cwd));
+        let passed = passed.seen.entry(body_path.clone()).or_default();
+        let result = self.check_inner(input, &self.repo_root(cwd), Some(passed));
         if result.is_ok() {
             Ok(())
         } else {
