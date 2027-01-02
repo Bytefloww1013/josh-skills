@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import random
+import shlex
 import shutil
 import stat
 import subprocess
@@ -18,29 +19,27 @@ import types
 import unittest
 from unittest import mock
 
-_TESTS_DIR = str(Path(__file__).resolve().parent)
-if _TESTS_DIR not in sys.path:
-    sys.path.insert(0, _TESTS_DIR)
+ROOT = Path(__file__).resolve().parents[1]
+PERF_DIR = ROOT / "tests" / "perf"
+PLUGIN_SRC = ROOT / "plugins" / "byte-stack"
+
+for folder in (PERF_DIR, ROOT / "tests"):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
 
 import git_env  # drops the variables that Git sets for its own hooks
-import test_byte_stack_perf as perf
 
 try:
     import jsonschema  # type: ignore
 except ImportError:  # pragma: no cover
     jsonschema = None
 
-ROOT = perf.ROOT
-PERF_DIR = perf.PERF_DIR
-PLUGIN_SRC = perf.PLUGIN_SRC
-
 import baseline as base_mod
+import fingerprint as fp_mod
 import fixtures as fix_mod
+import sampler as samp_mod
 import scan as scan_mod
-
-fp_mod = perf.fp_mod
-samp_mod = perf.samp_mod
-score_mod = perf.score_mod
+import scoring as score_mod
 
 REFRESH_EXPECTED_CMD = "python3 tests/perf/fixtures.py expected plugins/byte-stack"
 
@@ -71,56 +70,27 @@ def _format_expected_digest_mismatch(generated: dict, expected_disk: dict) -> st
         return None
 
     lines = ["tests/perf/expected.json is out of date."]
-    if generated.get("schema_version") != expected_disk.get("schema_version"):
-        lines.append(
-            f"schema_version changed (expected {expected_disk.get('schema_version')!r}, "
-            f"got {generated.get('schema_version')!r})."
-        )
     if generated.get("fixture_digest") != expected_disk.get("fixture_digest"):
         lines.append(
-            "The fixture digest itself changed (tests/perf/fixtures.py builds different fixture files)."
+            "The fixture digest itself changed: tests/perf/fixtures.py, or a byte-stack program that it runs "
+            "(init, capture-playbook), writes different fixture files."
         )
 
-    gen_benchmarks = generated.get("benchmarks")
-    exp_benchmarks = expected_disk.get("benchmarks")
-    if isinstance(gen_benchmarks, dict) and isinstance(exp_benchmarks, dict):
-        changed = sorted(
-            bid
-            for bid in gen_benchmarks.keys() & exp_benchmarks.keys()
-            if gen_benchmarks[bid] != exp_benchmarks[bid]
-        )
-        missing = sorted(gen_benchmarks.keys() - exp_benchmarks.keys())
-        extra = sorted(exp_benchmarks.keys() - gen_benchmarks.keys())
-        if changed:
-            heading = (
-                "Benchmark stdout digest changed:"
-                if len(changed) == 1
-                else "Benchmark stdout digests changed:"
-            )
-            lines.append(heading)
-            lines.extend(f"- {bid}" for bid in changed)
-        if missing:
-            lines.append("Missing from tests/perf/expected.json:")
-            lines.extend(f"- {bid}" for bid in missing)
-        if extra:
-            lines.append("Extra in tests/perf/expected.json:")
-            lines.extend(f"- {bid}" for bid in extra)
-    elif gen_benchmarks != exp_benchmarks:
-        lines.append("The benchmarks mapping in tests/perf/expected.json has an unexpected shape.")
+    new, old = generated.get("benchmarks", {}), expected_disk.get("benchmarks", {})
+    for heading, names in (
+        ("Benchmarks with a different stdout digest:", [b for b in new.keys() & old.keys() if new[b] != old[b]]),
+        ("Missing from tests/perf/expected.json:", new.keys() - old.keys()),
+        ("Extra in tests/perf/expected.json:", old.keys() - new.keys()),
+    ):
+        if names:
+            lines += [heading, *(f"- {name}" for name in sorted(names))]
 
-    extra_top = sorted(set(expected_disk) - set(generated))
-    if extra_top:
-        lines.append("Unexpected top-level keys in tests/perf/expected.json:")
-        lines.extend(f"- {key}" for key in extra_top)
-
-    lines.extend(
-        [
-            "",
-            "The perf suite pins the fixture files and normalized stdout of each benchmark. "
-            "If your change is intentional, refresh tests/perf/expected.json and commit the diff:",
-            f"  {REFRESH_EXPECTED_CMD}",
-        ]
-    )
+    lines += [
+        "",
+        "The perf suite pins the fixture files and normalized stdout of each benchmark. "
+        "If your change is intentional, refresh tests/perf/expected.json and commit the diff:",
+        f"  {REFRESH_EXPECTED_CMD}",
+    ]
     return "\n".join(lines)
 
 
@@ -388,7 +358,7 @@ class FixturesTests(unittest.TestCase):
         one_stale["benchmarks"]["brief_fill_scout"]["stdout_sha256"] = "9" * 64
         msg_one = _format_expected_digest_mismatch(one_stale, base)
         self.assertIsNotNone(msg_one)
-        self.assertIn("- brief_fill_scout", msg_one)
+        self.assertIn("Benchmarks with a different stdout digest:\n- brief_fill_scout\n\n", msg_one)
         self.assertNotIn("extract_inventory_300", msg_one)
         self.assertNotIn("fixture digest itself", msg_one)
         self.assertIn(REFRESH_EXPECTED_CMD, msg_one)
@@ -400,20 +370,26 @@ class FixturesTests(unittest.TestCase):
         msg_both = _format_expected_digest_mismatch(fixture_and_bench, base)
         self.assertIsNotNone(msg_both)
         self.assertIn("The fixture digest itself changed", msg_both)
-        self.assertIn("- brief_fill_scout", msg_both)
-        self.assertIn("- new_bench", msg_both)
-        self.assertIn("- extract_inventory_300", msg_both)
+        self.assertIn(
+            "Benchmarks with a different stdout digest:\n- brief_fill_scout\n"
+            "Missing from tests/perf/expected.json:\n- new_bench\n"
+            "Extra in tests/perf/expected.json:\n- extract_inventory_300\n",
+            msg_both,
+        )
         self.assertIn(REFRESH_EXPECTED_CMD, msg_both)
 
     def test_expected_command_generates_valid_expected_json(self) -> None:
         cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
         expected_disk = json.loads((PERF_DIR / "expected.json").read_text(encoding="utf-8"))
+        # Runs the command that the failure text prints, but writes outside the checkout.
+        python, script, subcommand, plugin = shlex.split(REFRESH_EXPECTED_CMD)
+        self.assertEqual((python, ROOT / script), ("python3", Path(fix_mod.__file__)))
         with tempfile.TemporaryDirectory(prefix="fix-exp-") as d:
             out_path = Path(d) / "expected.json"
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             with mock.patch("sys.stdout", out_buf), mock.patch("sys.stderr", err_buf):
-                rc = fix_mod.main(["expected", str(PLUGIN_SRC), "--out", str(out_path)])
+                rc = fix_mod.main([subcommand, str(ROOT / plugin), "--out", str(out_path)])
             self.assertEqual(rc, 0, err_buf.getvalue())
             self.assertNotIn(str(out_path), out_buf.getvalue())
             generated = json.loads(out_path.read_text(encoding="utf-8"))
@@ -1294,7 +1270,7 @@ class ScanCliSyntheticTests(unittest.TestCase):
 
         with mock.patch("os.getloadavg", return_value=(0.10, 0.10, 0.10)), mock.patch.object(
             scan_mod, "_prepare_checked_fixtures", return_value={"root": str(self.tmp)}
-        ):
+        ), mock.patch("sys.stderr", io.StringIO()):
             # V1: clean repeat scan exits 0, baseline hash unchanged.
             with mock.patch.object(samp_mod, "sample_benchmarks", side_effect=self._synthetic_sampler()), mock.patch(
                 "sys.stdout", io.StringIO()

@@ -33,7 +33,7 @@ EROSION=plugins/arch-skills/skills/pr-erosion-check/scripts/test_erosion_scan.py
 RUST=Cargo.toml
 
 # The checks that take longest start first, so that none of them runs on alone at the end.
-SLOW_FIRST=("$RUST" "$EVALS" "$EROSION" tests/test_byte_stack_extract.py tests/test_byte_stack_perf_deterministic.py)
+SLOW_FIRST=("$RUST" "$EVALS" "$EROSION" tests/test_byte_stack_extract.py)
 # A pattern that matches nothing stays in the list as written, and that check then fails.
 CHECKS=(
   tests/test_*.py
