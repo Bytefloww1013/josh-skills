@@ -95,10 +95,12 @@ Treat a reply without one of the four verdicts as missing.
 - Agree: make the smallest fix in every place this change has the same
   fault (`principle-fix-root-causes`). Prefer delete or narrow over new
   lock, cache, helper, or option. Fix the fault that happened, not
-  faults that might happen. When the reviewer gives a command or probe,
-  rerun it. Test every behavior the fix touched, and record the rerun
-  and test results in the ledger. Add one focused test that fails
-  without the fix, if intent needs it. With bmode installed,
+  faults that might happen. When the reviewer gives the command or probe
+  that showed the finding, rerun it after the fix: the finding is
+  `fixed:` only when the fault no longer shows. Test every behavior the
+  fix touched, and record the rerun and test results in the ledger. Add
+  one focused test that fails without the fix, if intent needs it. With
+  bmode installed,
   `sh "<bmode directory>/bin/launch.sh" byte-stack assets resolve references principles/principle-fix-root-causes`
   finds the card.
 - Disagree: say why, with evidence (file:line, test, output).

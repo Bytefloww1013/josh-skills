@@ -1709,21 +1709,24 @@ class ReviewLoopFixPassTests(unittest.TestCase):
         self.assertIn("principle-fix-root-causes", agree)
         commands = re.findall(r'`sh "<bmode directory>/bin/launch\.sh" byte-stack ([^`]+)`', agree)
         self.assertEqual(commands, ["assets resolve references principles/principle-fix-root-causes"])
-        self.assertIn("same fault", agree)
-        self.assertIn("smallest fix", agree)
-        self.assertRegex(agree, r"\brerun\b")
-        self.assertRegex(agree, r"\bprobe\b")
-        self.assertRegex(agree, r"\bbehavior\b")
-        self.assertRegex(agree, r"\btouched\b")
-        self.assertIn("ledger", agree)
+        # Whole phrases, because single words such as "rerun" survive an edit that reverses the rule.
+        for phrase in (
+            "Agree: make the smallest fix in every place this change has the same fault (`principle-fix-root-causes`).",
+            "Prefer delete or narrow over new lock, cache, helper, or option.",
+            "Fix the fault that happened, not faults that might happen.",
+            "When the reviewer gives the command or probe that showed the finding, rerun it after the fix: "
+            "the finding is `fixed:` only when the fault no longer shows.",
+            "Test every behavior the fix touched, and record the rerun and test results in the ledger.",
+        ):
+            self.assertIn(phrase, agree)
 
         budget = text.split("## Budget", 1)[1].split("\n## ", 1)[0]
         ledger_matches = re.findall(r"^- Keep a ledger:.*?(?=\n- |\n\n|\Z)", budget, re.M | re.S)
         self.assertEqual(len(ledger_matches), 1)
-        self.assertRegex(" ".join(ledger_matches[0].split()), r"\brerun\b")
+        self.assertIn("For a fix, evidence includes the rerun and test results.", " ".join(ledger_matches[0].split()))
 
         next_round = " ".join(text.split("## 4. Next round", 1)[1].split("\n## ", 1)[0].split())
-        self.assertRegex(next_round, r"`fixed:`[^)]*\brerun\b")
+        self.assertIn("(`fixed:` with rerun and test results, `disagree:` with evidence, `declined:` with reason)", next_round)
 
         proc = run_assets(LAUNCH, *commands[0].split()[1:])
         self.assertEqual(proc.returncode, 0, proc.stderr)
