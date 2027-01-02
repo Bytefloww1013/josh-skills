@@ -66,6 +66,11 @@ class IssueQueueSkillTests(unittest.TestCase):
             under_t3,
         )
         self.assertIn(
+            "`<session project dir>` is the folder this thread started in, not one you changed to since.",
+            under_t3,
+        )
+        self.assertNotRegex(under_t3, r"(?i)\bregister")
+        self.assertIn(
             "Omit `target.projectId` in both routes, because a local `delegate_task` runs only in this thread's project.",
             under_t3,
         )
@@ -86,8 +91,8 @@ class IssueQueueSkillTests(unittest.TestCase):
             "When both commands succeed and print the same path, start each child with "
             '`delegate_task` and `isolation: "worktree"`.',
             "`delegate_task` makes the worktree, including a fresh one on each fix attempt.",
-            "In the brief, set `Worktree` to the worktree `delegate_task` makes and tell the child "
-            "to switch to the issue branch from `<base SHA>`.",
+            "In the brief, write \"the worktree `delegate_task` made\" as the `Worktree` value, "
+            "because it has no path yet. Step 3 of the brief switches it to the issue branch from `<base SHA>`.",
             "On a fix attempt, the child checks out the PR detached and pushes to the PR branch, "
             "as [references/child-brief.md](references/child-brief.md) says.",
         ):
@@ -149,6 +154,11 @@ class IssueQueueSkillTests(unittest.TestCase):
             "because a shared T3 child starts in the thread's checkout.",
         ):
             self.assertIn(phrase, step_one[0])
+        self.assertRegex(
+            fix,
+            r"(?m)^6\. Push the commits to the PR branch\. "
+            r"From a detached checkout, use `git push origin HEAD:<head branch>`\.$",
+        )
 
     def test_child_brief_includes_home_repo_and_detached_fix_checkout(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
