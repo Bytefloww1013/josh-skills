@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.13.3
+
+- Correct four instructions in gen-issue, issue-queue and architect. <!-- #317 -->
+
 ## 1.13.2
 
 - Start issue-queue children in the right checkout under T3. <!-- #314 -->
