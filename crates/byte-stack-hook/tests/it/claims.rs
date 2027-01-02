@@ -1565,6 +1565,18 @@ fn reading_limit_counts_only_gh_command_words() {
             "gh {many_computed} issue comment 1 --body 'Fixed in 2.1.0'"
         )],
     );
+
+    // A call past the limit still keeps the first reading's refusal text before the limit text.
+    let repeat_issue = std::iter::repeat_n("-R\"$A\" issue", 40)
+        .collect::<Vec<_>>()
+        .join(" ");
+    desk.refuses_matching(
+        &["can add a title, a body or a flag"],
+        &["too many computed words"],
+        &[&format!(
+            "gh -R\"$A\" issue -R\"$A\" create {repeat_issue} -t T -b 'Fixed in 2.1.0'"
+        )],
+    );
 }
 
 #[test]
@@ -1583,14 +1595,19 @@ fn equal_parsed_readings_run_claims_checks_once_per_command() {
             .count()
     };
 
-    // Options before the command give two readings that parse to the same post or `gh api` call.
-    // Each command runs its CHECK once, not twice.
+    // Options before the command give readings that parse to the same post or differ only in a
+    // flag such as `--title` or `--base`. Each command runs its CHECK once, not twice.
     for command in [
         "gh -R o/r pr create --title T --body-file {B}",
         "gh pr -R o/r create --title T --body-file {B}",
         "gh --repo o/r pr create --title T --body-file {B}",
         "gh -R \"$REPO\" pr comment 1 --body-file {B}",
         "gh -R o/r issue comment 1 --body-file {B}",
+        "gh --title=T issue create --body-file {B}",
+        "gh issue --title=T create --body-file {B}",
+        "gh -tT issue create --body-file {B}",
+        "gh --base=main pr create --title T --body-file {B}",
+        "gh --version issue --title=T create --body-file {B}",
         "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
         "gh --method POST api repos/o/r/issues --input '{H}/facts.json'",
     ] {
@@ -1605,6 +1622,7 @@ fn equal_parsed_readings_run_claims_checks_once_per_command() {
     // A second command in the same line that repeats the post is still checked for itself.
     for command in [
         "gh -R o/r pr create --title T --body-file {B}; gh -R o/r pr create --title T --body-file {B}",
+        "gh --title=T issue create --body-file {B}; gh --title=T issue create --body-file {B}",
         "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}; gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
     ] {
         let (reply, calls) = desk.bash_mocked(command, 20);
@@ -1613,6 +1631,21 @@ fn equal_parsed_readings_run_claims_checks_once_per_command() {
             "{command}\n{reply:?}"
         );
         assert_eq!(grep_calls(&calls), 2, "{command}\n{calls:?}");
+    }
+
+    // A second reading whose title holds a fact without a claim is still refused even when its
+    // CHECK already passed in the first reading.
+    for command in [
+        "gh --title='Fixed in 9.9.9' issue create --body-file {B}",
+        "gh issue --title='Fixed in 9.9.9' create --body-file {B}",
+        "gh -t'Fixed in 9.9.9' issue create --body-file {B}",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert_eq!(grep_calls(&calls), 1, "{command}\n{calls:?}");
+        assert!(
+            reply.stdout.contains("uncovered version `9.9.9`"),
+            "{command}\n{reply:?}"
+        );
     }
 
     // Two readings of one command that differ in any part are both checked: here the first passes
@@ -1625,28 +1658,38 @@ fn equal_parsed_readings_run_claims_checks_once_per_command() {
 #[test]
 fn computed_program_name_refusals_explain_why_the_hook_reads_them_as_gh() {
     let desk = Desk::new();
-    let note = "the shell computes the program's name, so the hook reads the call as `gh`. \
-        If the call runs another program, write the program's name out to let the call pass.";
+    let note = "the shell computes the program's name or its path, so the hook reads the call as `gh`. \
+        If the call runs another program, write its name or its whole path out to let the call pass.";
     let over_posts = (1..=6)
         .map(|i| format!("$A{i} issue $B{i} comment"))
         .collect::<Vec<_>>()
         .join(" ");
 
-    // Refused `gh api` call: the added reason sits at the end, and writing the program name out passes.
-    let pytest_denial = desk.denial("\"$PYTHON\" -m pytest api");
-    assert!(
-        pytest_denial.contains("the hook doesn't know an option"),
-        "{pytest_denial}"
-    );
-    assert!(
-        pytest_denial.ends_with(&format!("\n- {note}")),
-        "{pytest_denial}"
-    );
-    assert!(
-        !pytest_denial.contains("$PYTHON") && !pytest_denial.contains("check-claims"),
-        "{pytest_denial}"
-    );
-    desk.allows(&["python3 -m pytest api", "pytest api"]);
+    // Refused `gh api` call: the added reason sits at the end, and writing the program name or
+    // whole path out passes.
+    for (command, hidden) in [
+        ("\"$PYTHON\" -m pytest api", "$PYTHON"),
+        ("\"$VENV/bin/python\" -m pytest api", "$VENV"),
+    ] {
+        let denial = desk.denial(command);
+        assert!(
+            denial.contains("the hook doesn't know an option"),
+            "{command}\n{denial}"
+        );
+        assert!(
+            denial.ends_with(&format!("\n- {note}")),
+            "{command}\n{denial}"
+        );
+        assert!(
+            !denial.contains(hidden) && !denial.contains("check-claims"),
+            "{command}\n{denial}"
+        );
+    }
+    desk.allows(&[
+        "python3 -m pytest api",
+        "pytest api",
+        "/opt/venv/bin/python -m pytest api",
+    ]);
 
     // Refused post: the added reason sits as the last reason before the claims guide.
     let post_denial = desk.denial("\"$GH\" issue comment 1 --body 'Fixed in 2.1.0'");

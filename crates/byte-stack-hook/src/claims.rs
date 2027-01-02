@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use byte_stack_core::claims::{ClaimsChecker, Post};
+use byte_stack_core::claims::{ClaimsChecker, PassedChecks, Post};
 use byte_stack_core::fs_safe::{read_bounded, resolve_lenient};
 use byte_stack_core::hook::{Event, HookOutput};
 use byte_stack_core::shell::{
@@ -71,9 +71,10 @@ const ALSO_REST: &str = "the hook can't tell the endpoint, so it checks the call
 const TOO_MANY_READINGS: &str = "too many computed words stand before the `gh` command, so the hook can't tell \
     which command runs. Put the `gh` subcommand first, before its options, and quote option values";
 
-/// Added when the shell computes the program's name, so an agent calling another program knows how to make it pass.
-const COMPUTED_PROGRAM: &str = "the shell computes the program's name, so the hook reads the call as `gh`. \
-    If the call runs another program, write the program's name out to let the call pass.";
+/// Added when the shell computes the program's name or its path, so an agent calling another program knows how to make
+/// it pass.
+const COMPUTED_PROGRAM: &str = "the shell computes the program's name or its path, so the hook reads the call as `gh`. \
+    If the call runs another program, write its name or its whole path out to let the call pass.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
@@ -136,11 +137,8 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
             Ok(())
         };
     };
-    let gate = Gate {
-        checker: ClaimsChecker::new(context.runner.clone(), context.env),
-        folder: context.cwd(),
-        analysis,
-    };
+    let checker = ClaimsChecker::new(context.runner.clone(), context.env);
+    let folder = context.cwd();
     for (at, one) in analysis.commands.iter().enumerate() {
         // A program that only the shell knows can be `gh` too.
         let is_computed_program = one
@@ -150,6 +148,12 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
         if one.name() != Some("gh") && !is_computed_program {
             continue;
         }
+        let gate = Gate {
+            checker: &checker,
+            folder: &folder,
+            analysis,
+            passed: PassedChecks::new(),
+        };
         gate.command(at, one).map_err(|mut refusal| {
             if is_computed_program {
                 refusal.reasons.push(COMPUTED_PROGRAM.to_owned());
@@ -191,17 +195,20 @@ fn mentions_post(text: &str) -> bool {
 }
 
 struct Gate<'a> {
-    checker: ClaimsChecker,
+    checker: &'a ClaimsChecker,
     /// The session's folder, for a command whose own folder is unknown.
-    folder: PathBuf,
+    folder: &'a Path,
     analysis: &'a ShellAnalysis,
+    /// Passed CHECKs remembered across readings of one command, dropped before the next.
+    passed: PassedChecks,
 }
 
-impl Gate<'_> {
+impl<'a> Gate<'a> {
     /// Checks every reading of one `gh` (or computed-program) command.
-    fn command(&self, at: usize, one: &SimpleCommand) -> Result<(), Refusal> {
+    fn command(mut self, at: usize, one: &SimpleCommand) -> Result<(), Refusal> {
         let readings = gh_readings(one.args());
-        // Two readings often give the same post. Its checks can take minutes, so each post is checked once.
+        // Two readings often give the same post, or differ only in a field such as `--title`.
+        // Skip repeated parsed posts here; `self.passed` reuses passed CHECKs across readings.
         let (mut posts, mut calls) = (Vec::new(), Vec::new());
         for args in readings.iter() {
             if let Some(post) = parse_gh_post(args).filter(GhPost::posts) {
@@ -239,7 +246,7 @@ impl Gate<'_> {
     }
 
     /// Checks one `gh issue` or `gh pr` post.
-    fn post(&self, at: usize, command: &SimpleCommand, post: &GhPost) -> Result<(), Refused> {
+    fn post(&mut self, at: usize, command: &SimpleCommand, post: &GhPost) -> Result<(), Refused> {
         if post.unsure {
             return refused(
                 "a word of the call is computed by the shell and can add a title, a body or a flag, so the hook can't read \
@@ -284,7 +291,12 @@ impl Gate<'_> {
     }
 
     /// Checks one `gh api` call that can change something.
-    fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+    fn api(
+        &mut self,
+        at: usize,
+        command: &SimpleCommand,
+        call: &GhApiCommand,
+    ) -> Result<(), Refused> {
         if call.unknown_option {
             return refused(UNKNOWN_API_OPTION);
         }
@@ -328,7 +340,12 @@ impl Gate<'_> {
     }
 
     /// Checks a REST call's input file and text fields.
-    fn rest(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+    fn rest(
+        &mut self,
+        at: usize,
+        command: &SimpleCommand,
+        call: &GhApiCommand,
+    ) -> Result<(), Refused> {
         if let Some(input) = &call.input {
             self.request(at, command, input)?;
         }
@@ -337,7 +354,7 @@ impl Gate<'_> {
 
     /// Checks the title and body fields of a REST call.
     fn fields(
-        &self,
+        &mut self,
         at: usize,
         command: &SimpleCommand,
         call: &GhApiCommand,
@@ -370,7 +387,7 @@ impl Gate<'_> {
 
     /// Checks a field's value. `@<path>` stands for a file, and `@-` for the standard input.
     fn field(
-        &self,
+        &mut self,
         at: usize,
         command: &SimpleCommand,
         title: &str,
@@ -394,7 +411,7 @@ impl Gate<'_> {
 
     /// Checks a GraphQL call that is not known to be a query.
     fn graphql(
-        &self,
+        &mut self,
         at: usize,
         command: &SimpleCommand,
         call: &GhApiCommand,
@@ -443,7 +460,7 @@ impl Gate<'_> {
     }
 
     /// Checks the JSON that `--input` sends. Its text needs a claims file as soon as it holds a fact.
-    fn request(&self, at: usize, command: &SimpleCommand, input: &Arg) -> Result<(), Refused> {
+    fn request(&mut self, at: usize, command: &SimpleCommand, input: &Arg) -> Result<(), Refused> {
         let Some(path) = input.known() else {
             return refused(
                 "--input requires a literal path. The hook can't read a shell variable or command substitution.",
@@ -466,15 +483,22 @@ impl Gate<'_> {
         };
         let mut texts = Vec::new();
         collect_texts(&request, false, &mut texts);
+        let cwd = self.cwd(command);
         let result = self.inline(command, "", &texts.join("\n"));
         match (result, file) {
-            (Err(_), Some(file)) => self.checker.check_body_file(&file, "", self.cwd(command)),
+            (Err(_), Some(file)) => {
+                self.checker
+                    .check_body_file_with(&file, "", cwd, &mut self.passed)
+            }
             (result, _) => result,
         }
     }
 
-    fn cwd<'a>(&'a self, command: &'a SimpleCommand) -> &'a Path {
-        command.cwd.as_deref().unwrap_or(&self.folder)
+    fn cwd<'c>(&self, command: &'c SimpleCommand) -> &'c Path
+    where
+        'a: 'c,
+    {
+        command.cwd.as_deref().unwrap_or(self.folder)
     }
 
     fn inline(&self, command: &SimpleCommand, title: &str, body: &str) -> Result<(), Refused> {
@@ -483,7 +507,7 @@ impl Gate<'_> {
     }
 
     fn file(
-        &self,
+        &mut self,
         at: usize,
         command: &SimpleCommand,
         path: &str,
@@ -491,8 +515,9 @@ impl Gate<'_> {
     ) -> Result<(), Refused> {
         let file = locate(command, path)?;
         self.unchanged(at, &file)?;
+        let cwd = self.cwd(command);
         self.checker
-            .check_body_file(&file, title, self.cwd(command))
+            .check_body_file_with(&file, title, cwd, &mut self.passed)
     }
 
     /// Refuses a file that the same command can change between this check and the post.

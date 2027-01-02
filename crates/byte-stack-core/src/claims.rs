@@ -736,6 +736,43 @@ pub struct CheckInput<'a> {
     pub files: &'a [&'a Path],
 }
 
+/// CHECK commands that already passed, each with the folder it ran in.
+///
+/// Pass one to [`ClaimsChecker::check_with`] or [`ClaimsChecker::check_body_file_with`] while
+/// checking several readings of one command, then drop it before the next command so later file
+/// changes are not hidden.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassedChecks {
+    seen: BTreeSet<CheckKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CheckKey {
+    root: PathBuf,
+    program: &'static str,
+    args: Vec<String>,
+}
+
+impl CheckKey {
+    fn new(root: &Path, check: &CheckArgv) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            program: check.name(),
+            args: check.args().to_vec(),
+        }
+    }
+}
+
+impl PassedChecks {
+    /// Starts with no remembered CHECKs.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            seen: BTreeSet::new(),
+        }
+    }
+}
+
 /// Runs the checks of a claims file.
 #[derive(Clone, Debug)]
 pub struct ClaimsChecker {
@@ -812,6 +849,30 @@ impl ClaimsChecker {
     /// Every CHECK is read before the first one runs. When one is refused, none runs.
     #[must_use]
     pub fn check(&self, input: CheckInput<'_>, root: &Path) -> CheckResult {
+        self.check_inner(input, root, None)
+    }
+
+    /// Checks the claims of a post, skipping any CHECK that already passed in `passed` for the
+    /// same folder and recording each CHECK that passes.
+    ///
+    /// Every CHECK is still parsed and checked against `input.files` before any CHECK runs, and
+    /// quotes, judgements and uncovered facts are always checked for `input.post`.
+    #[must_use]
+    pub fn check_with(
+        &self,
+        input: CheckInput<'_>,
+        root: &Path,
+        passed: &mut PassedChecks,
+    ) -> CheckResult {
+        self.check_inner(input, root, Some(passed))
+    }
+
+    fn check_inner(
+        &self,
+        input: CheckInput<'_>,
+        root: &Path,
+        mut passed: Option<&mut PassedChecks>,
+    ) -> CheckResult {
         let names = self.place_names(root);
         let (claims, mut problems) = parse_claims(input.claims, &names);
         let has_judgement = claims
@@ -841,6 +902,7 @@ impl ClaimsChecker {
             })
             .collect();
         let refused = prepared.iter().flatten().any(Result::is_err);
+        let resolved_root = passed.as_ref().map(|_| resolve_lenient(root));
         let started = Instant::now();
         let results = claims
             .iter()
@@ -854,7 +916,13 @@ impl ClaimsChecker {
                     (_, Some(Ok(_))) if refused => Some(FixedError::new(
                         "not run: another CHECK in this file is refused",
                     )),
-                    (_, Some(Ok(check))) => self.run(&check, root, started),
+                    (_, Some(Ok(check))) => self.run_remembered(
+                        &check,
+                        root,
+                        started,
+                        passed.as_deref_mut(),
+                        resolved_root.as_deref(),
+                    ),
                     (Statement::Quote { path, .. }, None)
                         if input.files.iter().any(|file| {
                             resolve_lenient(&root.join(file)) == resolve_lenient(&root.join(path))
@@ -895,6 +963,29 @@ impl ClaimsChecker {
         }
     }
 
+    /// Runs a CHECK unless `passed` already holds an equal one for `resolved_root`.
+    fn run_remembered(
+        &self,
+        check: &CheckArgv,
+        root: &Path,
+        started: Instant,
+        passed: Option<&mut PassedChecks>,
+        resolved_root: Option<&Path>,
+    ) -> Option<FixedError> {
+        let Some((passed, dir)) = passed.zip(resolved_root) else {
+            return self.run(check, root, started);
+        };
+        let key = CheckKey::new(dir, check);
+        if passed.seen.contains(&key) {
+            return None;
+        }
+        let why = self.run(check, root, started);
+        if why.is_none() {
+            passed.seen.insert(key);
+        }
+        why
+    }
+
     /// Runs one CHECK. Returns why it did not pass.
     fn run(&self, check: &CheckArgv, root: &Path, started: Instant) -> Option<FixedError> {
         let left = self.budget.saturating_sub(started.elapsed());
@@ -932,6 +1023,31 @@ impl ClaimsChecker {
     ///
     /// Returns the lines that say why the post is refused.
     pub fn check_body_file(&self, body: &Path, title: &str, cwd: &Path) -> Result<(), Vec<String>> {
+        self.check_body_file_inner(body, title, cwd, None)
+    }
+
+    /// Checks a body file like [`Self::check_body_file`], reusing passed CHECKs in `passed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the lines that say why the post is refused.
+    pub fn check_body_file_with(
+        &self,
+        body: &Path,
+        title: &str,
+        cwd: &Path,
+        passed: &mut PassedChecks,
+    ) -> Result<(), Vec<String>> {
+        self.check_body_file_inner(body, title, cwd, Some(passed))
+    }
+
+    fn check_body_file_inner(
+        &self,
+        body: &Path,
+        title: &str,
+        cwd: &Path,
+        passed: Option<&mut PassedChecks>,
+    ) -> Result<(), Vec<String>> {
         let body_path = resolve_lenient(&cwd.join(body));
         let claims_path = beside(&body_path, ".claims");
         let Some(body) = read_text(&body_path) else {
@@ -952,7 +1068,7 @@ impl ClaimsChecker {
             verdicts: verdicts.as_deref(),
             files: &[&body_path, &claims_path, &verdicts_path],
         };
-        let result = self.check(input, &self.repo_root(cwd));
+        let result = self.check_inner(input, &self.repo_root(cwd), passed);
         if result.is_ok() {
             Ok(())
         } else {

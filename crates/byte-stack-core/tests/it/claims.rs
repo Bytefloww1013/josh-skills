@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use byte_stack_core::claims::{
-    CheckInput, CheckResult, ClaimsChecker, FactKind, Post, facts, judgements,
+    CheckInput, CheckResult, ClaimsChecker, FactKind, PassedChecks, Post, facts, judgements,
 };
 use byte_stack_core::proc::{EnvMap, Runner};
 use serde_json::{Value, json};
@@ -622,4 +622,127 @@ fn a_check_without_its_program_fails_with_fixed_text() {
             result.describe(9)
         );
     }
+}
+
+fn grep_count(calls: &[byte_stack_core::proc::Call]) -> usize {
+    calls
+        .iter()
+        .filter(|call| call.program() == "git" && call.args().iter().any(|arg| arg == "grep"))
+        .count()
+}
+
+#[test]
+fn plain_check_runs_duplicate_checks_twice() {
+    let repo_a = repo();
+    let duplicate_claims = "\
+CLAIM a 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml
+CLAIM b 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml
+";
+    let (runner, mock) = Runner::new_mocked();
+    for _ in 0..5 {
+        mock.output(0, "", "");
+    }
+    let result = ClaimsChecker::new(runner, &EnvMap::new())
+        .check(input("", "Uses 1.0.210", duplicate_claims), repo_a.path());
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(grep_count(&mock.calls()), 2);
+}
+
+#[test]
+fn passed_checks_reuse_only_within_same_folder_and_recheck_title_and_verdicts() {
+    let repo_a = repo();
+    let repo_b = repo();
+    let (runner, mock) = Runner::new_mocked();
+    for _ in 0..20 {
+        mock.output(0, "", "");
+    }
+    let checker = ClaimsChecker::new(runner, &EnvMap::new());
+    let mut passed = PassedChecks::new();
+    let single_claim = "CLAIM a 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml\n";
+    let judgement_claims = format!("{single_claim}JUDGEMENT Safe change\n");
+    let entry = judgements(
+        Post {
+            title: "",
+            body: "Uses 1.0.210",
+        },
+        &judgement_claims,
+    )[0]
+    .clone();
+    let report = format!(
+        "```json\n{}\n```\n",
+        json!([{"index": 0, "digest": entry["digest"], "verdict": "upheld", "evidence": "Cargo.toml:7"}])
+    );
+
+    let first = checker.check_with(
+        CheckInput {
+            verdicts: Some(&report),
+            ..input("", "Uses 1.0.210", &judgement_claims)
+        },
+        repo_a.path(),
+        &mut passed,
+    );
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(grep_count(&mock.calls()), 1);
+
+    let second = checker.check_with(
+        CheckInput {
+            verdicts: Some(&report),
+            ..input("Ships 9.9.9", "Uses 1.0.210", &judgement_claims)
+        },
+        repo_a.path(),
+        &mut passed,
+    );
+    assert!(!second.is_ok());
+    assert_eq!(grep_count(&mock.calls()), 1);
+    let described = second.describe(9).join("\n");
+    assert!(
+        described.contains("uncovered version `9.9.9`"),
+        "{described}"
+    );
+    assert!(
+        described.contains("no upheld claims-refuter verdict"),
+        "{described}"
+    );
+
+    let with_refused = format!("{single_claim}CLAIM bad || CHECK git grep -q x | tee out\n");
+    let refused = checker.check_with(
+        input("", "Uses 1.0.210", &with_refused),
+        repo_a.path(),
+        &mut passed,
+    );
+    assert!(!refused.is_ok());
+    assert_eq!(grep_count(&mock.calls()), 1);
+    assert!(
+        refused
+            .describe(9)
+            .join("\n")
+            .contains("another CHECK in this file is refused")
+    );
+
+    let other_folder = checker.check_with(
+        input("", "Uses 1.0.210", single_claim),
+        repo_b.path(),
+        &mut passed,
+    );
+    assert!(other_folder.is_ok(), "{other_folder:?}");
+    assert_eq!(grep_count(&mock.calls()), 2);
+
+    let (runner, mock) = Runner::new_mocked();
+    for code in [0, 1, 0, 1] {
+        mock.output(code, "", "");
+    }
+    let failing = ClaimsChecker::new(runner, &EnvMap::new());
+    let mut passed = PassedChecks::new();
+    for _ in 0..2 {
+        assert!(
+            !failing
+                .check_with(
+                    input("", "Uses 1.0.210", single_claim),
+                    repo_a.path(),
+                    &mut passed,
+                )
+                .is_ok()
+        );
+    }
+    assert_eq!(grep_count(&mock.calls()), 2);
 }
