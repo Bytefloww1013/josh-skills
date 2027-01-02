@@ -56,11 +56,16 @@ const UNKNOWN_API_OPTION: &str = "the hook doesn't know an option of this call, 
 
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
-    Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
-    endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
-    `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
-    `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each command \
-    substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+    Write a switch such as `--silent` without a value, and any other option with its value as a separate word: \
+    `--header \"$VALUE\"`. Put double quotes around the endpoint, a header value or any other value that holds a \
+    variable, a command substitution, `*`, `?`, `[` or `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or \
+    `$(command)`. For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain \
+    variable first, and one more for each command substitution or `$((...))` inside it: \
+    `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+
+/// Names the way out for a GraphQL call that the gate also checks as a REST post.
+const ALSO_REST: &str = "the hook can't tell the endpoint, so it checks the call as a REST post too. For a GraphQL call, \
+    write the endpoint as `graphql`, and name another server with `--hostname`";
 
 /// Fixed refusal when too many ambiguous words before the `gh` subcommand exceed the reading limit.
 const TOO_MANY_READINGS: &str = "too many computed words stand before the `gh` command, so the hook can't tell \
@@ -281,9 +286,13 @@ impl Gate<'_> {
                 .any(|field| field.text.starts_with("query="))
         };
         if !is_known && has_query() {
-            // A computed endpoint can be GraphQL or a REST path (even when it ends in `/graphql`), so run both checks.
+            // A computed or missing endpoint can be GraphQL or a REST path, even when it ends in `/graphql`. `graphql`
+            // reads the input file, so only the fields are left.
             self.graphql(at, command, call)?;
-            return self.rest(at, command, call);
+            return self.fields(at, command, call).map_err(|mut reasons| {
+                reasons.push(ALSO_REST.to_owned());
+                reasons
+            });
         }
         if is_graphql {
             return self.graphql(at, command, call);
@@ -299,6 +308,16 @@ impl Gate<'_> {
         if let Some(input) = &call.input {
             self.request(at, command, input)?;
         }
+        self.fields(at, command, call)
+    }
+
+    /// Checks the title and body fields of a REST call.
+    fn fields(
+        &self,
+        at: usize,
+        command: &SimpleCommand,
+        call: &GhApiCommand,
+    ) -> Result<(), Refused> {
         let mut title = "";
         let mut bodies = Vec::new();
         for field in &call.fields {
