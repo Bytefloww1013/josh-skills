@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -470,6 +471,65 @@ class AssetTests(unittest.TestCase):
         for name in standards:
             self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
+
+    def test_bundled_implementor_brief_checks_the_reviewers_unhappy_paths(self):
+        reviewer = (SKILLS / "bmode/references/briefs/reviewer.md").read_text(encoding="utf-8")
+        reviewer_rules = reviewer.split("## Reviewer rules", 1)[1].split("\n## ", 1)[0]
+        match = re.search(r";\s*([^;]+?\bpaths);", reviewer_rules)
+        self.assertIsNotNone(match, "reviewer brief lost its unhappy-paths list")
+        paths_phrase = match.group(1)
+        words = [w for w in re.split(r"(?:,\s*|\s+)and\s+|,\s*", paths_phrase.removesuffix(" paths")) if w]
+        self.assertEqual(words, ["error", "empty", "retry", "concurrent"])
+
+        run_dir = self.temp / "impl-run"
+        run_dir.mkdir()
+        data = self.temp / "implementor.json"
+        data.write_text(json.dumps({
+            "TASK_ID": "fixture",
+            "RUN_DIR": str(run_dir),
+            "BRANCH": "feature/fixture",
+            "BASE_SHA": "0123456789abcdef",
+            "EXPECTED_HEAD": "0123456789abcdef",
+            "PLAYBOOK": "feature.md",
+            "ISSUE_NUMBER": "1",
+            "DOOR": "two-way door",
+            "PLAN_PATH": "none: the spec below is the plan",
+            "SPEC": "fixture",
+            "OWNED_FILES": "tests",
+            "EXTRA_CONSTRAINTS": "none",
+        }))
+        output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", "implementor",
+                                   "--values", data], self.nested)
+        self.assertNotIn("{{", output)
+
+        body, report = output.split("\n## Report\n", 1)
+        rules = body.split("## Implementor rules", 1)[1].split("\n## ", 1)[0]
+        rule_lines = [line for line in rules.splitlines() if line[:1].isdigit()]
+        self.assertEqual([int(line.split(".", 1)[0]) for line in rule_lines], list(range(1, len(rule_lines) + 1)))
+        unhappy = next((line for line in rule_lines if "**Try the unhappy paths.**" in line), "")
+        # Whole phrases, because single words such as `DONE` survive an edit that reverses the rule.
+        for phrase in (
+            f"Before you report `DONE`, run the {paths_phrase} of each behavior you changed.",
+            "Fix a failure that your change caused or the spec covers, and list any other under Blockers and risks.",
+            "For each behavior, record every one of the four in the Checks table",
+            "the case and its result, why that path can't happen, or why you couldn't run it here",
+            "When the design rules a state out, leave the code alone.",
+            "If no behavior changed, say so in one line.",
+        ):
+            self.assertIn(phrase, unhappy)
+
+        checks = report.split("## 5. Checks", 1)[1].split("\n## ", 1)[0]
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                for line in checks.splitlines() if line.startswith("|")]
+        matching = [row for row in rows if row and row[0].lower() == paths_phrase.lower()]
+        self.assertEqual(len(matching), 1, f"expected one Checks row for {paths_phrase!r}, got {rows}")
+        self.assertEqual(len(matching[0]), 4)
+        self.assertEqual(matching[0][-1], "each case and its result, why it can't happen, or why you couldn't run it here")
+
+        # The rule sends other failures to this section, so a `DONE` report needs a place for them.
+        blockers = report.split("## 7. Blockers and risks", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("<for DONE: each failure you left alone, the command that shows it, and why your change didn't cause it>",
+                      blockers)
 
     def test_bundled_briefs_use_language_neutral_examples(self):
         briefs = sorted((SKILLS / "bmode/references/briefs").rglob("*.md"))
