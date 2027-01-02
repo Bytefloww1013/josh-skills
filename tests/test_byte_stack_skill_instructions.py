@@ -18,6 +18,9 @@ ARCHITECT = SKILLS / "architect"
 # A `check-report` with a role or `--summary`, and then the end of the command or another flag in place of a report.
 NO_REPORT = re.compile(r"check-report +(?!--help)[\w<>-]+(?= *(?:`|$|[|;&>]|\d>)| +-)", re.M)
 
+# The end of a sentence, or a line break that starts a new Markdown block. Any other line break wraps a sentence.
+SENTENCE_BREAK = re.compile(r"(?<=\.)\s+|\n\s*(?=\n|[-*>] |#+ |\||```|\d+\. )")
+
 DECIDER_REPORT = """# Decider report: q1
 
 **Status:** COMPLETE
@@ -100,7 +103,7 @@ class ReadingScopeTests(unittest.TestCase):
 
     def test_the_architect_files_give_each_reviewer_the_brief(self):
         for path in sorted(ARCHITECT.rglob("*.md")):
-            for sentence in re.split(r"(?<=\.)\s+|\n", read(path)):
+            for sentence in (" ".join(part.split()) for part in SENTENCE_BREAK.split(read(path))):
                 if re.search(r"(?i)\breviewers?\b.{0,12}\b(?:read|see|get)s? only\b|\breviewers? only:|no other context", sentence):
                     self.assertRegex(sentence, r"plan(?: file)?(?:,| and) `brief\.md`|`brief\.md` and (?:the|your) plan", path.name)
         re_review = re.search(r".*\*\*Re-review.*", read(ARCHITECT / "references/review-and-pick.md")).group()
