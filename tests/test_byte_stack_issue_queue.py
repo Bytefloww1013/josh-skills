@@ -82,10 +82,12 @@ class IssueQueueSkillTests(unittest.TestCase):
             "with `git -C <clone> rev-parse --path-format=absolute --git-common-dir` to pick one route.",
             under_t3,
         )
+        before_first = section(skill, "Before the first child")
         self.assertIn(
-            "`<session project dir>` is the folder this thread started in, not one you changed to since.",
-            under_t3,
+            "`<session project dir>` is the folder this session started in, not one you changed to since.",
+            before_first,
         )
+        self.assertNotIn("is the folder this", under_t3)
         self.assertNotRegex(under_t3, r"(?i)\bregister")
         self.assertIn(
             "Omit `target.projectId` in both routes, because a local `delegate_task` runs only in this thread's project.",
@@ -167,7 +169,7 @@ class IssueQueueSkillTests(unittest.TestCase):
             "When `Worktree` is an existing path, run every command in `<Worktree>` and change nothing "
             "in the thread's checkout, because a shared T3 child starts in the thread's checkout.",
             "When `Worktree` is a path that does not exist yet, run "
-            "`git -C <Clone> worktree add --detach <Worktree> <head SHA>`, "
+            "`git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`, "
             "run every remaining command in `<Worktree>`, and go to step 2 below.",
             "Switch `<Worktree>` (old or made by `delegate_task`) to `<head SHA>` detached with "
             "`git switch --no-overwrite-ignore --detach <head SHA>`",
@@ -231,10 +233,12 @@ class IssueQueueSkillTests(unittest.TestCase):
         fetch_at = step_six.index("git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch>")
         edit_at = step_six.index("gh pr edit <PR URL> --body-file <body file>")
         replies_at = step_six.index("post any checked review-thread replies")
+        resolve_at = step_six.index("resolve their threads")
         self.assertLess(is_anc_at, push_at)
         self.assertLess(push_at, fetch_at)
         self.assertLess(fetch_at, edit_at)
-        self.assertLess(push_at, replies_at)
+        self.assertLess(edit_at, replies_at)
+        self.assertLess(replies_at, resolve_at)
 
     def test_child_brief_fix_passes_require_same_fault_rerun_and_touched_behavior(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
@@ -272,12 +276,17 @@ class IssueQueueSkillTests(unittest.TestCase):
             'Fix each blocker by the fix rules in step 6 of "Do the issue" and show that it\'s gone with '
             "the repo's own tests and checks, or answer it with evidence that no change is needed.",
             "Tests can pass while a merge conflict or a behind-base blocker is still there.",
-            "After step 3 below, check that both `git merge-base --is-ancestor origin/<base branch> HEAD` "
-            "and `git merge-tree --write-tree origin/<base branch> HEAD` exit 0.",
             "Steps 3 and 4 below run CI, the review, and the stop check.",
         ):
             self.assertIn(phrase, step_two)
         self.assertNotIn("principle-fix-root-causes", step_two)
+        self.assertNotIn("git merge-tree --write-tree origin/<base branch> HEAD", step_two)
+        self.assertIn(
+            "After a merge of the base branch, check that both "
+            "`git merge-base --is-ancestor origin/<base branch> HEAD` "
+            "and `git merge-tree --write-tree origin/<base branch> HEAD` exit 0.",
+            fix_steps[3],
+        )
         # A merged base branch would otherwise put other people's commits into the review and scan ranges.
         self.assertIn(
             "Run `git fetch origin +refs/heads/<base branch>:refs/remotes/origin/<base branch>` "
@@ -313,14 +322,20 @@ class IssueQueueSkillTests(unittest.TestCase):
             step_two.index("If the head in `<gate dir>/pr<N>-gate.log`"),
         )
 
+        gate = section(skill, "Apply the merge gate")
+        self.assertIn("- **Exit 1.** Go to [Fix a red PR](#fix-a-red-pr).", gate)
+        self.assertNotIn("Recover from drift", gate)
+        self.assertNotIn("PR is a draft", gate)
+
         step_three = fix_red_steps[3]
-        for phrase in (
+        self.assertIn("Act on the first line that fits the gate result:", step_three)
+        step_three_ordered = [
             "**Exit 0.** The current head has no blockers, so start no fix child. "
             "Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), "
             "which stops the queue and reports if `<head SHA>` is not the head the child returned.",
-            "**Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3 with a new gate run.",
             "**Exit 1 with `the head moved`, `the PR is a draft`, `merged`, or `closed`.** "
             "Stop the queue and report.",
+            "**Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3 with a new gate run.",
             "**Exit 1 with `GitHub has not worked out yet`.** "
             "Wait a few seconds, then repeat steps 1 to 3 with a new gate run.",
             "**Exit 1 with `checks still running` and neither a merge conflict nor a branch behind its base.** "
@@ -328,8 +343,12 @@ class IssueQueueSkillTests(unittest.TestCase):
             "then repeat steps 1 to 3 with a new gate run. "
             "Never wait for checks when the PR has a merge conflict, "
             "because GitHub starts no `pull_request` workflow for it.",
-        ):
+        ]
+        positions = []
+        for phrase in step_three_ordered:
             self.assertIn(phrase, step_three)
+            positions.append(step_three.index(phrase))
+        self.assertEqual(positions, sorted(positions))
 
         step_four = fix_red_steps[4]
         for phrase in (
@@ -361,7 +380,7 @@ class IssueQueueSkillTests(unittest.TestCase):
             "If that fails, or if `git rev-parse origin/<head branch>` does not equal `<head SHA>`, "
             "return `BLOCKED` and change nothing.",
             "When `Worktree` is a path that does not exist yet, run "
-            "`git -C <Clone> worktree add --detach <Worktree> <head SHA>`, "
+            "`git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`, "
             "run every remaining command in `<Worktree>`, and go to step 2 below.",
             "When `Worktree` is a path from an earlier attempt, not the worktree `delegate_task` made, "
             "check for leftover work before you move `HEAD`:",
@@ -385,32 +404,43 @@ class IssueQueueSkillTests(unittest.TestCase):
 
         step_two = fix_steps[2]
         ign_check = (
-            "For a merge conflict or a branch behind its base, check for ignored files in the way in Bash with "
-            "`git ls-files -z --others --ignored --exclude-standard --directory | "
-            "while IFS= read -r -d '' p; do "
-            'git --literal-pathspecs diff --name-only --diff-filter=d HEAD...origin/<base branch> -- "${p%/}"; done`.'
+            "For a merge conflict or a branch behind its base, merge before you fix any other blocker. "
+            "First let Git check the files in the way: "
+            "`(h=$(git rev-parse HEAD) && s=$(git status --porcelain --untracked-files=no) && "
+            'if [ -n "$s" ]; then printf \'%s\\n\' "$s" >&2; exit 1; fi && '
+            "t=$({ git merge-tree --write-tree --no-messages HEAD origin/<base branch> || [ $? -eq 1 ]; } | sed -n 1p) && "
+            '[ -n "$t" ] && c=$(git commit-tree "$t" -p "$h" -m probe) && '
+            'for x in "$c" "$h"; do git -c core.hooksPath=/dev/null switch -q --no-recurse-submodules '
+            '--no-overwrite-ignore --detach "$x" || exit 1; done)`.'
         )
         merge_cmd = "Otherwise merge with `git merge --no-edit origin/<base branch>`, and never rebase."
         for phrase in (
             "Before you create a new file, check that no untracked or ignored file is already at that path. "
             "If one is there, return `BLOCKED`, name it, and leave it as it was.",
             ign_check,
-            "If it prints any path, return `BLOCKED`, name it, and leave it as it was.",
+            "If the check exits non-zero, return `BLOCKED` with Git's error or file path, "
+            "and leave the worktree as it was.",
             merge_cmd,
-            "If `git merge` fails because an untracked file is in the way, "
-            "return `BLOCKED`, name that file, and leave it as it was.",
         ):
             self.assertIn(phrase, step_two)
         self.assertLess(step_two.index(ign_check), step_two.index(merge_cmd))
+        self.assertNotIn("git ls-files", step_two)
 
         step_three = fix_steps[3]
-        for phrase in (
+        step_three_ordered = [
             'Do step 5 of "Do the issue" to pass CI and commit any uncommitted fix or resolved merge.',
             "In every commit on a fix attempt, stage only the files you changed with `git add -- <files>` "
             "(never `git add -A` or `git add .`), so harmless untracked and ignored files stay out of the commit.",
             "To commit a merge, run `git commit --no-edit` instead of `git commit -- <files>`.",
-        ):
+            "After a merge of the base branch, check that both "
+            "`git merge-base --is-ancestor origin/<base branch> HEAD` "
+            "and `git merge-tree --write-tree origin/<base branch> HEAD` exit 0.",
+        ]
+        s3_pos = []
+        for phrase in step_three_ordered:
             self.assertIn(phrase, step_three)
+            s3_pos.append(step_three.index(phrase))
+        self.assertEqual(s3_pos, sorted(s3_pos))
 
     def test_fix_attempt_checks_before_push_leases_push_and_posts_after(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
@@ -432,23 +462,25 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertNotIn('--title "<title>"', step_five)
 
         step_six = fix_steps[6]
-        for phrase in (
-            "Run `git merge-base --is-ancestor <head SHA> HEAD` before you push, "
-            "so no commit on the PR branch is replaced. "
-            "If it exits non-zero, don't push, post nothing to GitHub, and return `BLOCKED` "
-            "with the unpushed commit (`git rev-parse HEAD`) and the folder that holds it (`pwd -P`) in the reason.",
-            "Push from the worktree with "
+        step_six_ordered = [
+            "Push, then post. If the check or the push below exits non-zero, post nothing to GitHub "
+            "and return `BLOCKED` with Git's reason, the unpushed commit (`git rev-parse HEAD`), "
+            "and the folder that holds it (`pwd -P`).",
+            "- Run `git merge-base --is-ancestor <head SHA> HEAD`, so no commit on the PR branch is replaced. "
+            "Push only when it exits 0.",
+            "- Push from the worktree with "
             "`git push --force-with-lease=<head branch>:<head SHA> origin HEAD:<head branch>`, "
-            "and never use bare `--force`.",
-            "If the push exits non-zero, post nothing to GitHub and return `BLOCKED` with Git's reason, "
-            "the unpushed commit (`git rev-parse HEAD`), and the folder that holds it (`pwd -P`). "
-            "`stale info` means that the PR branch moved.",
-            "Only after the push exits 0, run "
-            "`git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch>`, "
-            "post the PR body with `gh pr edit <PR URL> --body-file <body file>`, "
+            "and never use bare `--force`. `stale info` means that the PR branch moved.",
+            "- After the push exits 0, run "
+            "`git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch>`.",
+            "- Then post the PR body with `gh pr edit <PR URL> --body-file <body file>`, "
             "post any checked review-thread replies, and resolve their threads.",
-        ):
+        ]
+        s6_pos = []
+        for phrase in step_six_ordered:
             self.assertIn(phrase, step_six)
+            s6_pos.append(step_six.index(phrase))
+        self.assertEqual(s6_pos, sorted(s6_pos))
 
         step_seven = fix_steps[7]
         self.assertIn("Check `gh pr view <PR URL> --json headRefOid` once.", step_seven)
@@ -481,64 +513,85 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertNotIn("<URL>", brief)
         self.assertNotIn("<worktree>", brief)
 
-        body = brief.split("## Follow the repo's rules", 1)[1].split("## Return one line", 1)[0]
+        steps_start = brief.index("## Follow the repo's rules")
+        body = brief[steps_start:brief.index("## Return one line")]
         used = set(re.findall(r"<[^>]+>", body))
         known = {
             # From Inputs
-            "<owner/name>",
-            "<Clone>",
-            "<Home repo>",
-            "<bmode directory>",
-            "<Autopilot rules>",
-            "<Merge gate rules>",
-            "<Claims rules>",
-            "<N>",
-            "<base SHA>",
-            "<Worktree>",
-            "<PR URL>",
-            "<head SHA>",
+            "<owner/name>": "| Repo | `<owner/name>` |",
+            "<Clone>": "| Clone | `<absolute path of the local clone>` |",
+            "<Home repo>": "| Home repo | `<absolute path of the home repo>`, or `none` |",
+            "<bmode directory>": "| bmode directory | `<absolute path of the installed bmode skill>` |",
+            "<Autopilot rules>": "| Autopilot rules | `<absolute path of autopilot-full.md that the coordinator resolved>` |",
+            "<Merge gate rules>": "| Merge gate rules | `<absolute path of merge-gate.md that the coordinator resolved>` |",
+            "<Claims rules>": "| Claims rules | `<absolute path of claims.md that the coordinator resolved>` |",
+            "<N>": "| Issue | `#<N>` |",
+            "<base SHA>": "| Base SHA | `<SHA the branch starts from>` |",
+            "<Worktree>": "| Worktree | `<absolute path to use or create>`, or the worktree `delegate_task` made |",
+            "<PR URL>": "| PR | `<PR URL>`, on a fix attempt only |",
+            "<head SHA>": "| Head SHA | `<head SHA>`, on a fix attempt only |",
             # From earlier steps or PR metadata
-            "<descriptor>",
-            "<action>",
-            "<two or three words>",
-            "<branch>",
-            "<title>",
-            "<head branch>",
-            "<base branch>",
+            "<descriptor>": "name the branch `<descriptor>/<action>-issue<N>-<two or three words>`",
+            "<action>": "name the branch `<descriptor>/<action>-issue<N>-<two or three words>`",
+            "<two or three words>": "name the branch `<descriptor>/<action>-issue<N>-<two or three words>`",
+            "<branch>": "check the branch name (`<branch>`)",
+            "<title>": "Pick a PR title (`<title>`)",
+            "<head branch>": "Read `<head branch>` and `<base branch>` from the PR with `gh pr view <PR URL> --json headRefName,baseRefName`.",
+            "<base branch>": "Read `<head branch>` and `<base branch>` from the PR with `gh pr view <PR URL> --json headRefName,baseRefName`.",
             # Child-created files and changed file list
-            "<values.json>",
-            "<reviewer brief>",
-            "<report.md>",
-            "<body file>",
-            "<files>",
+            "<values.json>": 'byte-stack fill-brief reviewer --values <values.json> --out <reviewer brief>',
+            "<reviewer brief>": 'byte-stack fill-brief reviewer --values <values.json> --out <reviewer brief>',
+            "<report.md>": 'byte-stack check-report reviewer <report.md>',
+            "<body file>": "write `<body file>.claims` as `<Claims rules>` says",
+            "<files>": "stage only the files you changed with `git add -- <files>`",
         }
-        self.assertEqual(used - known, set(), f"Undefined placeholders: {sorted(used - known)}")
+        self.assertEqual(used - set(known), set(), f"Undefined placeholders: {sorted(used - set(known))}")
+        self.assertEqual(set(known) - used, set(), f"Unused placeholders in test: {sorted(set(known) - used)}")
+        for placeholder, source in known.items():
+            self.assertIn(source, brief, f"Missing source for {placeholder}")
+            first_use = steps_start + body.index(placeholder)
+            self.assertLessEqual(
+                brief.index(source),
+                first_use,
+                f"Source for {placeholder} appears after its first use in the steps",
+            )
 
     def test_every_skill_placeholder_has_a_defined_source(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
         body = skill.split("---\n", 2)[2]
+        steps_start = body.index("## Before the first child")
+        steps = body[steps_start:]
         used = set(re.findall(r"<[^>]+>", body))
         known = {
             # Inputs and setup
-            "<owner/name>",
-            "<clone>",
-            "<home>",
-            "<bmode directory>",
-            "<tool>",
-            "<run dir>",
-            "<session project dir>",
-            "<target AGENTS.md or CLAUDE.md>",
-            "<gate dir>",
+            "<owner/name>": "The target repo as `<owner/name>`",
+            "<clone>": "the path of its local clone (`<clone>`)",
+            "<home>": "The local path of the home repo (`<home>`, `Bytefloww1013/home-repo`)",
+            "<bmode directory>": "Locate the installed `bmode` skill (`<bmode directory>`)",
+            "<tool>": 'Here, `byte-stack <tool>` stands for `sh "<bmode directory>/bin/launch.sh" byte-stack <tool>`.',
+            "<run dir>": "Pick a run dir (`<run dir>`) outside the target clone.",
+            "<session project dir>": "`<session project dir>` is the folder this session started in, not one you changed to since.",
+            "<target AGENTS.md or CLAUDE.md>": "read the target repo's `AGENTS.md` or `CLAUDE.md`",
+            "<gate dir>": "Make `<gate dir>`, a folder outside the run dir such as `<run dir>-gates`, before the first gate.",
             # Per-issue and PR values from earlier steps or child output
-            "<N>",
-            "<default branch>",
-            "<base SHA>",
-            "<PR URL>",
-            "<head SHA>",
-            "<reason>",
-            "<run id>",
+            "<N>": "For each issue (`#<N>`) in the queue:",
+            "<default branch>": "Read `<default branch>` with `gh repo view <owner/name> --json defaultBranchRef --jq .defaultBranchRef.name`",
+            "<base SHA>": "take `<base SHA>` with `git -C <clone> rev-parse origin/<default branch>`.",
+            "<PR URL>": "A `PR` line gives `<PR URL>` and `<head SHA>`.",
+            "<head SHA>": "A `PR` line gives `<PR URL>` and `<head SHA>`.",
+            "<reason>": "On `BLOCKED #<N>: <reason>`, stop the queue.",
+            "<run id>": "get each failed `<run id>` with `gh run list --repo <owner/name> --commit <head SHA> --status failure --json databaseId --jq '.[].databaseId'`",
         }
-        self.assertEqual(used - known, set(), f"Undefined placeholders in SKILL.md: {sorted(used - known)}")
+        self.assertEqual(used - set(known), set(), f"Undefined placeholders in SKILL.md: {sorted(used - set(known))}")
+        self.assertEqual(set(known) - used, set(), f"Unused placeholders in SKILL.md test: {sorted(set(known) - used)}")
+        for placeholder, source in known.items():
+            self.assertIn(source, body, f"Missing source for {placeholder}")
+            first_use = steps_start + steps.index(placeholder)
+            self.assertLessEqual(
+                body.index(source),
+                first_use,
+                f"Source for {placeholder} appears after its first use in the steps",
+            )
 
     def test_second_run_checks_earlier_work_protects_clone_and_reports_at_end(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
@@ -577,6 +630,7 @@ class IssueQueueSkillTests(unittest.TestCase):
 
         self.assertIn("Start one fresh child with the brief", loop_steps[5])
         self.assertIn("Read only the child's last line.", loop_steps[6])
+        self.assertIn("A `PR` line gives `<PR URL>` and `<head SHA>`.", loop_steps[6])
         self.assertIn("find the PR by its branch", loop_steps[7])
         self.assertIn("On `checks and reviews pending`", loop_steps[9])
 
@@ -598,6 +652,12 @@ class IssueQueueSkillTests(unittest.TestCase):
             loop,
         )
         self.assertNotRegex(skill, r"git\b[^`\n]*\bswitch\b")
+        self.assertIn(
+            "get each failed `<run id>` with `gh run list --repo <owner/name> --commit <head SHA> "
+            "--status failure --json databaseId --jq '.[].databaseId'` "
+            "and run `gh run view --repo <owner/name> <run id> --log-failed`.",
+            stop,
+        )
         self.assertIn(
             "Report the ledger, the stop reason, each open PR, "
             "and any earlier work found for skipped issues, "
