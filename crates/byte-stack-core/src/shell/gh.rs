@@ -167,8 +167,8 @@ fn next_command_words(args: &[Arg], group: Option<usize>, limit: usize) -> Optio
     let group_text = group.and_then(|at| args[at].known());
     let is_first = group.is_none();
     let mut reachable = vec![false; len + 1];
-    // After the group, `gh` reads its words again from the start, where `--version` takes the next
-    // word. Keep the start behind the group too so no existing refusal is lost.
+    // After the group, `gh` reads its words again from the start, where `--version` takes the next word. Start behind the
+    // group too, so that a call with `--version` in front gets the answer of its command-first form.
     reachable[0] = true;
     reachable[group.unwrap_or(0)] = true;
     let mut found = Vec::new();

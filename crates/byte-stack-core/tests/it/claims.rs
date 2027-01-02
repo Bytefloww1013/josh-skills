@@ -695,6 +695,25 @@ fn a_passed_check_counts_for_later_readings_in_the_same_folder() {
 }
 
 #[test]
+fn a_passed_check_counts_for_its_own_body_file_only() {
+    let repo = repo();
+    // Unlike a search, this CHECK has the same arguments for each body file.
+    let claims = "CLAIM a 1.0.210 || CHECK git cat-file -e HEAD:Cargo.toml\n";
+    let (checker, mock) = mocked(&[0, 0, 0, 0, 0, 1]);
+    let mut passed = PassedChecks::new();
+    reading(&checker, &repo, "", claims, &mut passed).unwrap();
+
+    let other = repo.write("other.md", "Uses 1.0.210");
+    repo.write("other.md.claims", claims);
+    let why = checker
+        .check_body_file(&other, "", repo.path(), &mut passed)
+        .unwrap_err()
+        .join("\n");
+    assert!(why.contains("did not pass: exit 1"), "{why}");
+    assert_eq!(mock.calls().len(), 6);
+}
+
+#[test]
 fn a_passed_check_settles_nothing_else_in_a_later_reading() {
     let repo = repo();
     let claims = format!("{FOUND}JUDGEMENT Safe change\n");

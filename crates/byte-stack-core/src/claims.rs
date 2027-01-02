@@ -3,7 +3,7 @@
 //! [`facts`] finds the facts in a text. [`parse_claims`] reads the claims file beside the body, and
 //! [`ClaimsChecker::check`] runs its checks. A result never repeats a claim's text, its command or the output.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -736,13 +736,13 @@ pub struct CheckInput<'a> {
     pub files: &'a [&'a Path],
 }
 
-/// CHECK commands that already passed, each with the folder it ran in.
+/// The CHECK commands that already passed for each body file, each with the folder it ran in.
 ///
-/// Pass one to [`ClaimsChecker::check_body_file`] for every reading of one command, then drop it, so that it hides no
-/// later change of a file.
+/// Pass one to [`ClaimsChecker::check_body_file`] each time that it checks a file of one command, then drop it, so that
+/// it hides no later change of a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassedChecks {
-    seen: BTreeSet<CheckKey>,
+    seen: BTreeMap<PathBuf, BTreeSet<CheckKey>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -767,7 +767,7 @@ impl PassedChecks {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
         }
     }
 }
@@ -855,7 +855,7 @@ impl ClaimsChecker {
         &self,
         input: CheckInput<'_>,
         root: &Path,
-        passed: Option<&mut PassedChecks>,
+        passed: Option<&mut BTreeSet<CheckKey>>,
     ) -> CheckResult {
         let names = self.place_names(root);
         let (claims, mut problems) = parse_claims(input.claims, &names);
@@ -886,7 +886,8 @@ impl ClaimsChecker {
             })
             .collect();
         let refused = prepared.iter().flatten().any(Result::is_err);
-        // What passes now counts for the next reading only, so that one file runs its CHECKs as `check-claims` does.
+        // What passes now counts from the next check of this file on, so that one check runs a CHECK that stands twice in
+        // the file twice, as `check-claims` does.
         let mut now = BTreeSet::new();
         let started = Instant::now();
         let results = claims
@@ -903,10 +904,7 @@ impl ClaimsChecker {
                     )),
                     (_, Some(Ok(check))) => {
                         let key = CheckKey::new(root, &check);
-                        if passed
-                            .as_ref()
-                            .is_some_and(|passed| passed.seen.contains(&key))
-                        {
+                        if passed.as_ref().is_some_and(|passed| passed.contains(&key)) {
                             None
                         } else {
                             let why = self.run(&check, root, started);
@@ -950,7 +948,7 @@ impl ClaimsChecker {
             })
             .collect();
         if let Some(passed) = passed {
-            passed.seen.append(&mut now);
+            passed.append(&mut now);
         }
         CheckResult {
             claims: results,
@@ -990,8 +988,8 @@ impl ClaimsChecker {
         }
     }
 
-    /// Checks a body file with the claims file and the refuter's report beside it. A CHECK that `passed` holds from an
-    /// earlier reading of the same command isn't run again.
+    /// Checks a body file with the claims file and the refuter's report beside it. A CHECK that `passed` holds for this
+    /// file isn't run again. Another file with the same CHECK runs its own.
     ///
     /// # Errors
     ///
@@ -1023,6 +1021,7 @@ impl ClaimsChecker {
             verdicts: verdicts.as_deref(),
             files: &[&body_path, &claims_path, &verdicts_path],
         };
+        let passed = passed.seen.entry(body_path.clone()).or_default();
         let result = self.check_inner(input, &self.repo_root(cwd), Some(passed));
         if result.is_ok() {
             Ok(())

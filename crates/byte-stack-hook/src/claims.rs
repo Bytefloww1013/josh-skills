@@ -199,7 +199,8 @@ struct Gate<'a> {
     /// The session's folder, for a command whose own folder is unknown.
     folder: &'a Path,
     analysis: &'a ShellAnalysis,
-    /// Passed CHECKs remembered across readings of one command, dropped before the next.
+    /// What passed for this command, which can check one body file several times: once for each reading, and for a
+    /// `gh api` call as GraphQL and as REST.
     passed: PassedChecks,
 }
 
@@ -207,24 +208,14 @@ impl<'a> Gate<'a> {
     /// Checks every reading of one `gh` (or computed-program) command.
     fn command(mut self, at: usize, one: &SimpleCommand) -> Result<(), Refusal> {
         let readings = gh_readings(one.args());
-        // Two readings often give the same post, or differ only in a field such as `--title`.
-        // Skip repeated parsed posts here; `self.passed` reuses passed CHECKs across readings.
-        let (mut posts, mut calls) = (Vec::new(), Vec::new());
         for args in readings.iter() {
             if let Some(post) = parse_gh_post(args).filter(GhPost::posts) {
-                if posts.contains(&post) {
-                    continue;
-                }
                 self.post(at, one, &post).map_err(|reasons| Refusal {
                     label: post.command,
                     reasons,
                     with_guide: true,
                 })?;
-                posts.push(post);
             } else if let Some(call) = parse_gh_api(args).filter(GhApiCommand::is_write) {
-                if calls.contains(&call) {
-                    continue;
-                }
                 // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
                 let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
                 self.api(at, one, &call).map_err(|reasons| Refusal {
@@ -232,7 +223,6 @@ impl<'a> Gate<'a> {
                     reasons,
                     with_guide,
                 })?;
-                calls.push(call);
             }
         }
         if readings.is_too_many() {

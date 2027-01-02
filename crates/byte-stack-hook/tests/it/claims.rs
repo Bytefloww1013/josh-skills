@@ -90,9 +90,14 @@ impl Desk {
     /// Runs `command` through a mocked runner with `answers` passing outputs queued, returning the
     /// reply and every program call that the hook made.
     fn bash_mocked(&self, command: &str, answers: usize) -> (Reply, Vec<Call>) {
+        self.bash_mocked_codes(command, &vec![0; answers])
+    }
+
+    /// Like [`Self::bash_mocked`], with the exit code of each program call in order.
+    fn bash_mocked_codes(&self, command: &str, codes: &[i32]) -> (Reply, Vec<Call>) {
         let (runner, mock) = Runner::new_mocked();
-        for _ in 0..answers {
-            mock.output(0, "", "");
+        for &code in codes {
+            mock.output(code, "", "");
         }
         let mut env = self.world.env().clone();
         env.entry("CLAUDE_PROJECT_DIR".into())
@@ -1610,6 +1615,11 @@ fn equal_parsed_readings_run_claims_checks_once_per_command() {
         "gh --version issue --title=T create --body-file {B}",
         "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
         "gh --method POST api repos/o/r/issues --input '{H}/facts.json'",
+        // The GraphQL check and the REST check both read the body file of one call.
+        "gh api \"repos/$R/issues/3/comments\" -f query='mutation($body: String!) { addComment(input: {subjectId: \"x\", \
+         body: $body}) { id } }' -F body=@{B}",
+        "gh api -f query='mutation($body: String!) { addComment(input: {subjectId: \"x\", body: $body}) { id } }' \
+         -F body=@{B}",
     ] {
         let (reply, calls) = desk.bash_mocked(command, 20);
         assert!(
@@ -1733,4 +1743,22 @@ fn computed_program_name_refusals_explain_why_the_hook_reads_them_as_gh() {
             &format!("gh {over_posts}"),
         ],
     );
+}
+
+#[test]
+fn each_body_file_of_one_call_runs_its_own_checks() {
+    let desk = Desk::new();
+    for name in ["a.md", "b.md"] {
+        desk.world.write(name, "Ships 2.1.0.\n");
+        // Unlike a search, `git cat-file` keeps the same arguments for each body file.
+        desk.world.write(
+            &format!("{name}.claims"),
+            "CLAIM version 2.1.0 || CHECK git cat-file -e HEAD:src/lib.rs\n",
+        );
+    }
+    let command = "gh api repos/o/r/pulls/1/reviews -F body=@'{H}/a.md' \
+         -F 'comments[][path]=src/lib.rs' -F 'comments[][body]=@{H}/b.md'";
+    // Two Git lookups come before each file's CHECK. The CHECK passes for the first file only.
+    let (reply, _) = desk.bash_mocked_codes(command, &[0, 0, 0, 0, 0, 1]);
+    assert!(reply.stdout.contains("did not pass: exit 1"), "{reply:?}");
 }
