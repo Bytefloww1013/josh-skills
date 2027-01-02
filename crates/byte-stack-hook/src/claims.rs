@@ -47,8 +47,47 @@ const HOW_TO_POST: &str = "Run `sh \"<bmode directory>/bin/launch.sh\" byte-stac
 
 const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the hook can't read it";
 
+/// Fixed refusal for `gh api` calls with a plain option after `api` that the parser doesn't know.
+/// Shared by REST and GraphQL.
+const UNKNOWN_API_OPTION: &str = "the hook doesn't know an option of this call, or how it is written. \
+    If its name is misspelled, correct it. Otherwise leave the option out, even when `gh api --help` lists it, \
+    because a newer `gh` can have options that the hook doesn't know. Give a switch its value \
+    in the long form: `--include=true`, not `-i=true`.";
+
+/// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
+const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
+    Write each option out: a switch such as `--silent` without a value, and any other option with its value as a \
+    separate word: `--header \"$VALUE\"`. Put double quotes around the endpoint, a header value or any other value \
+    that holds a variable, a command substitution, `*`, `?`, `[` or `{a,b}`. Inside the quotes, use only `$NAME`, \
+    `${NAME}` or `$(command)`. For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, \
+    set a plain variable first, and one more for each command substitution or `$((...))` inside it: \
+    `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
+
+/// A `gh` command that the gate refuses.
+struct Refusal {
+    label: &'static str,
+    reasons: Refused,
+    /// Whether the text ends with the steps for a claims file.
+    with_guide: bool,
+}
+
+impl Refusal {
+    fn text(&self) -> String {
+        let text = format!(
+            "Claims gate refused `gh {}`:\n- {}",
+            self.label,
+            self.reasons.join("\n- ")
+        );
+        if self.with_guide {
+            format!("{text}\n{HOW_TO_POST}")
+        } else {
+            text
+        }
+    }
+}
 
 fn refused<T>(line: &str) -> Result<T, Refused> {
     Err(vec![line.to_owned()])
@@ -64,19 +103,23 @@ pub(crate) fn run(context: &Context<'_>, command: Option<&Command<'_>>) -> HookO
     }
     match check(context, command) {
         Ok(()) => HookOutput::default(),
-        Err((label, lines)) => HookOutput::denial(format!(
-            "Claims gate refused `gh {label}`:\n- {}\n{HOW_TO_POST}",
-            lines.join("\n- ")
-        )),
+        Err(refusal) => HookOutput::denial(refusal.text()),
     }
 }
 
-fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static str, Refused)> {
+fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
     let unread = "a part of the command is computed by the shell or incomplete, so the hook can't read it. Run the post alone, as a \
          plain `gh` command";
+    let refuse_unread = || {
+        Err(Refusal {
+            label: "post",
+            reasons: vec![unread.to_owned()],
+            with_guide: true,
+        })
+    };
     let Some(analysis) = command.analysis() else {
         return if mentions_post(command.text) {
-            Err(("post", vec![unread.to_owned()]))
+            refuse_unread()
         } else {
             Ok(())
         };
@@ -97,14 +140,23 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), (&'static s
             continue;
         }
         if let Some(post) = parse_gh_post(one.args()).filter(GhPost::posts) {
-            gate.post(at, one, &post)
-                .map_err(|lines| (post.command, lines))?;
+            gate.post(at, one, &post).map_err(|reasons| Refusal {
+                label: post.command,
+                reasons,
+                with_guide: true,
+            })?;
         } else if let Some(call) = parse_gh_api(one.args()).filter(GhApiCommand::is_write) {
-            gate.api(at, one, &call).map_err(|lines| ("api", lines))?;
+            // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
+            let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
+            gate.api(at, one, &call).map_err(|reasons| Refusal {
+                label: "api",
+                reasons,
+                with_guide,
+            })?;
         }
     }
     if !analysis.complete && mentions_post(command.text) {
-        return Err(("post", vec![unread.to_owned()]));
+        return refuse_unread();
     }
     Ok(())
 }
@@ -191,6 +243,12 @@ impl Gate<'_> {
 
     /// Checks one `gh api` call that can change something.
     fn api(&self, at: usize, command: &SimpleCommand, call: &GhApiCommand) -> Result<(), Refused> {
+        if call.unknown_option {
+            return refused(UNKNOWN_API_OPTION);
+        }
+        if call.unsure {
+            return refused(UNSURE_API);
+        }
         let endpoint = call.endpoint.as_ref();
         let path = endpoint.map_or("", |endpoint| endpoint.text.as_str());
         let mut parts = path
@@ -212,11 +270,6 @@ impl Gate<'_> {
         };
         if is_graphql || (!is_known && has_query()) {
             return self.graphql(at, command, call);
-        }
-        if call.unsure {
-            return refused(
-                "a part of the call is computed by the shell, so the hook can't read it",
-            );
         }
         if is_known && !parts.any(|part| DISCUSSIONS.contains(&part)) {
             return Ok(());
@@ -281,11 +334,6 @@ impl Gate<'_> {
         command: &SimpleCommand,
         call: &GhApiCommand,
     ) -> Result<(), Refused> {
-        if call.unsure {
-            return refused(
-                "a part of the call is computed by the shell, so the hook can't read it",
-            );
-        }
         if let Some(input) = &call.input {
             return self.request(at, command, input);
         }
