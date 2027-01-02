@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -491,19 +492,32 @@ class AssetTests(unittest.TestCase):
         text = (SKILLS / "bmode/references/principles/principle-explain-the-number.md").read_text(encoding="utf-8")
         _, frontmatter, body = text.split("---\n", 2)
         # Whole phrases, because single words such as "count" survive an edit that reverses the rule.
-        self.assertIn("before you trust, report, or act on a number you measured or counted", frontmatter)
-        self.assertIn("or a count from a text search", frontmatter)
+        self.assertIn("Apply before you measure, and before you trust, report, or act on a number you measured: "
+                      "a speedup, a regression, a throughput, "
+                      "a latency, or an eval result. Also apply before you report a count from a text search.", frontmatter)
         for phrase in (
-            "For a count from a text search, include the pattern and the scope searched.",
+            "The first two rules are for a number you measured. For a count from a text search, start at the third.",
+            "Put the run count, the spread, and the limiter in the notes or a linked artifact. "
+            "For a count from a text search, give the pattern and the scope searched instead.",
             "For a performance number, run the before and the after with the same command, data, machine, and runtime version",
             "For an eval result, ask the same of the trials",
-            "For a count from a text search, widen the pattern once and read what it newly matches before you report it.",
-            "when the evidence behind a measured number has no run count, no spread, or no named limiter",
-            "you skipped this when you reported the count without widening the pattern once and reading the new matches",
+            "For a count from a text search, widen the pattern once and read what it newly matches before you report it. "
+            "Add the new matches that are real to the count, leave out the rest, and give both patterns as evidence.",
+            "You skipped this when a run started without the result that would change a decision, "
+            "when the evidence behind a number has no run count, no spread, or no named limiter",
+            "For a count from a text search, you skipped this only when you reported the count without widening the pattern "
+            "once and reading the new matches, or when the evidence has no pattern or no scope searched.",
         ):
             self.assertIn(phrase, body)
+        # "Start at the third" points at a place in the list, so the first three rules keep theirs.
+        rules = re.findall(r"^- \*\*(.+?)\*\*", body, re.M)
+        self.assertEqual(rules[:3], [
+            "Write the decision before you run.",
+            'Ask "why not double?"',
+            "List what else the number could be measuring, and rule out each one with evidence.",
+        ])
         investigation = (SKILLS / "bmode/playbooks/investigation.md").read_text(encoding="utf-8").split("---\n", 2)[2]
-        self.assertIn("Before you report a number or a count, apply `principle-explain-the-number`.", investigation)
+        self.assertIn("Before you report a number that you measured or counted, apply `principle-explain-the-number`.", investigation)
 
     def test_every_brief_tells_delegates_to_write_rerunnable_probes(self):
         rule = "takes the checkout path as its first argument"
