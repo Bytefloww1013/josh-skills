@@ -50,7 +50,105 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertIn("--project", skill)
         self.assertIn("new root", skill)
         self.assertIn("checks still running", skill)
-        self.assertIn("target.projectId", skill)
+
+    def test_under_t3_defines_both_routes_without_project_registration(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("t3_project_list", skill)
+        self.assertNotIn("t3_project_create", skill)
+
+        under_t3 = skill.split("## Under T3", 1)[1].split("\nOutside T3,", 1)[0]
+
+        # Whole phrases, because single words survive an edit that reverses the rule.
+        self.assertIn(
+            "Before the first child, compare "
+            "`git -C <session project dir> rev-parse --path-format=absolute --git-common-dir` "
+            "with `git -C <clone> rev-parse --path-format=absolute --git-common-dir` to pick one route.",
+            under_t3,
+        )
+        self.assertIn(
+            "Omit `target.projectId` in both routes, because a local `delegate_task` runs only in this thread's project.",
+            under_t3,
+        )
+        self.assertEqual(skill.count("target.projectId"), 1)
+
+        def route(name):
+            found = re.findall(rf"^\s*- \*\*{re.escape(name)}\.\*\* (.+)$", under_t3, re.M)
+            self.assertEqual(len(found), 1, name)
+            return found[0]
+
+        same_repo = route("Same repository")
+        other_folder = route("Other folder")
+
+        self.assertEqual(under_t3.count('isolation: "worktree"'), 1)
+        self.assertEqual(under_t3.count('isolation: "shared"'), 1)
+
+        for phrase in (
+            "When both commands succeed and print the same path, start each child with "
+            '`delegate_task` and `isolation: "worktree"`.',
+            "`delegate_task` makes the worktree, including a fresh one on each fix attempt.",
+            "In the brief, set `Worktree` to the worktree `delegate_task` makes and tell the child "
+            "to switch to the issue branch from `<base SHA>`.",
+            "On a fix attempt, the child checks out the PR detached and pushes to the PR branch, "
+            "as [references/child-brief.md](references/child-brief.md) says.",
+        ):
+            self.assertIn(phrase, same_repo)
+
+        for phrase in (
+            "When the paths differ or `<session project dir>` is outside Git, create a detached worktree with "
+            "`git -C <clone> worktree add --detach <clone>-wt/issue<N> <base SHA>`.",
+            'Start the child with `delegate_task` and `isolation: "shared"`.',
+            "Put that absolute worktree path in the brief and tell the child to run every command there, "
+            "because a shared child starts in the thread's checkout.",
+            "On a fix attempt, reuse that same worktree, which already has the PR branch.",
+            "This route overrides T3's rule against creating a child checkout in the shell.",
+        ):
+            self.assertIn(phrase, other_folder)
+
+        for kept in (
+            "Call `orchestrator_capabilities` once before the first child.",
+            "sub-agent-choice.md",
+            "task_status",
+            "watch_pull_request",
+            "link_pull_request",
+            "unwatch_pull_request",
+        ):
+            self.assertIn(kept, under_t3)
+
+    def test_child_brief_matches_both_t3_routes(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "| Worktree | `<absolute path to use or create>`, or the worktree `delegate_task` made |",
+            brief,
+        )
+        self.assertNotIn("on the target project", brief)
+
+        do_issue = brief.split("## Do the issue", 1)[1].split("\n## ", 1)[0]
+        for phrase in (
+            "When `delegate_task` made the worktree, run `git switch -c <branch> <base SHA>` in it.",
+            "When `Worktree` is an existing path, run every command in `<Worktree>` and change nothing "
+            "in the thread's checkout, because a shared T3 child starts in the thread's checkout. "
+            "Switch `<Worktree>` to the new branch with `git switch -c <branch> <base SHA>`.",
+            "When `Worktree` does not exist yet, run "
+            "`git -C <Clone> worktree add -b <branch> <Worktree> <base SHA>` "
+            "and run every command in `<Worktree>`.",
+            "Push the branch from the worktree. Under T3, when `delegate_task` made the worktree, "
+            "open the PR with `pull_request_create`. Otherwise, run "
+            "`gh pr create --repo <owner/name> --head <branch>`. "
+            "When you use `gh` under T3, also pass the URL to `link_pull_request`.",
+        ):
+            self.assertIn(phrase, do_issue)
+
+        fix = brief.split("## Do a fix attempt", 1)[1].split("\n## ", 1)[0]
+        step_one = re.findall(r"^1\. (.+)$", fix, re.M)
+        self.assertEqual(len(step_one), 1)
+        for phrase in (
+            "When `delegate_task` made a fresh worktree, check out the PR detached with "
+            "`gh pr checkout <URL> --detach`, so Git doesn't reject a branch that another worktree has checked out.",
+            "When `Worktree` is an existing path, work on the PR branch in `<Worktree>`. "
+            "Run every command in `<Worktree>` and change nothing in the thread's checkout, "
+            "because a shared T3 child starts in the thread's checkout.",
+        ):
+            self.assertIn(phrase, step_one[0])
 
     def test_child_brief_includes_home_repo_and_detached_fix_checkout(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
