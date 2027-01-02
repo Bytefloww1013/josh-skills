@@ -50,8 +50,9 @@ const HIDDEN_QUERY: &str = "the GraphQL query is computed by the shell, so the h
 /// Fixed refusal for `gh api` calls with a plain option after `api` that the parser doesn't know.
 /// Shared by REST and GraphQL.
 const UNKNOWN_API_OPTION: &str = "the hook doesn't know an option of this call, or how it is written. \
-    Leave the option out, even when `gh api --help` lists it, because a newer `gh` can have options that the hook doesn't \
-    know. Give a switch its value in the long form: `--include=true`, not `-i=true`.";
+    If its name is misspelled, correct it. Otherwise leave the option out, even when `gh api --help` lists it, \
+    because a newer `gh` can have options that the hook doesn't know. Give a switch its value \
+    in the long form: `--include=true`, not `-i=true`.";
 
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \

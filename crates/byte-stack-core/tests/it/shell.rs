@@ -1410,6 +1410,7 @@ fn gh_api_records_a_plain_unknown_option() {
     for cmd in [
         "gh api --allow-escape-sequences=$S user",
         "gh api --allow-escape-sequences=\"$S\" user",
+        "gh --allow-escape-sequences=$S api user",
         "gh api --$NAME user",
         "gh api \"--$NAME\" user",
         "gh api --new-option=$X user",

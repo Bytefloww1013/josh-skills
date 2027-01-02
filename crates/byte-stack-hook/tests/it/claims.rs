@@ -806,6 +806,8 @@ fn gh_api_allow_escape_sequences_works_like_other_switches() {
         &[
             "gh api --allow-escape-sequences=$S user",
             "gh api --allow-escape-sequences=\"$S\" user",
+            // The value can hold `api` and a body, as in `true api -f body=x -p`.
+            "gh --allow-escape-sequences=$S api user",
             "gh api --silent=$S user",
         ],
     );
@@ -823,8 +825,9 @@ fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
     let desk = Desk::new();
     let expected = "Claims gate refused `gh api`:\n\
         - the hook doesn't know an option of this call, or how it is written. \
-        Leave the option out, even when `gh api --help` lists it, because a newer `gh` can have options that the hook doesn't \
-        know. Give a switch its value in the long form: `--include=true`, not `-i=true`.";
+        If its name is misspelled, correct it. Otherwise leave the option out, even when `gh api --help` lists it, \
+        because a newer `gh` can have options that the hook doesn't know. Give a switch its value \
+        in the long form: `--include=true`, not `-i=true`.";
     desk.allows(&["gh api --include=true user"]);
     assert!(!expected.to_ascii_lowercase().contains("quote"));
     assert!(!expected.contains(".claims"));
@@ -871,8 +874,6 @@ fn gh_api_unknown_option_gets_its_own_refusal_without_claims_steps() {
     for command in unknown_calls {
         let denial = desk.denial(command);
         assert_eq!(denial, expected, "{command}");
-        assert!(!denial.to_ascii_lowercase().contains("quote"), "{command}");
-        assert!(!denial.contains(".claims"), "{command}");
     }
 
     // Computed options and unknown options before `api` keep the shell-expansion refusal.
