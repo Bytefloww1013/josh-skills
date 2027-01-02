@@ -203,7 +203,7 @@ class IssueQueueSkillTests(unittest.TestCase):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
         read_limit = re.findall(r"^.*Read only what a step needs:.*$", brief, re.M)
         self.assertEqual(len(read_limit), 1)
-        self.assertIn("principle-fix-root-causes", read_limit[0])
+        self.assertIn(", and the `principle-fix-root-causes` card on a fix pass.", read_limit[0])
 
         def bullet(name):
             found = re.findall(rf"^\s*- \*\*{name}\.\*\* (.+)$", brief, re.M)
@@ -241,6 +241,12 @@ class IssueQueueSkillTests(unittest.TestCase):
         ):
             self.assertIn(phrase, step_two[0])
         self.assertNotIn("principle-fix-root-causes", step_two[0])
+        # A merged base branch would otherwise put other people's commits into the review range.
+        self.assertRegex(
+            fix,
+            r"(?m)^4\. Run `git fetch origin`, then do step 6 to review the new head\. "
+            r"From here on, `<base SHA>` is the output of `git merge-base origin/<base branch> HEAD`, ",
+        )
 
     def test_child_brief_guards_every_home_repo_path(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
