@@ -8,7 +8,7 @@ use std::time::Duration;
 use byte_stack_core::claims::{
     CheckInput, CheckResult, ClaimsChecker, FactKind, PassedChecks, Post, facts, judgements,
 };
-use byte_stack_core::proc::{EnvMap, Runner};
+use byte_stack_core::proc::{EnvMap, Runner, RunnerMock};
 use serde_json::{Value, json};
 
 use crate::common::{self, Temp, git};
@@ -499,18 +499,18 @@ fn a_claims_file_can_not_prove_itself() {
         "CLAIM 9.9.9 || CHECK rg -q -F 9.9.9 note.md\n",
     );
     checker(&[])
-        .check_body_file(&body, "Example", repo.path())
+        .check_body_file(&body, "Example", repo.path(), &mut PassedChecks::new())
         .unwrap_err();
     repo.write(
         "note.md.claims",
         "QUOTE note.md:1 || TEXT Uses 9.9.9.\nPROPOSED 9.9.9\n",
     );
     checker(&[])
-        .check_body_file(&body, "Example", repo.path())
+        .check_body_file(&body, "Example", repo.path(), &mut PassedChecks::new())
         .unwrap_err();
     repo.write("note.md.claims", "PROPOSED 9.9.9\n");
     checker(&[])
-        .check_body_file(&body, "Example", repo.path())
+        .check_body_file(&body, "Example", repo.path(), &mut PassedChecks::new())
         .unwrap();
 }
 
@@ -519,16 +519,21 @@ fn a_post_needs_its_claims_file_beside_it() {
     let repo = repo();
     let body = repo.write("scratch/note.md", "Only a note.\n");
     let reasons = checker(&[])
-        .check_body_file(&body, "Example", repo.path())
+        .check_body_file(&body, "Example", repo.path(), &mut PassedChecks::new())
         .unwrap_err();
     assert!(reasons[0].contains("claims file is missing"), "{reasons:?}");
     repo.write("scratch/note.md.claims", "NO CLAIMS\n");
     checker(&[])
-        .check_body_file("scratch/note.md".as_ref(), "Example", repo.path())
+        .check_body_file(
+            "scratch/note.md".as_ref(),
+            "Example",
+            repo.path(),
+            &mut PassedChecks::new(),
+        )
         .unwrap();
     fs::write(&body, b"\xff\xfe").unwrap();
     checker(&[])
-        .check_body_file(&body, "Example", repo.path())
+        .check_body_file(&body, "Example", repo.path(), &mut PassedChecks::new())
         .unwrap_err();
 }
 
@@ -648,101 +653,127 @@ CLAIM b 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml
     assert_eq!(grep_count(&mock.calls()), 2);
 }
 
-#[test]
-fn passed_checks_reuse_only_within_same_folder_and_recheck_title_and_verdicts() {
-    let repo_a = repo();
-    let repo_b = repo();
+const FOUND: &str = "CLAIM a 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml\n";
+
+/// Makes a checker whose Git calls end with these exit codes, in order.
+fn mocked(codes: &[i32]) -> (ClaimsChecker, RunnerMock) {
     let (runner, mock) = Runner::new_mocked();
-    for _ in 0..20 {
-        mock.output(0, "", "");
-    }
-    let checker = ClaimsChecker::new(runner, &EnvMap::new());
-    let mut passed = PassedChecks::new();
-    let single_claim = "CLAIM a 1.0.210 || CHECK git grep -q -F '1.0.210' -- Cargo.toml\n";
-    let judgement_claims = format!("{single_claim}JUDGEMENT Safe change\n");
-    let entry = judgements(
-        Post {
-            title: "",
-            body: "Uses 1.0.210",
-        },
-        &judgement_claims,
-    )[0]
-    .clone();
-    let report = format!(
-        "```json\n{}\n```\n",
-        json!([{"index": 0, "digest": entry["digest"], "verdict": "upheld", "evidence": "Cargo.toml:7"}])
-    );
-
-    let first = checker.check_with(
-        CheckInput {
-            verdicts: Some(&report),
-            ..input("", "Uses 1.0.210", &judgement_claims)
-        },
-        repo_a.path(),
-        &mut passed,
-    );
-    assert!(first.is_ok(), "{first:?}");
-    assert_eq!(grep_count(&mock.calls()), 1);
-
-    let second = checker.check_with(
-        CheckInput {
-            verdicts: Some(&report),
-            ..input("Ships 9.9.9", "Uses 1.0.210", &judgement_claims)
-        },
-        repo_a.path(),
-        &mut passed,
-    );
-    assert!(!second.is_ok());
-    assert_eq!(grep_count(&mock.calls()), 1);
-    let described = second.describe(9).join("\n");
-    assert!(
-        described.contains("uncovered version `9.9.9`"),
-        "{described}"
-    );
-    assert!(
-        described.contains("no upheld claims-refuter verdict"),
-        "{described}"
-    );
-
-    let with_refused = format!("{single_claim}CLAIM bad || CHECK git grep -q x | tee out\n");
-    let refused = checker.check_with(
-        input("", "Uses 1.0.210", &with_refused),
-        repo_a.path(),
-        &mut passed,
-    );
-    assert!(!refused.is_ok());
-    assert_eq!(grep_count(&mock.calls()), 1);
-    assert!(
-        refused
-            .describe(9)
-            .join("\n")
-            .contains("another CHECK in this file is refused")
-    );
-
-    let other_folder = checker.check_with(
-        input("", "Uses 1.0.210", single_claim),
-        repo_b.path(),
-        &mut passed,
-    );
-    assert!(other_folder.is_ok(), "{other_folder:?}");
-    assert_eq!(grep_count(&mock.calls()), 2);
-
-    let (runner, mock) = Runner::new_mocked();
-    for code in [0, 1, 0, 1] {
+    for &code in codes {
         mock.output(code, "", "");
     }
-    let failing = ClaimsChecker::new(runner, &EnvMap::new());
+    (ClaimsChecker::new(runner, &EnvMap::new()), mock)
+}
+
+/// Checks `note.md` of `repo` as one reading of a command. Two Git lookups come before the CHECKs.
+fn reading(
+    checker: &ClaimsChecker,
+    repo: &Temp,
+    title: &str,
+    claims: &str,
+    passed: &mut PassedChecks,
+) -> Result<(), String> {
+    let body = repo.write("note.md", "Uses 1.0.210");
+    repo.write("note.md.claims", claims);
+    checker
+        .check_body_file(&body, title, repo.path(), passed)
+        .map_err(|lines| lines.join("\n"))
+}
+
+#[test]
+fn a_passed_check_counts_for_later_readings_in_the_same_folder() {
+    let repo_a = repo();
+    let repo_b = repo();
+    let (checker, mock) = mocked(&[0; 20]);
+    let mut passed = PassedChecks::new();
+
+    reading(&checker, &repo_a, "", FOUND, &mut passed).unwrap();
+    reading(&checker, &repo_a, "", FOUND, &mut passed).unwrap();
+    assert_eq!(grep_count(&mock.calls()), 1);
+
+    reading(&checker, &repo_b, "", FOUND, &mut passed).unwrap();
+    assert_eq!(grep_count(&mock.calls()), 2);
+}
+
+#[test]
+fn a_passed_check_settles_nothing_else_in_a_later_reading() {
+    let repo = repo();
+    let claims = format!("{FOUND}JUDGEMENT Safe change\n");
+    let post = Post {
+        title: "",
+        body: "Uses 1.0.210",
+    };
+    let digest = &judgements(post, &claims)[0]["digest"];
+    let verdicts =
+        json!([{"index": 0, "digest": digest, "verdict": "upheld", "evidence": "Cargo.toml:7"}]);
+    repo.write("note.md.refuter.md", &format!("```json\n{verdicts}\n```\n"));
+    let (checker, mock) = mocked(&[0; 20]);
+    let mut passed = PassedChecks::new();
+    reading(&checker, &repo, "", &claims, &mut passed).unwrap();
+
+    let why = reading(&checker, &repo, "Ships 9.9.9", &claims, &mut passed).unwrap_err();
+    assert!(why.contains("uncovered version `9.9.9`"), "{why}");
+    assert!(why.contains("no upheld claims-refuter verdict"), "{why}");
+
+    let claims = format!("{FOUND}CLAIM bad || CHECK git grep -q x | tee out\n");
+    let why = reading(&checker, &repo, "", &claims, &mut passed).unwrap_err();
+    assert!(
+        why.contains("another CHECK in this file is refused"),
+        "{why}"
+    );
+    assert_eq!(grep_count(&mock.calls()), 1);
+}
+
+#[test]
+fn a_passed_check_hides_no_other_check() {
+    let repo = repo();
+    let other = "CLAIM b 1.0.210 || CHECK git grep -q -F '1.0.210' -- CHANGELOG.md\n";
+    let both = format!("{FOUND}{other}");
+
+    let (checker, mock) = mocked(&[0, 0, 0, 1]);
+    let why = reading(&checker, &repo, "", &both, &mut PassedChecks::new()).unwrap_err();
+    assert!(
+        why.contains("claims line 2: CHECK (git grep) did not pass: exit 1"),
+        "{why}"
+    );
+    assert_eq!(grep_count(&mock.calls()), 2);
+
+    let (checker, mock) = mocked(&[0, 0, 0, 0, 0, 1]);
+    let mut passed = PassedChecks::new();
+    reading(&checker, &repo, "", FOUND, &mut passed).unwrap();
+    let why = reading(&checker, &repo, "", other, &mut passed).unwrap_err();
+    assert!(
+        why.contains("claims line 1: CHECK (git grep) did not pass: exit 1"),
+        "{why}"
+    );
+    assert_eq!(grep_count(&mock.calls()), 2);
+}
+
+#[test]
+fn a_check_that_stands_twice_in_one_file_runs_twice() {
+    let repo = repo();
+    let (checker, mock) = mocked(&[0, 0, 0, 1]);
+    let why = reading(
+        &checker,
+        &repo,
+        "",
+        &FOUND.repeat(2),
+        &mut PassedChecks::new(),
+    )
+    .unwrap_err();
+    assert!(
+        why.contains("claims line 2: CHECK (git grep) did not pass: exit 1"),
+        "{why}"
+    );
+    assert_eq!(grep_count(&mock.calls()), 2);
+}
+
+#[test]
+fn a_failed_check_runs_again_in_the_next_reading() {
+    let repo = repo();
+    let (checker, mock) = mocked(&[0, 0, 1, 0, 0, 1]);
     let mut passed = PassedChecks::new();
     for _ in 0..2 {
-        assert!(
-            !failing
-                .check_with(
-                    input("", "Uses 1.0.210", single_claim),
-                    repo_a.path(),
-                    &mut passed,
-                )
-                .is_ok()
-        );
+        reading(&checker, &repo, "", FOUND, &mut passed).unwrap_err();
     }
     assert_eq!(grep_count(&mock.calls()), 2);
 }

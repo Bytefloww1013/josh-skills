@@ -486,10 +486,9 @@ impl<'a> Gate<'a> {
         let cwd = self.cwd(command);
         let result = self.inline(command, "", &texts.join("\n"));
         match (result, file) {
-            (Err(_), Some(file)) => {
-                self.checker
-                    .check_body_file_with(&file, "", cwd, &mut self.passed)
-            }
+            (Err(_), Some(file)) => self
+                .checker
+                .check_body_file(&file, "", cwd, &mut self.passed),
             (result, _) => result,
         }
     }
@@ -517,7 +516,7 @@ impl<'a> Gate<'a> {
         self.unchanged(at, &file)?;
         let cwd = self.cwd(command);
         self.checker
-            .check_body_file_with(&file, title, cwd, &mut self.passed)
+            .check_body_file(&file, title, cwd, &mut self.passed)
     }
 
     /// Refuses a file that the same command can change between this check and the post.
