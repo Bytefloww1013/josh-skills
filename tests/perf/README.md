@@ -136,13 +136,17 @@ Pass `--out <path>` to write to another file, or `--out -` to print the JSON to 
 
 ## Verify the scan
 
-Run the synthetic unit suite without `hyperfine`:
+Run the unit and synthetic suite without `hyperfine`:
 
 ```sh
-PYTHONPATH=tests python3 -m unittest test_byte_stack_perf test_byte_stack_perf_ru
+PYTHONPATH=tests python3 -m unittest test_byte_stack_perf_deterministic test_byte_stack_perf test_byte_stack_perf_ru
 ```
 
-`test_byte_stack_perf_ru` holds the two tests that limit the CPU time and the memory of a real process. `scripts/verify.sh` runs that module after the other checks have ended, so that their load can't raise those numbers.
+The suite splits into three modules by what each test depends on:
+
+- `test_byte_stack_perf_deterministic` holds the machine-independent tests, including the `tests/perf/expected.json` digest checks. `scripts/verify.sh --ci` runs it on every pull request.
+- `test_byte_stack_perf` holds the tests that compile and run `ru` or sample the live host. `scripts/verify.sh --ci` skips it.
+- `test_byte_stack_perf_ru` holds the two tests that limit the CPU time and the memory of a real process. `scripts/verify.sh` runs it after the other checks end so their load cannot raise those numbers, and `--ci` skips it.
 
 Run the offline external checks (compiling `ru.c`, V4 schema validation, V3 missing `ru`, and V6 unknown selector):
 
