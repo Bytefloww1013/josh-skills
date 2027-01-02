@@ -1357,3 +1357,76 @@ fn env_takes_a_file() {
         ["gh|pr|list"]
     );
 }
+
+#[test]
+fn gh_api_allow_escape_sequences_is_a_switch() {
+    for cmd in [
+        "gh api --allow-escape-sequences user",
+        "gh api --allow-escape-sequences=true user",
+        "gh api --allow-escape-sequences=false user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            !call.unsure && !call.unknown_option && !call.is_write(),
+            "{cmd}"
+        );
+    }
+    let write =
+        read("gh api --allow-escape-sequences -f body='Ships 2.1.0' repos/o/r/issues/1/comments");
+    let call = parse_gh_api(write.commands[0].args()).expect("a call");
+    assert!(!call.unsure && !call.unknown_option && call.is_write());
+    assert_eq!(call.fields, [Arg::literal("body=Ships 2.1.0")]);
+    assert_eq!(
+        call.endpoint,
+        Some(Arg::literal("repos/o/r/issues/1/comments"))
+    );
+    let help = read("gh api --allow-escape-sequences repos/o/r/pulls -f title=t --help");
+    assert!(
+        !parse_gh_api(help.commands[0].args())
+            .expect("a call")
+            .creates_pull_request()
+    );
+    let unknown_help = read("gh api --new-option repos/o/r/pulls -f title=t --help");
+    assert!(
+        parse_gh_api(unknown_help.commands[0].args())
+            .expect("a call")
+            .creates_pull_request()
+    );
+    for cmd in [
+        "gh api --new-option user",
+        "gh api --new-option=1 user",
+        "gh api -z user",
+        "gh api -iz user",
+        "gh api -i=true user",
+        "gh api -h=false user",
+        "gh api --new-option -H $HDR user",
+        "gh api --$NAME --new-option user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            call.unsure && call.unknown_option && call.is_write(),
+            "{cmd}"
+        );
+    }
+    // Computed option words and unknown options before `api` keep `unknown_option` clear.
+    for cmd in [
+        "gh api --allow-escape-sequences=$S user",
+        "gh api --allow-escape-sequences=\"$S\" user",
+        "gh api --$NAME user",
+        "gh api \"--$NAME\" user",
+        "gh api --new-option=$X user",
+        "gh api --new-option=\"$X\" user",
+        "gh api -i$X user",
+        "gh api \"-i$X\" user",
+        "gh api -i=$X user",
+        "gh --new-option api user",
+        "gh -z api user",
+        "gh -i=true api user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            call.unsure && !call.unknown_option && call.is_write(),
+            "{cmd}"
+        );
+    }
+}
