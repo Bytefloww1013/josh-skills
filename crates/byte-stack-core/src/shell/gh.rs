@@ -343,6 +343,9 @@ pub struct GhApiCommand {
     pub help: bool,
     /// Whether a word can't be read, so that the call may hold another flag.
     pub unsure: bool,
+    /// Whether the call has a plain option after `api` that this parser doesn't know, or a form it doesn't accept,
+    /// such as `-i=true`. Always sets `unsure` too.
+    pub unknown_option: bool,
 }
 
 impl GhApiCommand {
@@ -355,18 +358,21 @@ impl GhApiCommand {
         if self.unsure {
             return true;
         }
-        if endpoint.trim_start_matches('/').split('?').next() == Some("graphql") {
-            // GraphQL sends reads with POST too, so only the query tells. gh sends the last of several queries, and a
-            // query from a file is unknown.
-            let mut queries = self.fields.iter().filter(|field| may_be_query(field));
-            let is_read = |field: &Arg| {
-                field
-                    .known()
-                    .is_some_and(|text| !text.starts_with("query=@") && !text.contains("mutation"))
-            };
-            return self.input.is_some()
-                || !queries.next().is_some_and(is_read)
-                || !queries.all(is_read);
+        if is_graphql(endpoint) {
+            return !self.reads_graphql();
+        }
+        self.shows_write()
+    }
+
+    /// Reports whether the readable method, fields or input show a write.
+    ///
+    /// Returns `true` for an explicit method other than `GET` or `HEAD`, a computed method, or,
+    /// with no method, a field or an input. A call to `graphql` whose query only reads gives
+    /// `false`. Unlike [`Self::is_write`], this ignores `unsure` and an unknown endpoint.
+    #[must_use]
+    pub fn shows_write(&self) -> bool {
+        if self.reads_graphql() {
+            return false;
         }
         match &self.method {
             Some(method) => method
@@ -375,6 +381,25 @@ impl GhApiCommand {
             // gh sends a POST as soon as there is a body.
             None => !self.fields.is_empty() || self.input.is_some(),
         }
+    }
+
+    /// Reports a call to `graphql` whose queries can all be read and hold no mutation.
+    fn reads_graphql(&self) -> bool {
+        // GraphQL sends reads with POST too, so only the query tells. gh sends the last of several queries, and a
+        // query from a file is unknown.
+        let is_read = |field: &Arg| {
+            field
+                .known()
+                .is_some_and(|text| !text.starts_with("query=@") && !text.contains("mutation"))
+        };
+        let mut queries = self.fields.iter().filter(|field| may_be_query(field));
+        self.endpoint
+            .as_ref()
+            .and_then(Arg::known)
+            .is_some_and(is_graphql)
+            && self.input.is_none()
+            && queries.next().is_some_and(is_read)
+            && queries.all(is_read)
     }
 
     /// Reports a call that surely opens a pull request: a `POST` to `repos/<owner>/<repo>/pulls`.
@@ -442,6 +467,10 @@ fn is_pulls(endpoint: &Arg) -> bool {
         && (parts.len() == 2 || (endpoint.known().is_none() && repo.contains(['$', '`'])))
 }
 
+fn is_graphql(endpoint: &str) -> bool {
+    endpoint.trim_start_matches('/').split('?').next() == Some("graphql")
+}
+
 /// Reports a field that is a GraphQL query, or whose name only the shell knows.
 fn may_be_query(field: &Arg) -> bool {
     let name = field.text.split_once('=').map(|(name, _)| name);
@@ -468,7 +497,9 @@ const API_VALUES: [&str; 11] = [
     "--cache",
     "--hostname",
 ];
-const API_SWITCHES: [&str; 8] = [
+/// The `gh api` switches that take no separate value word. Matches `gh api --help` of `gh` 2.108.0.
+const API_SWITCHES: [&str; 9] = [
+    "--allow-escape-sequences",
     "-i",
     "--include",
     "--paginate",
@@ -507,9 +538,9 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
             call.unsure = true;
             continue;
         }
+        let is_known = call.parse_flag(word, &mut words);
         // The value of a computed word can hold more flags.
-        call.unsure |= word.known().is_none();
-        call.parse_flag(word, &mut words);
+        call.unsure |= !is_known || word.known().is_none();
     }
     if !found_api {
         return None;
@@ -528,9 +559,11 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
         } else if text == "--" {
             in_flags = false;
         } else {
+            let is_known = call.parse_flag(word, &mut words);
+            let is_plain = word.known().is_some();
             // The value of a computed word can hold more flags.
-            call.unsure |= word.known().is_none();
-            call.parse_flag(word, &mut words);
+            call.unsure |= !is_known || !is_plain;
+            call.unknown_option |= !is_known && is_plain;
         }
     }
     call.help &= !call.unsure;
@@ -538,17 +571,17 @@ pub fn parse_gh_api(args: &[Arg]) -> Option<GhApiCommand> {
 }
 
 impl GhApiCommand {
-    /// Parses one flag token (`--name`, `--name=value`, or short flags).
-    fn parse_flag<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) {
+    /// Parses one flag token (`--name`, `--name=value`, or short flags). Returns `false` when it holds an unknown flag.
+    fn parse_flag<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) -> bool {
         let text = word.text.as_str();
         if text.starts_with("--") {
             let (name, attached) = match text.split_once('=') {
                 Some((name, value)) => (name, Some(word.after(text.len() - value.len()))),
                 None => (text, None),
             };
-            self.flag(name, attached, words);
+            self.flag(name, attached, words)
         } else {
-            self.short_flags(word, words);
+            self.short_flags(word, words)
         }
     }
 
@@ -558,18 +591,17 @@ impl GhApiCommand {
         name: &str,
         attached: Option<Arg>,
         words: &mut impl Iterator<Item = &'a Arg>,
-    ) {
+    ) -> bool {
         let is_method = API_METHOD.contains(&name);
         let is_field = API_FIELDS.contains(&name);
         if name == "--help" {
             self.help = attached.is_none_or(|value| is_on(&format!("={}", value.text)));
-            return;
+            return true;
         }
         // `-h=false` leaves a `=` for the next round, which makes the call unsure.
         self.help |= name == "-h";
         if !is_method && !is_field && !API_VALUES.contains(&name) {
-            self.unsure |= !API_SWITCHES.contains(&name);
-            return;
+            return API_SWITCHES.contains(&name);
         }
         let value = attached.or_else(|| words.next().cloned());
         // A missing or splitting value can hide or add flags.
@@ -583,21 +615,23 @@ impl GhApiCommand {
         } else if name == "--hostname" {
             self.hostname = value;
         }
+        true
     }
 
     /// Reads one word of short flags, such as `-iX`. The first flag with a value takes the rest or the next word.
-    fn short_flags<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) {
+    fn short_flags<'a>(&mut self, word: &Arg, words: &mut impl Iterator<Item = &'a Arg>) -> bool {
         for (at, letter) in word.text.char_indices().skip(1) {
             let rest = &word.text[at + letter.len_utf8()..];
             // `-X=POST` and `-XPOST` mean the same.
             let value = rest.strip_prefix('=').unwrap_or(rest);
             let attached = (!rest.is_empty()).then(|| word.after(word.text.len() - value.len()));
             let name = format!("-{letter}");
-            self.flag(&name, attached, words);
+            let is_known = self.flag(&name, attached, words);
             // After an unknown letter, the rest of the word can mean anything.
             if !API_SWITCHES.contains(&name.as_str()) {
-                return;
+                return is_known;
             }
         }
+        true
     }
 }
