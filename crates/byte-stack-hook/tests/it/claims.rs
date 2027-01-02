@@ -662,6 +662,8 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
         "For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable \
          first: `N=$1; gh api \"repos/o/r/pulls/$N\"`.",
+        "When that expansion holds a `$(command)`, give the command its own variable too: `D=$(git rev-parse HEAD); \
+         N=${SHA:-$D}`.",
     ];
     let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
     desk.refuses_matching(
@@ -693,6 +695,7 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api \"repos/o/${X%.git}/rulesets\"",
             "gh api \"repos/o/r/pulls/${PRS[0]}\"",
             "gh api \"repos/o/r/pulls/$((P + 1))\"",
+            "gh api -X GET \"repos/o/r/commits/${SHA:-$(git rev-parse HEAD)}\"",
         ],
     );
     // The same calls pass once they follow the advice.
@@ -712,6 +715,7 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "N=${X%.git}; gh api \"repos/o/$N/rulesets\"",
         "N=${PRS[0]}; gh api \"repos/o/r/pulls/$N\"",
         "N=$((P + 1)); gh api \"repos/o/r/pulls/$N\"",
+        "D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api -X GET \"repos/o/r/commits/$N\"",
     ]);
     let mut write_wants = Vec::from(quoting);
     write_wants.extend(claims_guide);
@@ -727,7 +731,11 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
              -f id=$ID",
         ],
     );
-    // Other gh api refusals keep their own wording and claims-file instructions.
+}
+
+#[test]
+fn other_gh_refusals_keep_their_wording_and_the_claims_guide() {
+    let desk = Desk::new();
     desk.refuses_matching(
         &["literal path", "check-claims"],
         &["double quotes"],

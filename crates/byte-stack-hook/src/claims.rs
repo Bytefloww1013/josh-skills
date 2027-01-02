@@ -53,7 +53,8 @@ const UNSURE_API: &str = "a part of the call is computed by the shell and can ad
     endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
     `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
     `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first: \
-    `N=$1; gh api \"repos/o/r/pulls/$N\"`.";
+    `N=$1; gh api \"repos/o/r/pulls/$N\"`. When that expansion holds a `$(command)`, give the command its own variable \
+    too: `D=$(git rev-parse HEAD); N=${SHA:-$D}`.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
