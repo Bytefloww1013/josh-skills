@@ -163,9 +163,14 @@ export -f changed check_arch_skills_version check_rust run_check report_check
 # Prints why a check is left out of this run, or nothing when it runs.
 skip_reason() {
   case "$1" in
-    "$PERF" | "$PERF_RU")
+    "$PERF")
       if [ "$ci" = true ]; then
-        echo "it measures CPU and memory, which vary on a shared runner"
+        echo "it runs the ru launcher and samples the host, which depend on the machine"
+      fi
+      ;;
+    "$PERF_RU")
+      if [ "$ci" = true ]; then
+        echo "it limits CPU time and memory, which vary on a shared runner"
       fi
       ;;
     "$ANTIGRAVITY")

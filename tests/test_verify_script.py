@@ -27,6 +27,7 @@ PASSING_TEST = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_p
 STUBS = {
     "tests/test_one.py": PASSING_TEST,
     "tests/test_byte_stack_perf.py": PASSING_TEST,
+    "tests/test_byte_stack_perf_deterministic.py": PASSING_TEST,
     "tests/test_byte_stack_perf_ru.py": PASSING_TEST,
     "tests/test_evals.py": PASSING_TEST,
     "tests/test_antigravity_plugin_install.py": "",
@@ -160,7 +161,7 @@ class RunTests(RepoCase):
         self.assert_result(output, "FAIL", "tests/test_broken name.py")
         self.assert_result(output, "ok", "tests/test_one.py")
         self.assertIn("the reason", output)
-        self.assertIn("1 of 7 checks failed", output)
+        self.assertIn("1 of 8 checks failed", output)
 
     def test_each_rust_command_can_fail_the_check(self):
         self.assert_result(self.verify("--ci")[1], "ok", "Cargo.toml")
@@ -220,6 +221,7 @@ class RunTests(RepoCase):
     def test_ci_names_each_check_it_leaves_out(self):
         code, output = self.verify("--ci")
         self.assertEqual(code, 0, output)
+        self.assert_result(output, "ok", "tests/test_byte_stack_perf_deterministic.py")
         for name in CI_LEAVES_OUT:
             self.assertRegex(output, rf"(?m)^skip  tests/test_{name}\.py  \w+")
 
@@ -233,6 +235,7 @@ class RunTests(RepoCase):
         full, ci = (set(self.verify(*args)[1].splitlines()) for args in (["--list"], ["--ci", "--list"]))
         left_out = {f"tests/test_{name}.py" for name in CI_LEAVES_OUT}
         self.assertEqual(full - ci, left_out)
+        self.assertIn("tests/test_byte_stack_perf_deterministic.py", ci)
         self.assertLess(ci, full)
 
     def test_a_base_that_cannot_be_resolved_fails(self):
