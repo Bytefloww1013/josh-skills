@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.10.17
+
+- Sharpen the sub-agent prompts and add a stuck rule. <!-- #287 -->
+
 ## 1.10.16
 
 - Clear the contradictions the full audit found (#248). <!-- #285 -->
