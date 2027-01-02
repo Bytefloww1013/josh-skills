@@ -379,9 +379,9 @@ impl GhApiCommand {
     #[must_use]
     pub fn shows_write(&self) -> bool {
         match &self.method {
-            Some(method) => method.known().is_none_or(|name| {
-                !(name.eq_ignore_ascii_case("GET") || name.eq_ignore_ascii_case("HEAD"))
-            }),
+            Some(method) => method
+                .known()
+                .is_none_or(|name| !matches!(name.to_ascii_uppercase().as_str(), "GET" | "HEAD")),
             // gh sends a POST as soon as there is a body.
             None => !self.fields.is_empty() || self.input.is_some(),
         }
