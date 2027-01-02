@@ -3,7 +3,6 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import subprocess
@@ -515,21 +514,25 @@ class AssetTests(unittest.TestCase):
     def test_every_brief_places_test_server_rule_before_write_rules(self):
         for role, output in self.filled_delegate_briefs():
             with self.subTest(role=role):
-                found = re.findall(r"^\*\*Test servers\.\*\* (.+)$", output, re.M)
-                self.assertEqual(len(found), 1)
-                # A role that changes no file may skip every rule after this line.
-                self.assertLess(output.index(found[0]), output.index("The rest of these rules cover files you write."))
-                # Whole phrases, because single words such as "reuse" survive an edit that reverses the rule.
-                for phrase in (
-                    "If you need a test server and this brief names none, start your own on a free port, not the project's default, and record its PID or container ID.",
-                    "Unless this brief names it, never use a server that you didn't start: it may belong to another agent.",
-                    "Before the first request to your own server, confirm that the listener on the port you call is that process, a descendant of it, or that container.",
-                    "A matching working directory isn't proof, because another agent may work in the same checkout.",
-                    "If the port is taken or the listener isn't yours, stop any server you started and start again on another free port.",
-                    "If you can't confirm that the listener is yours, or the project can't run on another port, send no request that changes data and report the gap.",
-                    "When you finish, stop every server you started, and no other.",
-                ):
-                    self.assertIn(phrase, found[0])
+                self.assertEqual(output.count("**Test servers.**"), 1)
+                # A role that changes no file may skip every rule after this line, so the server rule comes before it.
+                rule = output.split("**Test servers.**", 1)[1].split("The rest of these rules cover files you write.")
+                self.assertEqual(len(rule), 2)
+                # Whole lines, because single words such as "never" survive an edit that reverses the rule.
+                self.assertEqual([line for line in rule[0].strip().splitlines() if line], [
+                    "If you need a test server, use the one that this brief names, or start your own. Never use any other: "
+                    "it may belong to another agent. For your own server:",
+                    "1. Start it on a free port, not the project's default. Record the PID or container ID that the start "
+                    "itself gives you, never one that you looked up by port or name.",
+                    "2. Before the first request, confirm that every listener on that port is that process, a descendant of "
+                    "it, or that container. A matching working directory isn't proof, because another agent may work in the "
+                    "same checkout.",
+                    "3. If the port is taken or a listener isn't yours, stop the server you just started and start it again "
+                    "on another free port. If you can't confirm that every listener is yours, or the project can't run on "
+                    "another port, send no request and report the gap.",
+                    "4. When you finish, stop every server you started, with its child processes, and no other. Then confirm "
+                    "that none of them still listens.",
+                ])
 
     def test_report_summary_block_is_required_capped_and_printed(self):
         check = ["/bin/sh", self.resolver, "byte-stack", "check-report"]
