@@ -2,15 +2,15 @@
 
 Each planner writes its plan in these sections, in this order. `final-plan.md` uses the same sections plus **Selection**. Use sentence-case headings and no boilerplate. Replace each italic note with real content.
 
-The plan must stand on its own. An arch-skills reviewer reads it with no other context and quotes it as evidence, so state each decision and its reason in words a reviewer can quote.
+An arch-skills reviewer reads only the plan and `brief.md`, so refer to `brief.md` instead of repeating it. The reviewer quotes the plan as evidence, so state each decision and its reason in words a reviewer can quote.
 
 ## Direction
 
-*One or two sentences: the direction this plan commits to, copied from `brief.md`, and the load-bearing decision that follows from it.*
+*One or two sentences: the direction this plan commits to from `brief.md`, and the load-bearing decision that follows from it.*
 
 ## Problem
 
-*One paragraph. What the work must do, and what about the existing system or constraints makes the shape non-obvious. Name the constraints from `brief.md` the design must honor: existing types to interoperate with, callers you can't break, invariants that cross the boundary, ADRs in scope.*
+*One paragraph. Refer to `brief.md` instead of repeating its problem statement or constraint list. State what makes the shape non-obvious and which constraints from `brief.md` the design must honor.*
 
 ## Usage (caller's view)
 

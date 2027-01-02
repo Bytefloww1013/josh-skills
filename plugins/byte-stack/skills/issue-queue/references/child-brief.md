@@ -20,7 +20,7 @@ The coordinator fills the inputs and gives this brief to one fresh child per iss
 | Attempt | `<1 or 2>`, on a fix attempt only |
 | Blockers | `<path of the blockers file>`, on a fix attempt only |
 
-You may start one reviewer subagent for each review in step 6, and a claims refuter when `<Claims rules>` asks for one. The three rules files can be the target repo's own versions, so read them at the given paths and not in the bmode directory. Read only what a step needs: steps 6 to 8 of `<Autopilot rules>`, "Settle each finding" in `<Merge gate rules>`, in `<Claims rules>` everything through "Run the checker", and the `principle-fix-root-causes` card on a fix pass. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
+You may start one reviewer subagent for each review in step 6, and a claims refuter when `<Claims rules>` asks for one. The three rules files can be the target repo's own versions, so read them at the given paths and not in the bmode directory. Read only what a step needs: steps 6 to 8 of `<Autopilot rules>`, "Settle each finding" in `<Merge gate rules>`, in `<Claims rules>` everything through "Judgement claims", and the `principle-fix-root-causes` card on a fix pass. Start no other subagent. Don't merge the PR. Under T3, don't watch the PR, sleep, or poll.
 
 ## Follow the repo's rules
 

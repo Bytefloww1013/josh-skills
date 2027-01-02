@@ -57,7 +57,7 @@ Start two planner subagents in one message, so they run in parallel and neither 
 - **Brief.** Give each planner [references/planner-prompt.md](references/planner-prompt.md), the absolute paths of [references/plan-template.md](references/plan-template.md), `brief.md` and the checkout, its own direction, and its output path: `plan-a.md` or `plan-b.md`. Pass the other direction as "the direction you are not taking", so the planner commits to its own. When bmode is installed, also pass its directory.
 - Give each planner an independent brief and inherit the host selection unless a user or repository policy specifies one.
 - **Isolation.** If the planners write sketch files beyond their plan, give each its own git worktree or its own subfolder of the run folder.
-- **Shape.** Each plan follows [references/plan-template.md](references/plan-template.md). It must stand on its own as text, because the arch-skills reviewers read only the plan.
+- **Shape.** Each plan follows [references/plan-template.md](references/plan-template.md). The arch-skills reviewers read only the plan and `brief.md`. A planner refers to `brief.md` instead of repeating it and writes each decision and its reason in words a reviewer can quote.
 
 When both plans return:
 
