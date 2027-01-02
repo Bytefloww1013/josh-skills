@@ -19,7 +19,7 @@ Use when: Complete a queue of independent issues, or carry one authorized task t
 10. Merge only the reviewed head, immediately after the merge gate exits 0 on it.
 11. For each issue, record the head, checks and remaining blockers.
 
-Keep the coordinator to the queue and one result line per issue. Run each issue in a fresh child and read its report with `byte-stack check-report --summary`.
+Keep the coordinator to the queue and one result line per issue. Run each issue in a fresh child and read its report with `byte-stack check-report --summary <report.md>`.
 
 **One task.** Skip the queue and child steps. Work in verifiable slices, rerun the checks after each, and track changed assumptions. Stop at the exit condition, or at a concrete dependency that needs the user. If interrupted, write a handoff with `byte-handoff`.
 

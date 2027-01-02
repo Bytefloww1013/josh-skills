@@ -26,7 +26,7 @@ You answer one question the `gen-issue` skill must settle before it files an iss
 
 ## Report
 
-Reply in exactly this structure. Status is `COMPLETE` when one backed answer is recommended, else `GAPS`. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary`.
+Reply in exactly this structure. Status is `COMPLETE` when one backed answer is recommended, else `GAPS`. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary <report.md>`.
 
 ````markdown
 # Decider report: {{TASK_ID}}
