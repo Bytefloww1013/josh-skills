@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.13.5
+
+- Handle a moved PR branch and a repeated run in issue-queue. <!-- #322 -->
+
 ## 1.13.4
 
 - Check gh calls that got past the claims hook. <!-- #319 -->
