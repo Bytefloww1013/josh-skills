@@ -656,8 +656,8 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
     // Whole sentences, because single words survive an edit that reverses the advice.
     let quoting = [
         "a part of the call is computed by the shell and can add a flag, so the hook can't read it.",
-        "Write a switch such as `--silent` without a value, and any other option with its value as a separate word: \
-         `--header \"$VALUE\"`.",
+        "Write each option out: a switch such as `--silent` without a value, and any other option with its value as a \
+         separate word: `--header \"$VALUE\"`.",
         "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
          substitution, `*`, `?`, `[` or `{a,b}`.",
         "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
@@ -686,6 +686,8 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api graphql -X GET -H $HDR",
             "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f id=$ID",
             "gh api --header=\"Accept: $HDR\" user",
+            "gh api $FLAGS user",
+            "gh api \"$FLAGS\" user",
             "gh api repos/o/r/rulesets?per_page=100",
             "gh api user --jq .[].id",
             "gh api repos/o/$(basename x)/rulesets",
@@ -707,6 +709,7 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
         "gh api -X GET search/issues -f \"q=$Q\"",
         "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f \"id=$ID\"",
         "gh api --header \"Accept: $HDR\" user",
+        "gh api --paginate --jq .login user",
         "gh api \"repos/o/r/rulesets?per_page=100\"",
         "gh api user --jq \".[].id\"",
         "gh api \"repos/o/$(basename x)/rulesets\"",
