@@ -52,8 +52,8 @@ const UNSURE_API: &str = "a part of the call is computed by the shell and can ad
     Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
     endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
     `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
-    `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each `$(...)` or \
-    `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+    `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each command \
+    substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
 
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;

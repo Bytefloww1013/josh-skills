@@ -661,8 +661,8 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
          substitution, `*`, `?`, `[` or `{a,b}`.",
         "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
         "For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable \
-         first, and one more for each `$(...)` or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; \
-         gh api \"repos/o/r/commits/$N\"`.",
+         first, and one more for each command substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); \
+         N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.",
     ];
     let claims_guide = ["claims.md", "check-claims", ".claims", "--body-file"];
     desk.refuses_matching(
@@ -696,6 +696,7 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
             "gh api \"repos/o/r/pulls/$((P + 1))\"",
             "gh api -X GET \"repos/o/r/commits/${SHA:-$(git rev-parse HEAD)}\"",
             "gh api -X GET \"repos/o/r/pulls/${PRS[$((I + 1))]}\"",
+            "gh api -X GET \"repos/o/r/commits/${SHA:-`git rev-parse HEAD`}\"",
         ],
     );
     // The same calls pass once they follow the advice.
