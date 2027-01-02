@@ -1,9 +1,17 @@
 """Checks for the issue-queue skill: manual-only invocation, the child brief's result contract and manifest versions."""
 import json
+import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_env  # drops the variables that Git sets for its own hooks
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins/byte-stack"
@@ -11,6 +19,56 @@ SKILL = PLUGIN / "skills/issue-queue"
 
 PR_LINE = "PR <full URL>, head <SHA>, checks and reviews <passed|failed|pending>, findings <outcomes>"
 BLOCKED_LINE = "BLOCKED #<N>: <one-line reason>"
+CLEAN_GIT_ENV = {
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+}
+
+
+def run_git(folder, *args, check=True):
+    return subprocess.run(
+        ["git", "-C", str(folder), *args],
+        env=CLEAN_GIT_ENV,
+        check=check,
+        capture_output=True,
+        text=True,
+    )
+
+
+def write_files(root, files):
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def fill_argv(template, values):
+    filled = template
+    for placeholder, value in values.items():
+        filled = filled.replace(placeholder, shlex.quote(str(value)))
+    return shlex.split(filled)
+
+
+def snapshot_worktree(folder):
+    files = {}
+    for path in sorted(folder.rglob("*")):
+        if ".git" in path.relative_to(folder).parts:
+            continue
+        if path.is_file() or path.is_symlink():
+            rel = path.relative_to(folder).as_posix()
+            files[rel] = ("link", os.readlink(path)) if path.is_symlink() else ("file", path.read_bytes())
+    return (
+        run_git(folder, "rev-parse", "HEAD").stdout,
+        run_git(folder, "status", "--porcelain", "--ignored").stdout,
+        run_git(folder, "diff").stdout,
+        run_git(folder, "diff", "--cached").stdout,
+        files,
+    )
 
 
 def frontmatter(text):
@@ -118,15 +176,19 @@ class IssueQueueSkillTests(unittest.TestCase):
             self.assertIn(phrase, same_repo)
 
         for phrase in (
-            "When the paths differ or `<session project dir>` is outside Git, create a detached worktree with "
-            "`git -C <clone> worktree add --detach <clone>-wt/issue<N> <base SHA>`.",
-            'Start the child with `delegate_task` and `isolation: "shared"`.',
-            "Put that absolute worktree path in the brief and tell the child to run every command there, "
+            "When the paths differ or `<session project dir>` is outside Git, start each child with "
+            '`delegate_task` and `isolation: "shared"`.',
+            "For the first child on an issue, create a detached worktree with "
+            "`git -C <clone> worktree add -f --detach <clone>-wt/issue<N> <base SHA>`, "
+            "put that absolute worktree path in the brief, and tell the child to run every command there, "
             "because a shared child starts in the thread's checkout.",
-            "On a fix attempt, reuse that same worktree.",
+            "On a fix attempt, put the new path `<clone>-wt/issue<N>-fix<attempt>` in the brief "
+            "so the child creates it and works there.",
+            "Don't create or reuse a worktree yourself on a fix attempt.",
             "This route overrides T3's rule against creating a child checkout in the shell.",
         ):
             self.assertIn(phrase, other_folder)
+        self.assertNotIn("reuse that same worktree", skill)
 
         for kept in (
             "Call `orchestrator_capabilities` once before the first child.",
@@ -153,26 +215,22 @@ class IssueQueueSkillTests(unittest.TestCase):
             "in the thread's checkout, because a shared T3 child starts in the thread's checkout. "
             "Switch `<Worktree>` to the new branch with `git switch -c <branch> <base SHA>`.",
             "When `Worktree` does not exist yet, run "
-            "`git -C <Clone> worktree add -b <branch> <Worktree> <base SHA>` "
+            "`git -C <Clone> worktree add -f -b <branch> <Worktree> <base SHA>` "
             "and run every command in `<Worktree>`.",
-            "Push the branch from the worktree, then run "
-            "`git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>` "
-            "so the remote-tracking reflog records the pushed head. Under T3, when `delegate_task` made the worktree, "
+            "Push the branch from the worktree. Under T3, when `delegate_task` made the worktree, "
             "open the PR with `pull_request_create`. Otherwise, run "
             "`gh pr create --repo <owner/name> --head <branch>`. "
             "When you use `gh` under T3, also pass the URL to `link_pull_request`.",
         ):
             self.assertIn(phrase, do_issue)
+        self.assertNotIn("remote-tracking reflog", do_issue)
 
         fix_steps = numbered_steps(section(brief, "Do a fix attempt"))
         for phrase in (
-            "When `Worktree` is an existing path, run every command in `<Worktree>` and change nothing "
-            "in the thread's checkout, because a shared T3 child starts in the thread's checkout.",
-            "When `Worktree` is a path that does not exist yet, run "
-            "`git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`, "
-            "run every remaining command in `<Worktree>`, and go to step 2 below.",
-            "Switch `<Worktree>` (old or made by `delegate_task`) to `<head SHA>` detached with "
-            "`git switch --no-overwrite-ignore --detach <head SHA>`",
+            "When `delegate_task` made the worktree, run `git switch --detach <head SHA>` in it. "
+            "Otherwise, run `git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`.",
+            "Run every remaining command in that worktree and change nothing in the thread's checkout, "
+            "because a shared T3 child starts in the thread's checkout.",
         ):
             self.assertIn(phrase, fix_steps[1])
         self.assertIn(
@@ -184,7 +242,7 @@ class IssueQueueSkillTests(unittest.TestCase):
     def test_child_brief_includes_home_repo_and_detached_fix_checkout(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
         self.assertIn("| Home repo |", brief)
-        self.assertIn("git switch --no-overwrite-ignore --detach <head SHA>", brief)
+        self.assertIn("git switch --detach <head SHA>", brief)
         self.assertIn("references/briefs/reviewer.md", brief)
         self.assertLessEqual(len(brief.splitlines()), 100)
 
@@ -215,7 +273,7 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertEqual(list(steps), [1, 2, 3, 4, 5, 6, 7])
 
         self.assertIn('skip steps 1 to 3 of "Do the issue"', fix.split("\n1. ", 1)[0])
-        self.assertIn("git switch --no-overwrite-ignore --detach <head SHA>", steps[1])
+        self.assertIn("git switch --detach <head SHA>", steps[1])
         self.assertIn("git merge --no-edit origin/<base branch>", steps[2])
         self.assertIn("commit any uncommitted fix or resolved merge", steps[3])
         self.assertIn("review the new head", steps[4])
@@ -230,13 +288,11 @@ class IssueQueueSkillTests(unittest.TestCase):
         step_six = steps[6]
         is_anc_at = step_six.index("git merge-base --is-ancestor <head SHA> HEAD")
         push_at = step_six.index("git push --force-with-lease=<head branch>:<head SHA> origin HEAD:<head branch>")
-        fetch_at = step_six.index("git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch>")
         edit_at = step_six.index("gh pr edit <PR URL> --body-file <body file>")
         replies_at = step_six.index("post any checked review-thread replies")
         resolve_at = step_six.index("resolve their threads")
         self.assertLess(is_anc_at, push_at)
-        self.assertLess(push_at, fetch_at)
-        self.assertLess(fetch_at, edit_at)
+        self.assertLess(push_at, edit_at)
         self.assertLess(edit_at, replies_at)
         self.assertLess(replies_at, resolve_at)
 
@@ -328,14 +384,15 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertNotIn("PR is a draft", gate)
 
         step_three = fix_red_steps[3]
-        self.assertIn("Act on the first line that fits the gate result:", step_three)
+        self.assertIn("Read the `- blocked:` lines of the log. Act on the first line that fits the gate result:", step_three)
         step_three_ordered = [
             "**Exit 0.** The current head has no blockers, so start no fix child. "
             "Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), "
             "which stops the queue and reports if `<head SHA>` is not the head the child returned.",
-            "**Exit 1 with `the head moved`, `the PR is a draft`, `merged`, or `closed`.** "
+            "**Exit 1 with `the head moved`, `the PR is a draft`, `the PR is merged`, or `the PR is closed`.** "
             "Stop the queue and report.",
-            "**Exit 1 with drift.** Recover from drift yourself, then repeat steps 1 to 3 with a new gate run.",
+            "**Exit 1 with `plugin drift`, `watched files changed`, or `pinned plugin cache paths`.** "
+            "Recover from drift yourself, then repeat steps 1 to 3 with a new gate run.",
             "**Exit 1 with `GitHub has not worked out yet`.** "
             "Wait a few seconds, then repeat steps 1 to 3 with a new gate run.",
             "**Exit 1 with `checks still running` and neither a merge conflict nor a branch behind its base.** "
@@ -356,81 +413,59 @@ class IssueQueueSkillTests(unittest.TestCase):
             "Start a fix child only for failed checks, a merge conflict, a branch behind its base, "
             "a change request, or unresolved review threads.",
             "For any other blocker, stop the queue and report.",
-            "Give the fix child the same brief plus `<PR URL>`, `<head SHA>`, the attempt number (`1` or `2`), "
-            "and `<gate dir>/pr<N>-gate.log`.",
+            "Give the fix child the same brief plus `<PR URL>`, `<head SHA>`, "
+            "the attempt number (`<attempt>`, `1` or `2`), and `<gate dir>/pr<N>-gate.log`.",
+            "Set `Worktree` to the new path `<clone>-wt/issue<N>-fix<attempt>`, "
+            'except under T3\'s "Same repository" route, where it stays "the worktree `delegate_task` made".',
             "After the fix child ends, go back to step 6 of the loop.",
         ):
             self.assertIn(phrase, step_four)
 
-    def test_fix_attempt_protects_old_worktree_and_merges_base_safely(self):
+    def test_fix_attempt_uses_fresh_worktree_and_merges_base_safely(self):
         brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
         fix = section(brief, "Do a fix attempt")
         fix_steps = numbered_steps(fix)
 
         step_one = fix_steps[1]
         step_one_ordered = [
-            "When `Worktree` is an existing path, run every command in `<Worktree>` and change nothing "
-            "in the thread's checkout, because a shared T3 child starts in the thread's checkout. "
-            "When `Worktree` is a path that does not exist yet, run the fetch and `rev-parse` check below in `<Clone>` first.",
+            "Set up a fresh worktree at `<head SHA>`. Never work in the worktree of an earlier attempt, "
+            "because it can hold work that exists nowhere else:",
             "Read `<head branch>` and `<base branch>` from the PR with "
             "`gh pr view <PR URL> --json headRefName,baseRefName`.",
             "Fetch both branches with "
-            "`git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch> "
+            "`git -C <Clone> fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch> "
             "+refs/heads/<base branch>:refs/remotes/origin/<base branch>`. "
-            "If that fails, or if `git rev-parse origin/<head branch>` does not equal `<head SHA>`, "
+            "If that fails, or if `git -C <Clone> rev-parse origin/<head branch>` does not print `<head SHA>`, "
             "return `BLOCKED` and change nothing.",
-            "When `Worktree` is a path that does not exist yet, run "
-            "`git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`, "
-            "run every remaining command in `<Worktree>`, and go to step 2 below.",
-            "When `Worktree` is a path from an earlier attempt, not the worktree `delegate_task` made, "
-            "check for leftover work before you move `HEAD`:",
-            "Run `git status --porcelain --untracked-files=no`. "
-            "If it prints anything, return `BLOCKED`, name those files, and leave them as they are.",
-            "Accept `HEAD` as pushed when `git merge-base --is-ancestor HEAD origin/<head branch>` exits 0, "
-            "or when `git merge-base --fork-point origin/<head branch> HEAD` exits 0 and prints `git rev-parse HEAD`. "
-            "Otherwise, `HEAD` is an unpushed commit. Return `BLOCKED`, name the SHA of `HEAD`, "
-            "and leave the worktree as it was.",
-            "Switch `<Worktree>` (old or made by `delegate_task`) to `<head SHA>` detached with "
-            "`git switch --no-overwrite-ignore --detach <head SHA>`, and never use `git reset --hard`. "
-            "If `git switch` fails because an untracked or ignored file is in the way or because an operation "
-            "is in progress, return `BLOCKED`, name the file or operation, and leave it as it was.",
+            "When `delegate_task` made the worktree, run `git switch --detach <head SHA>` in it. "
+            "Otherwise, run `git -C <Clone> worktree add -f --detach <Worktree> <head SHA>`. "
+            "If the command fails, return `BLOCKED` with Git's error and change nothing.",
+            "Run every remaining command in that worktree and change nothing in the thread's checkout, "
+            "because a shared T3 child starts in the thread's checkout.",
         ]
         positions = []
         for phrase in step_one_ordered:
             self.assertIn(phrase, step_one)
             positions.append(step_one.index(phrase))
         self.assertEqual(positions, sorted(positions))
-        self.assertNotIn("git checkout", step_one)
+        for removed in ("git checkout", "--fork-point", "git status --porcelain", "--no-overwrite-ignore", "git reset --hard"):
+            self.assertNotIn(removed, fix)
 
         step_two = fix_steps[2]
-        ign_check = (
-            "For a merge conflict or a branch behind its base, merge before you fix any other blocker. "
-            "First let Git check the files in the way: "
-            "`(h=$(git rev-parse HEAD) && s=$(git status --porcelain --untracked-files=no) && "
-            'if [ -n "$s" ]; then printf \'%s\\n\' "$s" >&2; exit 1; fi && '
-            "t=$({ git merge-tree --write-tree --no-messages HEAD origin/<base branch> || [ $? -eq 1 ]; } | sed -n 1p) && "
-            '[ -n "$t" ] && c=$(git commit-tree "$t" -p "$h" -m probe) && '
-            'for x in "$c" "$h"; do git -c core.hooksPath=/dev/null switch -q --no-recurse-submodules '
-            '--no-overwrite-ignore --detach "$x" || exit 1; done)`.'
+        self.assertIn(
+            "For a merge conflict or a branch behind its base, merge with "
+            "`git merge --no-edit origin/<base branch>` before you fix any other blocker, and never rebase.",
+            step_two,
         )
-        merge_cmd = "Otherwise merge with `git merge --no-edit origin/<base branch>`, and never rebase."
-        for phrase in (
-            "Before you create a new file, check that no untracked or ignored file is already at that path. "
-            "If one is there, return `BLOCKED`, name it, and leave it as it was.",
-            ign_check,
-            "If the check exits non-zero, return `BLOCKED` with Git's error or file path, "
-            "and leave the worktree as it was.",
-            merge_cmd,
-        ):
-            self.assertIn(phrase, step_two)
-        self.assertLess(step_two.index(ign_check), step_two.index(merge_cmd))
-        self.assertNotIn("git ls-files", step_two)
+        for removed in ("Before you create a new file", "git commit-tree", "git ls-files"):
+            self.assertNotIn(removed, step_two)
 
         step_three = fix_steps[3]
         step_three_ordered = [
             'Do step 5 of "Do the issue" to pass CI and commit any uncommitted fix or resolved merge.',
             "In every commit on a fix attempt, stage only the files you changed with `git add -- <files>` "
-            "(never `git add -A` or `git add .`), so harmless untracked and ignored files stay out of the commit.",
+            "(never `git add -A` or `git add .`), "
+            "so files that the build and the tests leave behind stay out of the commit.",
             "To commit a merge, run `git commit --no-edit` instead of `git commit -- <files>`.",
             "After a merge of the base branch, check that both "
             "`git merge-base --is-ancestor origin/<base branch> HEAD` "
@@ -471,9 +506,7 @@ class IssueQueueSkillTests(unittest.TestCase):
             "- Push from the worktree with "
             "`git push --force-with-lease=<head branch>:<head SHA> origin HEAD:<head branch>`, "
             "and never use bare `--force`. `stale info` means that the PR branch moved.",
-            "- After the push exits 0, run "
-            "`git fetch origin +refs/heads/<head branch>:refs/remotes/origin/<head branch>`.",
-            "- Then post the PR body with `gh pr edit <PR URL> --body-file <body file>`, "
+            "- After the push exits 0, post the PR body with `gh pr edit <PR URL> --body-file <body file>`, "
             "post any checked review-thread replies, and resolve their threads.",
         ]
         s6_pos = []
@@ -481,6 +514,7 @@ class IssueQueueSkillTests(unittest.TestCase):
             self.assertIn(phrase, step_six)
             s6_pos.append(step_six.index(phrase))
         self.assertEqual(s6_pos, sorted(s6_pos))
+        self.assertNotIn("git fetch", step_six)
 
         step_seven = fix_steps[7]
         self.assertIn("Check `gh pr view <PR URL> --json headRefOid` once.", step_seven)
@@ -579,6 +613,7 @@ class IssueQueueSkillTests(unittest.TestCase):
             "<base SHA>": "take `<base SHA>` with `git -C <clone> rev-parse origin/<default branch>`.",
             "<PR URL>": "A `PR` line gives `<PR URL>` and `<head SHA>`.",
             "<head SHA>": "A `PR` line gives `<PR URL>` and `<head SHA>`.",
+            "<attempt>": "the attempt number (`<attempt>`, `1` or `2`)",
             "<reason>": "On `BLOCKED #<N>: <reason>`, stop the queue.",
             "<run id>": "get each failed `<run id>` with `gh run list --repo <owner/name> --commit <head SHA> --status failure --json databaseId --jq '.[].databaseId'`",
         }
@@ -603,7 +638,8 @@ class IssueQueueSkillTests(unittest.TestCase):
         for phrase in (
             "Once per issue, before you make a worktree or start the first child for `#<N>`, "
             "look for earlier work:",
-            '`[ -e "<clone>-wt/issue<N>" ]`',
+            'Worktree folders: `for p in "<clone>-wt/issue<N>" "<clone>-wt/issue<N>-fix1" '
+            '"<clone>-wt/issue<N>-fix2"; do if [ -e "$p" ]; then printf \'%s\\n\' "$p"; fi; done`',
             "`git -C <clone> branch --list '*-issue<N>-*'`",
             "`git -C <clone> ls-remote --heads origin '*-issue<N>-*'`",
             "`gh pr list --repo <owner/name> --state open --limit 200 --json url,headRefName,headRefOid "
@@ -615,6 +651,8 @@ class IssueQueueSkillTests(unittest.TestCase):
             "and go to the next issue.",
         ):
             self.assertIn(phrase, loop_steps[2])
+        wt_check = re.search(r"Worktree folders: `([^`]+)`", loop_steps[2]).group(1)
+        self.assertNotRegex(wt_check, r"[*?]")
 
         step_three = loop_steps[3]
         fetch_cmd = "Fetch the target clone with `git -C <clone> fetch origin`."
@@ -647,8 +685,9 @@ class IssueQueueSkillTests(unittest.TestCase):
 
         self.assertIn(
             "When the loop finishes, report the ledger, each open PR, "
-            "and any earlier work found for skipped issues, "
-            "and tell the user to finish or remove that earlier work outside the queue.",
+            "and any earlier work found for skipped issues. "
+            "Name each worktree that the queue made so the user can find what a child left there. "
+            "Tell the user to finish or remove any earlier work outside the queue.",
             loop,
         )
         self.assertNotRegex(skill, r"git\b[^`\n]*\bswitch\b")
@@ -660,10 +699,253 @@ class IssueQueueSkillTests(unittest.TestCase):
         )
         self.assertIn(
             "Report the ledger, the stop reason, each open PR, "
-            "and any earlier work found for skipped issues, "
-            "and tell the user to finish or remove that earlier work outside the queue.",
+            "and any earlier work found for skipped issues. "
+            "Name each worktree that the queue made so the user can find what a child left there. "
+            "Tell the user to finish or remove any earlier work outside the queue.",
             stop,
         )
+
+    def test_fix_attempt_git_commands_run_in_fresh_worktree_and_preserve_old_worktree(self):
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+        fix_steps = numbered_steps(section(brief, "Do a fix attempt"))
+
+        def extract(step_num, pattern):
+            match = re.search(pattern, fix_steps[step_num])
+            self.assertIsNotNone(match, f"Step {step_num} missing {pattern}")
+            return match.group(1)
+
+        fetch_tpl = extract(1, r"`(git -C <Clone> fetch [^`]+)`")
+        rev_parse_tpl = extract(1, r"`(git -C <Clone> rev-parse [^`]+)`")
+        switch_tpl = extract(1, r"`(git switch [^`]+)`")
+        wt_add_tpl = extract(1, r"`(git -C <Clone> worktree add [^`]+)`")
+        merge_tpl = extract(2, r"`(git merge [^`]+)`")
+        add_tpl = extract(3, r"with `(git add [^`]+)`")
+        base_anc_tpl = extract(3, r"`(git merge-base [^`]+)`")
+        merge_tree_tpl = extract(3, r"`(git merge-tree [^`]+)`")
+        step4_fetch_tpl = extract(4, r"`(git fetch [^`]+)`")
+        step4_base_tpl = extract(4, r"`(git merge-base [^`]+)`")
+        head_anc_tpl = extract(6, r"`(git merge-base [^`]+)`")
+        push_tpl = extract(6, r"`(git push [^`]+)`")
+
+        branch = "fix/example-issue7-widget"
+
+        for move_kind in ("merge", "rebase"):
+            with self.subTest(move_kind=move_kind):
+                with tempfile.TemporaryDirectory(prefix="issue queue fix ") as raw:
+                    root = Path(raw).resolve()
+                    remote = root / "remote.git"
+                    seed = root / "seed"
+                    clone = root / "repo clone"
+                    old_wt = root / "repo clone-wt/issue7"
+                    fix_wt = root / "repo clone-wt/issue7-fix1"
+
+                    run_git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+                    run_git(root, "clone", "-q", str(remote), str(seed))
+                    run_git(seed, "switch", "-q", "-c", "main")
+                    write_files(seed, {".gitignore": "build/\n*.log\n", "a": "1\n"})
+                    run_git(seed, "add", ".")
+                    run_git(seed, "commit", "-qm", "base")
+                    run_git(seed, "push", "-q", "origin", "main")
+
+                    run_git(root, "clone", "-q", str(remote), str(clone))
+                    run_git(clone, "worktree", "add", "-q", "-b", branch, str(old_wt), "origin/main")
+
+                    # Initial PR commit pushed from old_wt, then every kind of leftover work left there.
+                    write_files(old_wt, {"feature.txt": "v1\n"})
+                    run_git(old_wt, "add", "feature.txt")
+                    run_git(old_wt, "commit", "-qm", "feature")
+                    run_git(old_wt, "push", "-q", "origin", f"HEAD:{branch}")
+
+                    write_files(old_wt, {"u": "unpushed\n"})
+                    run_git(old_wt, "add", "u")
+                    run_git(old_wt, "commit", "-qm", "unpushed")
+                    write_files(old_wt, {
+                        "s": "staged\n",
+                        "a": "1\nunstaged edit\n",
+                        "new": "untracked\n",
+                        "build/o": "ignored dir file\n",
+                        "x.log": "ignored file\n",
+                    })
+                    run_git(old_wt, "add", "s")
+                    before = snapshot_worktree(old_wt)
+
+                    # Advance main once so GitHub's "Update branch" (merge or rebase) genuinely moves the PR branch,
+                    # then advance main again with files at every leftover path so step 2 merges them cleanly.
+                    write_files(seed, {"base1.txt": "from base before update\n"})
+                    run_git(seed, "add", "base1.txt")
+                    run_git(seed, "commit", "-qm", "base before pr update")
+                    run_git(seed, "push", "-q", "origin", "main")
+
+                    run_git(seed, "fetch", "-q", "origin")
+                    run_git(seed, "switch", "-q", "-c", "pr-work", f"origin/{branch}")
+                    if move_kind == "merge":
+                        run_git(seed, "merge", "-q", "--no-edit", "origin/main")
+                        run_git(seed, "push", "-q", "origin", f"HEAD:{branch}")
+                    else:
+                        run_git(seed, "rebase", "-q", "origin/main")
+                        run_git(seed, "push", "-q", "--force", "origin", f"HEAD:{branch}")
+
+                    run_git(seed, "switch", "-q", "main")
+                    write_files(seed, {
+                        "u": "from base\n",
+                        "s": "from base\n",
+                        "a": "from base\n",
+                        "new": "from base\n",
+                        "build/o": "from base\n",
+                        "x.log": "from base\n",
+                    })
+                    run_git(seed, "add", "-f", ".")
+                    run_git(seed, "commit", "-qm", "base adds colliding files")
+                    run_git(seed, "push", "-q", "origin", "main")
+
+                    head_sha = run_git(remote, "rev-parse", branch).stdout.strip()
+                    vals = {
+                        "<Clone>": clone,
+                        "<Worktree>": fix_wt,
+                        "<head branch>": branch,
+                        "<base branch>": "main",
+                        "<head SHA>": head_sha,
+                        "<files>": "feature.txt",
+                    }
+
+                    def exec_tpl(tpl, cwd, check=True):
+                        return subprocess.run(
+                            fill_argv(tpl, vals),
+                            cwd=cwd,
+                            env=CLEAN_GIT_ENV,
+                            check=check,
+                            capture_output=True,
+                            text=True,
+                        )
+
+                    # Step 1: fetch, verify head SHA, create fresh worktree.
+                    # Also verify worktree add -f recovers a missing-but-registered folder and refuses a non-empty one.
+                    run_git(clone, "worktree", "add", "-q", "--detach", str(fix_wt), "origin/main")
+                    shutil.rmtree(fix_wt)
+                    exec_tpl(fetch_tpl, root)
+                    self.assertEqual(exec_tpl(rev_parse_tpl, root).stdout.strip(), head_sha)
+                    exec_tpl(wt_add_tpl, root)
+                    self.assertEqual(run_git(fix_wt, "rev-parse", "HEAD").stdout.strip(), head_sha)
+
+                    existing_wt = root / "repo clone-wt/issue7-fix2"
+                    write_files(existing_wt, {"keep.txt": "do not overwrite\n"})
+                    refused_add = subprocess.run(
+                        fill_argv(wt_add_tpl, {**vals, "<Worktree>": existing_wt}),
+                        cwd=root,
+                        env=CLEAN_GIT_ENV,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(refused_add.returncode, 0)
+                    self.assertEqual((existing_wt / "keep.txt").read_text(encoding="utf-8"), "do not overwrite\n")
+
+                    # Also prove delegate_task's switch command lands on head_sha in a fresh worktree.
+                    dt_wt = root / "dt-wt"
+                    run_git(clone, "worktree", "add", "-q", "--detach", str(dt_wt), "origin/main")
+                    exec_tpl(switch_tpl, dt_wt)
+                    self.assertEqual(run_git(dt_wt, "rev-parse", "HEAD").stdout.strip(), head_sha)
+
+                    # Step 2: merge base cleanly in the fresh worktree.
+                    exec_tpl(merge_tpl, fix_wt)
+
+                    # Step 3: stage only changed files, leave build artifact out, verify post-merge checks.
+                    write_files(fix_wt, {"feature.txt": "v2\n", "stray.tmp": "from build\n"})
+                    exec_tpl(add_tpl, fix_wt)
+                    run_git(fix_wt, "commit", "-qm", "fix: update feature")
+                    committed = run_git(fix_wt, "show", "--name-only", "--format=", "HEAD").stdout.splitlines()
+                    self.assertEqual(committed, ["feature.txt"])
+                    exec_tpl(base_anc_tpl, fix_wt)
+                    exec_tpl(merge_tree_tpl, fix_wt)
+
+                    # Step 4: recompute base SHA so review/scan exclude base-only commits.
+                    exec_tpl(step4_fetch_tpl, fix_wt)
+                    new_base = exec_tpl(step4_base_tpl, fix_wt).stdout.strip()
+                    self.assertEqual(new_base, run_git(remote, "rev-parse", "main").stdout.strip())
+
+                    # Step 6: ancestor check and leased push succeed.
+                    exec_tpl(head_anc_tpl, fix_wt)
+                    exec_tpl(push_tpl, fix_wt)
+                    pushed_sha = run_git(fix_wt, "rev-parse", "HEAD").stdout.strip()
+                    self.assertEqual(run_git(remote, "rev-parse", branch).stdout.strip(), pushed_sha)
+
+                    # A branch that moved during the work gives a refused push and leaves remote unchanged.
+                    vals["<head SHA>"] = pushed_sha
+                    run_git(seed, "fetch", "-q", "origin")
+                    run_git(seed, "switch", "-q", "-C", "moved", f"origin/{branch}")
+                    write_files(seed, {"remote_only.txt": "concurrent edit\n"})
+                    run_git(seed, "add", "remote_only.txt")
+                    run_git(seed, "commit", "-qm", "moved during work")
+                    run_git(seed, "push", "-q", "origin", f"HEAD:{branch}")
+                    moved_sha = run_git(remote, "rev-parse", branch).stdout.strip()
+
+                    write_files(fix_wt, {"feature.txt": "v3\n"})
+                    exec_tpl(add_tpl, fix_wt)
+                    run_git(fix_wt, "commit", "-qm", "fix: second edit")
+                    refused = exec_tpl(push_tpl, fix_wt, check=False)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertEqual(run_git(remote, "rev-parse", branch).stdout.strip(), moved_sha)
+
+                    # Old worktree stayed identical byte for byte.
+                    self.assertEqual(snapshot_worktree(old_wt), before)
+
+    def test_first_run_worktree_add_and_second_run_folder_check_work_in_real_repos(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        brief = (SKILL / "references/child-brief.md").read_text(encoding="utf-8")
+
+        child_add = re.search(r"`(git -C <Clone> worktree add [^`]+)`", section(brief, "Do the issue")).group(1)
+        coord_add = re.search(r"`(git -C <clone> worktree add [^`]+)`", section(skill, "Under T3")).group(1)
+        folder_check = re.search(r"Worktree folders: `([^`]+)`", numbered_steps(section(skill, "Run the loop"))[2]).group(1)
+
+        with tempfile.TemporaryDirectory(prefix="issue queue paths ") as raw:
+            root = Path(raw).resolve()
+            clone = root / "target repo"
+            clone.mkdir()
+            run_git(clone, "init", "-q", "-b", "main")
+            write_files(clone, {"a.txt": "1\n"})
+            run_git(clone, "add", ".")
+            run_git(clone, "commit", "-qm", "init")
+            base_sha = run_git(clone, "rev-parse", "HEAD").stdout.strip()
+
+            # Both first-run worktree add commands recover when the folder was deleted by hand.
+            for label, tpl, wt, vals in (
+                (
+                    "child",
+                    child_add,
+                    root / "target repo-wt/issue7",
+                    {"<Clone>": clone, "<branch>": "fix/x-issue7-a", "<Worktree>": root / "target repo-wt/issue7", "<base SHA>": base_sha},
+                ),
+                (
+                    "coordinator",
+                    coord_add,
+                    root / "target repo-wt/issue8",
+                    {"<clone>": clone, "<N>": "8", "<base SHA>": base_sha},
+                ),
+            ):
+                with self.subTest(first_run=label):
+                    run_git(clone, "worktree", "add", "-q", "--detach", str(wt), base_sha)
+                    shutil.rmtree(wt)
+                    proc = subprocess.run(fill_argv(tpl, vals), cwd=root, env=CLEAN_GIT_ENV, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue(wt.is_dir())
+
+            # The second-run worktree folder check works in sh and bash without globs and matches only issue 7's paths.
+            cmd = folder_check.replace("<clone>", str(clone)).replace("<N>", "7")
+            wt_root = root / "target repo-wt"
+            shutil.rmtree(wt_root, ignore_errors=True)
+            (wt_root / "issue70").mkdir(parents=True)
+            (wt_root / "issue7-fix10").mkdir(parents=True)
+            for shell in ("/bin/sh", "bash"):
+                with self.subTest(shell=shell, case="none"):
+                    res = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=True)
+                    self.assertEqual(res.stdout, "")
+            for suffix in ("", "-fix1", "-fix2"):
+                target = wt_root / f"issue7{suffix}"
+                target.mkdir(parents=True)
+                for shell in ("/bin/sh", "bash"):
+                    with self.subTest(shell=shell, case=f"issue7{suffix}"):
+                        res = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=True)
+                        self.assertEqual(res.stdout.splitlines(), [str(target)])
+                target.rmdir()
 
     def test_loop_step_cross_references_point_to_the_right_steps(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
