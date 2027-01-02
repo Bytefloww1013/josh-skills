@@ -953,6 +953,12 @@ fn a_computed_endpoint_with_a_query_field_checks_rest_text() {
          -f owner=\"$OWNER\" -f id=\"$ID\"",
     ]);
 
+    // A call with no endpoint counts too, because `xargs` can add one.
+    desk.refuses(
+        "version `2.1.0`",
+        &["gh api -f query='{ a }' -f body='Fixed in 2.1.0'"],
+    );
+
     // The literal graphql endpoint keeps today's answer, including forms that enter Gate::api.
     desk.allows(&[
         "gh api graphql -f query='query { viewer { login } }' -f body='Fixed in 2.1.0'",
@@ -991,8 +997,40 @@ fn a_computed_endpoint_with_a_query_field_checks_rest_text() {
 }
 
 #[test]
+fn a_graphql_read_refused_as_a_rest_post_names_the_literal_endpoint() {
+    let desk = Desk::new();
+    let way_out = "write the endpoint as `graphql`, and name another server with `--hostname`";
+    let read = "-f query='query($title: String!) { search(query: $title, type: ISSUE, first: 1) { issueCount } }' \
+                -f title=\"$T\"";
+    desk.refuses(way_out, &[&format!("gh api \"$API/graphql\" {read}")]);
+    // Following the advice works.
+    desk.allows(&[
+        &format!("gh api graphql {read}"),
+        &format!("gh api graphql --hostname \"$HOST\" {read}"),
+    ]);
+    // A reason of the GraphQL check, and a call without a query, keep their text.
+    desk.refuses_matching(
+        &["2.1.0"],
+        &[way_out],
+        &[
+            "gh api \"$API/graphql\" -f query='mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { \
+             id } }'",
+            "gh api \"repos/$R/issues/3/comments\" -f body='Fixed in 2.1.0'",
+        ],
+    );
+}
+
+#[test]
 fn a_computed_endpoint_with_a_query_field_runs_graphql_first() {
     let desk = Desk::new();
+    desk.world.write(
+        "change.graphql",
+        "mutation { addComment(input: {subjectId: \"x\", body: \"in 2.1.0\"}) { id } }\n",
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &["gh api \"$ENDPOINT\" -F query=@'{H}/change.graphql'"],
+    );
 
     // A mutation that states a fact to repos/$R/issues keeps today's GraphQL refusal.
     desk.refuses_matching(

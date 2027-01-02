@@ -62,6 +62,10 @@ const UNSURE_API: &str = "a part of the call is computed by the shell and can ad
     `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each command \
     substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
 
+/// Names the way out for a GraphQL call that the gate also checks as a REST post.
+const ALSO_REST: &str = "the hook can't tell the endpoint, so it checks the call as a REST post too. For a GraphQL call, \
+    write the endpoint as `graphql`, and name another server with `--hostname`";
+
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
 
@@ -267,9 +271,13 @@ impl Gate<'_> {
                 .any(|field| field.text.starts_with("query="))
         };
         if !is_known && has_query() {
-            // A computed endpoint can be GraphQL or a REST path (even when it ends in `/graphql`), so run both checks.
+            // A computed or missing endpoint can be GraphQL or a REST path, even when it ends in `/graphql`. `graphql`
+            // reads the input file, so only the fields are left.
             self.graphql(at, command, call)?;
-            return self.rest(at, command, call);
+            return self.fields(at, command, call).map_err(|mut reasons| {
+                reasons.push(ALSO_REST.to_owned());
+                reasons
+            });
         }
         if is_graphql {
             return self.graphql(at, command, call);
@@ -285,6 +293,16 @@ impl Gate<'_> {
         if let Some(input) = &call.input {
             self.request(at, command, input)?;
         }
+        self.fields(at, command, call)
+    }
+
+    /// Checks the title and body fields of a REST call.
+    fn fields(
+        &self,
+        at: usize,
+        command: &SimpleCommand,
+        call: &GhApiCommand,
+    ) -> Result<(), Refused> {
         let mut title = "";
         let mut bodies = Vec::new();
         for field in &call.fields {
