@@ -2,6 +2,10 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.11.0
+
+- Add a test server rule to the shared brief rules. <!-- #304 -->
+
 ## 1.10.18
 
 - Say how to fix a refused gh api call. <!-- #302 -->
