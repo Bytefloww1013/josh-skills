@@ -513,22 +513,21 @@ class AssetTests(unittest.TestCase):
                 self.assertIn("exact command that reruns it", output)
 
     def test_every_brief_places_test_server_rule_before_write_rules(self):
-        boundary = "The rest of these rules cover files you write"
         for role, output in self.filled_delegate_briefs():
             with self.subTest(role=role):
-                self.assertIn(boundary, output)
-                before_write_rules = output.split(boundary, 1)[0]
-                paragraphs = [p for p in before_write_rules.split("\n\n") if re.search(r"test servers?", p, re.I)]
-                self.assertEqual(len(paragraphs), 1, f"{role} brief missing test server rule before write rules")
-                rule = paragraphs[0]
-                self.assertRegex(rule, r"(?i)\b(free|unused|own) port\b")
-                self.assertRegex(rule, r"(?i)\b(not|never)\b[^.\n]*\bdefault\b")
-                self.assertRegex(rule, r"(?i)\bbefore\b[^.\n]*\b(changes data|write)\b")
-                self.assertRegex(rule, r"(?i)\b(pid|process id)\b")
-                self.assertRegex(rule, r"(?i)\bworking directory\b")
-                self.assertRegex(rule, r"(?i)\b(never|don't|do not) reuse\b")
-                self.assertRegex(rule, r"(?i)\banother\b[^.\n]*\bport\b")
-                self.assertRegex(rule, r"(?i)\bstop\b[^.\n]*\bserver\b")
+                found = re.findall(r"^\*\*Test servers\.\*\* (.+)$", output, re.M)
+                self.assertEqual(len(found), 1)
+                # A role that changes no file may skip every rule after this line.
+                self.assertLess(output.index(found[0]), output.index("The rest of these rules cover files you write."))
+                # Whole phrases, because single words such as "reuse" survive an edit that reverses the rule.
+                for phrase in (
+                    "If you need a test server, start your own on a free port, not the project's default.",
+                    "Never reuse a server that you didn't start, unless this brief names it: it may belong to another agent.",
+                    "Before the first request that changes data, confirm by PID or working directory that the process listening on that port is yours.",
+                    "If it isn't, or the port is taken, start your server on another free port and confirm again.",
+                    "Stop your server, and only yours, when you finish.",
+                ):
+                    self.assertIn(phrase, found[0])
 
     def test_report_summary_block_is_required_capped_and_printed(self):
         check = ["/bin/sh", self.resolver, "byte-stack", "check-report"]
