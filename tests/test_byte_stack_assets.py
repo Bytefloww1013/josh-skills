@@ -472,6 +472,65 @@ class AssetTests(unittest.TestCase):
             self.assertIn(name, output)
         self.assertNotIn("{{", output.split("## Report", 1)[0])
 
+    def test_bundled_implementor_brief_checks_the_reviewers_unhappy_paths(self):
+        reviewer = (SKILLS / "bmode/references/briefs/reviewer.md").read_text(encoding="utf-8")
+        reviewer_rules = reviewer.split("## Reviewer rules", 1)[1].split("\n## ", 1)[0]
+        match = re.search(r";\s*([^;]+?\bpaths);", reviewer_rules)
+        self.assertIsNotNone(match, "reviewer brief lost its unhappy-paths list")
+        paths_phrase = match.group(1)
+        words = [w for w in re.split(r"(?:,\s*|\s+)and\s+|,\s*", paths_phrase.removesuffix(" paths")) if w]
+        self.assertEqual(words, ["error", "empty", "retry", "concurrent"])
+
+        run_dir = self.temp / "impl-run"
+        run_dir.mkdir()
+        data = self.temp / "implementor.json"
+        data.write_text(json.dumps({
+            "TASK_ID": "fixture",
+            "RUN_DIR": str(run_dir),
+            "BRANCH": "feature/fixture",
+            "BASE_SHA": "0123456789abcdef",
+            "EXPECTED_HEAD": "0123456789abcdef",
+            "PLAYBOOK": "feature.md",
+            "ISSUE_NUMBER": "1",
+            "DOOR": "two-way door",
+            "PLAN_PATH": "none: the spec below is the plan",
+            "SPEC": "fixture",
+            "OWNED_FILES": "tests",
+            "EXTRA_CONSTRAINTS": "none",
+        }))
+        output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", "implementor",
+                                   "--values", data], self.nested)
+        self.assertNotIn("{{", output)
+
+        body, report = output.split("\n## Report\n", 1)
+        rules = body.split("## Implementor rules", 1)[1].split("\n## ", 1)[0]
+        rule_lines = [line for line in rules.splitlines() if line[:1].isdigit()]
+        self.assertEqual([int(line.split(".", 1)[0]) for line in rule_lines], list(range(1, len(rule_lines) + 1)))
+        unhappy = next((line for line in rule_lines if "**Try the unhappy paths.**" in line), "")
+        # Whole phrases, because single words such as `DONE` survive an edit that reverses the rule.
+        for phrase in (
+            f"Before you report `DONE`, run the {paths_phrase} of each behavior you changed.",
+            "Fix a failure that your change caused or the spec covers, and list any other under Blockers and risks.",
+            "For each behavior, record every one of the four in the Checks table",
+            "the case and its result, why that path can't happen, or why you couldn't run it here",
+            "When the design rules a state out, leave the code alone.",
+            "If no behavior changed, say so in one line.",
+        ):
+            self.assertIn(phrase, unhappy)
+
+        checks = report.split("## 5. Checks", 1)[1].split("\n## ", 1)[0]
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                for line in checks.splitlines() if line.startswith("|")]
+        matching = [row for row in rows if row and row[0].lower() == paths_phrase.lower()]
+        self.assertEqual(len(matching), 1, f"expected one Checks row for {paths_phrase!r}, got {rows}")
+        self.assertEqual(len(matching[0]), 4)
+        self.assertEqual(matching[0][-1], "each case and its result, why it can't happen, or why you couldn't run it here")
+
+        # The rule sends other failures to this section, so a `DONE` report needs a place for them.
+        blockers = report.split("## 7. Blockers and risks", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("<for DONE: each failure you left alone, the command that shows it, and why your change didn't cause it>",
+                      blockers)
+
     def test_bundled_briefs_use_language_neutral_examples(self):
         briefs = sorted((SKILLS / "bmode/references/briefs").rglob("*.md"))
         self.assertTrue(briefs)
@@ -531,21 +590,52 @@ class AssetTests(unittest.TestCase):
         investigation = (SKILLS / "bmode/playbooks/investigation.md").read_text(encoding="utf-8").split("---\n", 2)[2]
         self.assertIn("Before you report a number that you measured, or a count from a text search, apply `principle-explain-the-number`.", investigation)
 
+    def filled_delegate_briefs(self):
+        common = {"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "EXTRA_CONSTRAINTS": "none"}
+        roles = (
+            ("implementor", {"BRANCH": "fix/fixture", "BASE_SHA": "base", "PLAYBOOK": "bug-fix.md",
+                             "ISSUE_NUMBER": "1", "DOOR": "two-way door", "PLAN_PATH": "none",
+                             "SPEC": "fixture", "OWNED_FILES": "tests"}),
+            ("reviewer", {"REPO_ROOT": str(self.repo), "BASE": "base", "HEAD": "head", "GOAL": "goal", "ISSUE": "none"}),
+            ("scout", {"REPO_ROOT": str(self.repo), "QUESTIONS": "1. one", "CONSUMER": "reviewer", "START_AREAS": "unknown"}),
+        )
+        for role, values in roles:
+            data = self.temp / f"{role}.json"
+            data.write_text(json.dumps({**common, **values}))
+            output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", role,
+                                       "--values", data], self.nested)
+            yield role, output
+
     def test_every_brief_tells_delegates_to_write_rerunnable_probes(self):
         rule = "takes the checkout path as its first argument"
-        common = {"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "REPO_ROOT": str(self.repo), "EXTRA_CONSTRAINTS": "none"}
-        for role, values in (
-            ("reviewer", {"BASE": "base", "HEAD": "head", "GOAL": "goal", "ISSUE": "none"}),
-            ("scout", {"QUESTIONS": "1. one", "CONSUMER": "reviewer", "START_AREAS": "unknown"}),
-        ):
+        for role, output in self.filled_delegate_briefs():
             with self.subTest(role=role):
-                data = self.temp / f"{role}.json"
-                data.write_text(json.dumps({**common, **values}))
-                output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", role,
-                                           "--values", data], self.nested)
                 self.assertIn(rule, output)
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
+
+    def test_every_brief_places_test_server_rule_before_write_rules(self):
+        for role, output in self.filled_delegate_briefs():
+            with self.subTest(role=role):
+                self.assertEqual(output.count("**Test servers.**"), 1)
+                # A role that changes no file may skip every rule after this line, so the server rule comes before it.
+                rule = output.split("**Test servers.**", 1)[1].split("The rest of these rules cover files you write.")
+                self.assertEqual(len(rule), 2)
+                # Whole lines, because single words such as "never" survive an edit that reverses the rule.
+                self.assertEqual([line for line in rule[0].strip().splitlines() if line], [
+                    "If you need a test server, use the one that this brief names, or start your own. Never use any other: "
+                    "it may belong to another agent. For your own server:",
+                    "1. Start it on a free port, not the project's default. Record the PID or container ID that the start "
+                    "itself gives you, never one that you looked up by port or name.",
+                    "2. Before the first request, confirm that every listener on that port is that process, a descendant of "
+                    "it, or that container. A matching working directory isn't proof, because another agent may work in the "
+                    "same checkout.",
+                    "3. If the port is taken or a listener isn't yours, stop the server you just started and start it again "
+                    "on another free port. If you can't confirm that every listener is yours, or the project can't run on "
+                    "another port, send no request and report the gap.",
+                    "4. When you finish, stop every server you started, with its child processes, and no other. Then confirm "
+                    "that none of them still listens.",
+                ])
 
     def test_report_summary_block_is_required_capped_and_printed(self):
         check = ["/bin/sh", self.resolver, "byte-stack", "check-report"]

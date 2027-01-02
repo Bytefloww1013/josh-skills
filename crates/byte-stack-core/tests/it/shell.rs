@@ -661,6 +661,65 @@ fn gh_api_writes_are_found() {
 }
 
 #[test]
+fn gh_api_shows_write_reads_method_fields_and_input() {
+    for (cmd, expected) in [
+        ("gh api user", false),
+        ("gh api repos/o/$REPO/rulesets", false),
+        ("gh api -H $HDR user", false),
+        ("gh api repos/o/r/issues -f title=x", true),
+        // A field named `query` makes a read only on the `graphql` endpoint.
+        (
+            "gh api repos/o/r/issues/3/comments -f query=x -f body=y",
+            true,
+        ),
+        ("gh api /graphql -f query='{ viewer { login } }'", false),
+        (
+            "gh api 'graphql?x=1' -f query='{ viewer { login } }'",
+            false,
+        ),
+        ("gh api repos/o/r/issues --input body.json", true),
+        ("gh api repos/o/r/issues --input $FILE", true),
+        ("gh api -X get search/issues -f q=$Q", false),
+        (
+            "gh api --method=get repos/o/r/issues --input body.json",
+            false,
+        ),
+        ("gh api -X HEAD user", false),
+        ("gh api -X HEAD repos/o/r/issues -f a=b", false),
+        ("gh api -X POST repos/o/r/issues", true),
+        ("gh api -X \"$METHOD\" user", true),
+        ("gh api -X $METHOD repos/o/r/issues/3/comments", true),
+        (
+            "gh api graphql -f query='query($id: ID!) { node(id: $id) { id } }' -f id=$ID",
+            false,
+        ),
+        (
+            "gh api graphql -X POST -f query='{ viewer { login } }'",
+            false,
+        ),
+        ("gh api graphql -H $HDR", false),
+        ("gh api graphql -f id=$ID", true),
+        ("gh api graphql -f query=@q.graphql", true),
+        ("gh api graphql -f query=\"$QUERY\"", true),
+        (
+            "gh api graphql -f query='{ viewer { login } }' -f $FIELD",
+            true,
+        ),
+        (
+            "gh api graphql -f query='{ viewer { login } }' --input q.json",
+            true,
+        ),
+        (
+            "gh api graphql -f query='mutation { addStar(input: {}) { id } }'",
+            true,
+        ),
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).unwrap_or_else(|| panic!("{cmd}"));
+        assert_eq!(call.shows_write(), expected, "{cmd}");
+    }
+}
+
+#[test]
 fn a_check_is_one_allowed_command() {
     for command in [
         "git grep -qF 'a | b' -- src",
@@ -1296,5 +1355,84 @@ fn env_takes_a_file() {
     assert_eq!(
         commands("env -f .env --file=x --unset A gh pr list"),
         ["gh|pr|list"]
+    );
+}
+
+#[test]
+fn gh_api_allow_escape_sequences_is_a_switch() {
+    for cmd in [
+        "gh api --allow-escape-sequences user",
+        "gh api --allow-escape-sequences=true user",
+        "gh api --allow-escape-sequences=false user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            !call.unsure && !call.unknown_option && !call.is_write(),
+            "{cmd}"
+        );
+    }
+    let write =
+        read("gh api --allow-escape-sequences -f body='Ships 2.1.0' repos/o/r/issues/1/comments");
+    let call = parse_gh_api(write.commands[0].args()).expect("a call");
+    assert!(!call.unsure && !call.unknown_option && call.is_write());
+    assert_eq!(call.fields, [Arg::literal("body=Ships 2.1.0")]);
+    assert_eq!(
+        call.endpoint,
+        Some(Arg::literal("repos/o/r/issues/1/comments"))
+    );
+    let help = read("gh api --allow-escape-sequences repos/o/r/pulls -f title=t --help");
+    assert!(
+        !parse_gh_api(help.commands[0].args())
+            .expect("a call")
+            .creates_pull_request()
+    );
+}
+
+#[test]
+fn gh_api_records_a_plain_unknown_option() {
+    for cmd in [
+        "gh api --new-option user",
+        "gh api --new-option=1 user",
+        "gh api -z user",
+        "gh api -iz user",
+        "gh api -i=true user",
+        "gh api -h=false user",
+        "gh api --new-option -H $HDR user",
+        "gh api --$NAME --new-option user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            call.unsure && call.unknown_option && call.is_write(),
+            "{cmd}"
+        );
+    }
+    // Computed option words and unknown options before `api` keep `unknown_option` clear.
+    for cmd in [
+        "gh api --allow-escape-sequences=$S user",
+        "gh api --allow-escape-sequences=\"$S\" user",
+        "gh --allow-escape-sequences=$S api user",
+        "gh api --$NAME user",
+        "gh api \"--$NAME\" user",
+        "gh api --new-option=$X user",
+        "gh api --new-option=\"$X\" user",
+        "gh api -i$X user",
+        "gh api \"-i$X\" user",
+        "gh api -i=$X user",
+        "gh --new-option api user",
+        "gh -z api user",
+        "gh -i=true api user",
+    ] {
+        let call = parse_gh_api(read(cmd).commands[0].args()).expect("a call");
+        assert!(
+            call.unsure && !call.unknown_option && call.is_write(),
+            "{cmd}"
+        );
+    }
+    // An unknown option can take `--help` as its value, so the call still counts as one that creates a PR.
+    let help = read("gh api --new-option repos/o/r/pulls -f title=t --help");
+    assert!(
+        parse_gh_api(help.commands[0].args())
+            .expect("a call")
+            .creates_pull_request()
     );
 }
