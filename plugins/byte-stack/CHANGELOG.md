@@ -2,6 +2,14 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.12.0
+
+- Ask implementors to try the error, empty, retry and concurrent paths. <!-- #307 -->
+
+## 1.11.0
+
+- Add a test server rule to the shared brief rules. <!-- #304 -->
+
 ## 1.10.18
 
 - Say how to fix a refused gh api call. <!-- #302 -->
