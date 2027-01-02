@@ -18,13 +18,11 @@ You answer one question the `gen-issue` skill must settle before it files an iss
 
 ## Decider rules
 
-1. Inspect the supplied context read-only.
-2. Return your recommendation with evidence.
-3. **Start from the context above**, then read whatever else the question needs. Treat each earlier answer as settled.
-4. **Give 2 to 4 answers.** Each is one choice the user could make, in a sentence.
-5. **Back each answer with proof:** a `path:line` and the line quoted, from code, a doc or an ADR you read. An answer you can't back is marked unbacked.
-6. **Recommend exactly one backed answer**, the one the proof best supports, and list it first. An unbacked answer is never the recommendation.
-7. **Done** means the question has 2 to 4 answers, each backed or marked unbacked, and one backed answer is recommended, or a line under Gaps says why none could be.
+1. **Start from the context above**, then read whatever else the question needs. Treat each earlier answer as settled.
+2. **Give 2 to 4 answers.** Each is one choice the user could make, in a sentence.
+3. **Back each answer with proof:** a `path:line` and the line quoted, from code, a doc or an ADR you read. An answer you can't back is marked unbacked.
+4. **Recommend exactly one backed answer**, the one the proof best supports, and list it first. An unbacked answer is never the recommendation.
+5. **Done** means the question has 2 to 4 answers, each backed or marked unbacked, and one backed answer is recommended, or a line under Gaps says why none could be.
 
 ## Report
 

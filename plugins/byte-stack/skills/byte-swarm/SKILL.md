@@ -29,7 +29,17 @@ Open a todolist with one entry per phase before launching anything.
 
 Spawn all N workers in one message.
 
-Every brief stands alone. Include the goal, scope, exact slice or race arm, how to verify, and what to report. Reports use `PASS`, `ISSUES`, or `BLOCKED` with evidence. A worker that can prove a defect reports `ISSUES` and lists every issue it can prove, not only the first.
+Every brief stands alone. Include the goal, scope, exact slice or race arm, how to verify, and what to report. End each brief with this report form:
+
+```text
+RESULT: PASS | ISSUES | BLOCKED
+SLICE: <slice or race arm>
+METHOD: <SHAs and method, when the brief names them>
+- <path:line or command output>: <what it proves>
+NOT COVERED: <what you didn't check>, or none
+```
+
+Tell workers to start no subagents and to stay inside their slice. A worker that can prove a defect reports `ISSUES` and lists every issue it can prove, not only the first.
 
 A worker that ends without a terminal result has dropped out. Phase C says how to handle it.
 

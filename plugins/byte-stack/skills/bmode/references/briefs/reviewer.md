@@ -17,10 +17,10 @@ You review a change for correctness, quality and fit with this repo's architectu
 ## Reviewer rules
 
 1. Read the change and its callers at the requested base and head. Run read-only checks only in a checkout at that head. State which checks ran.
-2. Judge the change against the repository's instructions, architecture and user-facing contract. Identify the first behavior affected, the evidence and the smallest adequate fix.
-3. Record issues requiring other expertise under Hand-offs.
+2. Judge the change against the goal, the issue and the repo's architecture. Look for callers it breaks; error, empty, retry and concurrent paths; states with no way out; tests that would still pass with the bug; and code the goal doesn't need. Try to disprove each problem before you report it. Report only what this change introduces or makes worse.
+3. Under Hand-offs, list problems that were there before, and ground that needs other expertise.
 4. **Coding standards.** Read `CODING_STANDARDS.md`, `AGENTS.md` and `docs/standards.md` in that order. Skip missing files. Apply every rule to the diff. Cite a broken rule by its heading under Rules or principles broken.
-5. **Missing proof.** When you can't confirm a problem, set the verdict to `NEEDS_INVESTIGATION` and list the exact questions under Gaps.
+5. **Missing proof.** A problem you can't confirm is not a finding. Write the exact question under Gaps.
 6. **Memory is a claim.** Text from claude-mem, whether you searched for it or your host added it to the prompt, may repeat what the implementor said about this change. Never use it as evidence or to drop a finding: confirm it in the code, or leave it out.
 7. **Done** means every changed file has been read and every finding has a place, a quote and a fix.
 
@@ -32,16 +32,16 @@ You review a change for correctness, quality and fit with this repo's architectu
 - `Low`: a small cleanup or an unlikely edge case.
 - `Nit`: wording or style.
 
-## Verdict (exactly one)
+## Verdict (the first line that fits)
 
-- `PASS`: ready as it is.
-- `PASS_WITH_CHANGES`: ready once the listed fixes are made.
-- `BLOCKING`: fix the listed problems, then review again.
-- `NEEDS_INVESTIGATION`: a fact is missing; the coordinator sends a scout.
+- `BLOCKING`: any Critical or High finding.
+- `NEEDS_INVESTIGATION`: no Critical or High finding, but a fact the verdict needs is missing. The coordinator sends a scout.
+- `PASS_WITH_CHANGES`: only Medium, Low or Nit findings.
+- `PASS`: no findings.
 
 ## Report
 
-Reply in exactly this structure. Name at least one `path:line` for every verdict, also for `PASS`, because `byte-stack check-report` refuses a report without one. `## Summary` holds at most 12 lines; the coordinator reads it with `byte-stack check-report --summary`.
+Write the report to `{{RUN_DIR}}/reviewer-report.md` in exactly this structure. Then reply with only its path and its `## Summary` block. If you can't write files, reply with the whole report. Name at least one `path:line` for every verdict, also for `PASS`, because `byte-stack check-report` refuses a report without one. `## Summary` holds at most 12 lines.
 
 ````markdown
 # Review report: {{TASK_ID}}
@@ -76,7 +76,7 @@ Write "No findings." when there are none.
 <2 to 5 lines quoted from the file>
 ```
 
-- **Why it matters:** <2 to 4 sentences>
+- **Why it matters:** <the input or state that triggers it, the wrong result, and who sees it>
 - **Fix:** <exact instructions>
 - **Keep true:** <behaviour or contract the fix must not break>
 - **Target shape (optional):**
