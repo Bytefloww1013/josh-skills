@@ -85,6 +85,9 @@ class CheckReportCommandTests(unittest.TestCase):
                 report.write_text(text, encoding="utf-8")
                 result = subprocess.run(shlex.split(filled), capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            report.unlink()
+            self.assertEqual(subprocess.run(shlex.split(filled), capture_output=True).returncode, 2)
+        self.assertIn("Go on to step 3 only when the check exits 0.", skill)
 
 
 class ReadingScopeTests(unittest.TestCase):
@@ -97,8 +100,8 @@ class ReadingScopeTests(unittest.TestCase):
     def test_the_architect_files_give_each_reviewer_the_brief(self):
         for path in sorted(ARCHITECT.rglob("*.md")):
             for sentence in re.split(r"(?<=\.)\s+|\n", read(path)):
-                if re.search(r"(?i)\breviewers?\b.*\bonly\b|no other context", sentence):
-                    self.assertIn("`brief.md`", sentence, path.name)
+                if re.search(r"(?i)\breviewers?\b.{0,12}\b(?:read|see|get)s? only\b|\breviewers? only:|no other context", sentence):
+                    self.assertRegex(sentence, r"plan(?: file)?(?:,| and) `brief\.md`|`brief\.md` and (?:the|your) plan", path.name)
         re_review = re.search(r".*\*\*Re-review.*", read(ARCHITECT / "references/review-and-pick.md")).group()
         self.assertIn("`brief.md`", re_review)
         reported = re.findall(r"- The paths to `final-plan\.md`.*", read(ARCHITECT / "SKILL.md"))
