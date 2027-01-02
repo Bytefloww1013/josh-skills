@@ -3,6 +3,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -487,21 +488,47 @@ class AssetTests(unittest.TestCase):
         self.assertIn("reuse its worktree", text)
         self.assertIn("new checkout", text)
 
+    def filled_delegate_briefs(self):
+        common = {"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "EXTRA_CONSTRAINTS": "none"}
+        roles = (
+            ("implementor", {"BRANCH": "fix/fixture", "BASE_SHA": "base", "PLAYBOOK": "bug-fix.md",
+                             "ISSUE_NUMBER": "1", "DOOR": "two-way door", "PLAN_PATH": "none",
+                             "SPEC": "fixture", "OWNED_FILES": "tests"}),
+            ("reviewer", {"REPO_ROOT": str(self.repo), "BASE": "base", "HEAD": "head", "GOAL": "goal", "ISSUE": "none"}),
+            ("scout", {"REPO_ROOT": str(self.repo), "QUESTIONS": "1. one", "CONSUMER": "reviewer", "START_AREAS": "unknown"}),
+        )
+        for role, values in roles:
+            data = self.temp / f"{role}.json"
+            data.write_text(json.dumps({**common, **values}))
+            output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", role,
+                                       "--values", data], self.nested)
+            yield role, output
+
     def test_every_brief_tells_delegates_to_write_rerunnable_probes(self):
         rule = "takes the checkout path as its first argument"
-        common = {"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "REPO_ROOT": str(self.repo), "EXTRA_CONSTRAINTS": "none"}
-        for role, values in (
-            ("reviewer", {"BASE": "base", "HEAD": "head", "GOAL": "goal", "ISSUE": "none"}),
-            ("scout", {"QUESTIONS": "1. one", "CONSUMER": "reviewer", "START_AREAS": "unknown"}),
-        ):
+        for role, output in self.filled_delegate_briefs():
             with self.subTest(role=role):
-                data = self.temp / f"{role}.json"
-                data.write_text(json.dumps({**common, **values}))
-                output = self.run_command(["/bin/sh", self.resolver, "byte-stack", "fill-brief", role,
-                                           "--values", data], self.nested)
                 self.assertIn(rule, output)
                 self.assertIn(str(self.temp), output.split(rule, 1)[1].split("\n", 1)[0])
                 self.assertIn("exact command that reruns it", output)
+
+    def test_every_brief_places_test_server_rule_before_write_rules(self):
+        boundary = "The rest of these rules cover files you write"
+        for role, output in self.filled_delegate_briefs():
+            with self.subTest(role=role):
+                self.assertIn(boundary, output)
+                before_write_rules = output.split(boundary, 1)[0]
+                paragraphs = [p for p in before_write_rules.split("\n\n") if re.search(r"test servers?", p, re.I)]
+                self.assertEqual(len(paragraphs), 1, f"{role} brief missing test server rule before write rules")
+                rule = paragraphs[0]
+                self.assertRegex(rule, r"(?i)\b(free|unused|own) port\b")
+                self.assertRegex(rule, r"(?i)\b(not|never)\b[^.\n]*\bdefault\b")
+                self.assertRegex(rule, r"(?i)\bbefore\b[^.\n]*\b(changes data|write)\b")
+                self.assertRegex(rule, r"(?i)\b(pid|process id)\b")
+                self.assertRegex(rule, r"(?i)\bworking directory\b")
+                self.assertRegex(rule, r"(?i)\b(never|don't|do not) reuse\b")
+                self.assertRegex(rule, r"(?i)\banother\b[^.\n]*\bport\b")
+                self.assertRegex(rule, r"(?i)\bstop\b[^.\n]*\bserver\b")
 
     def test_report_summary_block_is_required_capped_and_printed(self):
         check = ["/bin/sh", self.resolver, "byte-stack", "check-report"]
