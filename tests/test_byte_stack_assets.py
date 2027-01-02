@@ -521,11 +521,13 @@ class AssetTests(unittest.TestCase):
                 self.assertLess(output.index(found[0]), output.index("The rest of these rules cover files you write."))
                 # Whole phrases, because single words such as "reuse" survive an edit that reverses the rule.
                 for phrase in (
-                    "If you need a test server, start your own on a free port, not the project's default.",
-                    "Never reuse a server that you didn't start, unless this brief names it: it may belong to another agent.",
-                    "Before the first request that changes data, confirm by PID or working directory that the process listening on that port is yours.",
-                    "If it isn't, or the port is taken, start your server on another free port and confirm again.",
-                    "Stop your server, and only yours, when you finish.",
+                    "If you need a test server and this brief names none, start your own on a free port, not the project's default, and record its PID or container ID.",
+                    "Unless this brief names it, never use a server that you didn't start: it may belong to another agent.",
+                    "Before the first request to your own server, confirm that the listener on the port you call is that process, a descendant of it, or that container.",
+                    "A matching working directory isn't proof, because another agent may work in the same checkout.",
+                    "If the port is taken or the listener isn't yours, stop any server you started and start again on another free port.",
+                    "If you can't confirm that the listener is yours, or the project can't run on another port, send no request that changes data and report the gap.",
+                    "When you finish, stop every server you started, and no other.",
                 ):
                     self.assertIn(phrase, found[0])
 
