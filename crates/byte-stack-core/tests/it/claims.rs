@@ -686,12 +686,18 @@ fn a_passed_check_counts_for_later_readings_in_the_same_folder() {
     let (checker, mock) = mocked(&[0; 20]);
     let mut passed = PassedChecks::new();
 
-    reading(&checker, &repo_a, "", FOUND, &mut passed).unwrap();
-    reading(&checker, &repo_a, "", FOUND, &mut passed).unwrap();
-    assert_eq!(grep_count(&mock.calls()), 1);
+    // Unlike a search, this CHECK has the same arguments in each folder.
+    let claims = "CLAIM a 1.0.210 || CHECK git cat-file -e HEAD:Cargo.toml\n";
+    reading(&checker, &repo_a, "", claims, &mut passed).unwrap();
+    reading(&checker, &repo_a, "", claims, &mut passed).unwrap();
+    assert_eq!(mock.calls().len(), 5);
 
-    reading(&checker, &repo_b, "", FOUND, &mut passed).unwrap();
-    assert_eq!(grep_count(&mock.calls()), 2);
+    // The same body file, checked from another folder, runs its CHECK again.
+    let body = repo_a.path().join("note.md");
+    checker
+        .check_body_file(&body, "", repo_b.path(), &mut passed)
+        .unwrap();
+    assert_eq!(mock.calls().len(), 8);
 }
 
 #[test]
