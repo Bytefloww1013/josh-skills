@@ -160,6 +160,14 @@ fn a_pull_request_with_words_before_the_command_gets_the_reminder() {
     ] {
         assert!(!world.claude_reminds(command), "{command}");
     }
+
+    // Past the reading limit, remind only when a word can open a PR (`create`, `new` or `api`).
+    let over_limit = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(world.claude_reminds(&format!("gh {over_limit} pr create --title T --body b")));
+    assert!(!world.claude_reminds(&format!("gh {over_limit} pr list")));
 }
 
 #[test]
@@ -189,6 +197,7 @@ fn disagreeing_bases_across_readings_count_as_unknown() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "docs"]);
     git(&["update-ref", "refs/remotes/origin/same-code", "same-code"]);
+    git(&["update-ref", "refs/remotes/origin/main", "main"]);
     git(&[
         "symbolic-ref",
         "refs/remotes/origin/HEAD",
@@ -207,7 +216,16 @@ fn disagreeing_bases_across_readings_count_as_unknown() {
     // Against `same-code`, the branch is docs-only; against `main`, it changes `src.rs`.
     assert!(!reminds("gh --base same-code --title T pr create --body b"));
     assert!(reminds("gh --base main --title T pr create --body b"));
-    // Today's reading drops `--base=main` (sees Default -> `same-code`, docs-only), while the
-    // command-first reading sees `main`; the two bases disagree, so the hook treats the base as unknown and reminds.
+    // Today's reading sees Default (`same-code`, docs-only), while command-first sees `main`.
     assert!(reminds("gh --base=main pr create --title T --body b"));
+
+    // With `main` as default, today's reading sees Default (`main`), while command-first sees
+    // `same-code` (docs-only). Disagreeing bases still count as unknown rather than last-one-wins.
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    assert!(!reminds("gh --base same-code --title T pr create --body b"));
+    assert!(reminds("gh --base=same-code pr create --title T --body b"));
 }

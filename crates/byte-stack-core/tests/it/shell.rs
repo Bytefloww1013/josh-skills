@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use byte_stack_core::shell::{
-    Arg, ArgKind, GhReadings, Input, MAX_GH_READINGS, ShellAnalysis, ShellContext, ShellIssue,
-    SimpleCommand, check_argv, gh_readings, mutated_paths, parse_gh_api, parse_gh_post,
-    parse_simple_commands, pipelines, sed_written_text, tokenize,
+    Arg, ArgKind, Input, MAX_GH_READINGS, ShellAnalysis, ShellContext, ShellIssue, SimpleCommand,
+    check_argv, gh_readings, mutated_paths, parse_gh_api, parse_gh_post, parse_simple_commands,
+    pipelines, sed_written_text, tokenize,
 };
 
 use crate::cpu::CpuClock;
@@ -1456,7 +1456,7 @@ fn reading_texts(cmd: &str) -> Vec<String> {
 
 #[test]
 fn gh_readings_moves_the_command_first_without_dropping_today() {
-    // Already command-first calls borrow the slice with no allocation.
+    // Already command-first calls and non-parsed commands yield only the original slice.
     for cmd in [
         "gh",
         "gh pr",
@@ -1465,12 +1465,13 @@ fn gh_readings_moves_the_command_first_without_dropping_today() {
         "gh --help",
         "gh \"$@\"",
         "gh -- issue comment 1",
+        "gh auth --help",
     ] {
         let analysis = read(cmd);
-        assert!(
-            matches!(gh_readings(analysis.commands[0].args()), GhReadings::One(_)),
-            "{cmd}"
-        );
+        let args = analysis.commands[0].args();
+        let readings = gh_readings(args);
+        assert!(!readings.is_too_many(), "{cmd}");
+        assert_eq!(readings.iter().collect::<Vec<_>>(), vec![args], "{cmd}");
     }
 
     // The five calls under Why, plus `--body=` and `-b` variants, yield today's reading first and command-first next.
@@ -1561,6 +1562,22 @@ fn gh_readings_handles_empty_values_flags_and_computed_words() {
             "gh --repo=\"$R\" issue comment 1",
             "issue|comment|--repo=$R|1",
         ),
+        (
+            "gh --body=$X x issue comment 1",
+            "issue|comment|--body=$X|x|1",
+        ),
+        (
+            "gh -cb --version pr 1 review --body x",
+            "pr|review|-cb|--version|1|--body|x",
+        ),
+        (
+            "gh -cb \"$X\" pr 1 review --body x",
+            "pr|review|-cb|$X|1|--body|x",
+        ),
+        (
+            "gh -cb --version -c review pr 1 --body x",
+            "pr|review|-cb|--version|-c|1|--body|x",
+        ),
     ] {
         let got = reading_texts(cmd);
         assert!(
@@ -1590,25 +1607,62 @@ fn gh_readings_handles_empty_values_flags_and_computed_words() {
 #[test]
 fn gh_readings_bounds_branching_and_runs_in_linear_time() {
     let clock = CpuClock::start();
-    // 8 alternating `$A w` pairs give 28 command-first readings (<= MAX_GH_READINGS); 9 give 36 (> MAX_GH_READINGS).
-    const { assert!(28 <= MAX_GH_READINGS && 36 > MAX_GH_READINGS) };
-    let make_pairs = |n: usize, word: &str| {
-        let pairs = (1..=n)
-            .map(|i| format!("$A{i} {word}{i}"))
+    // Plain words that are no parsed `gh` command do not count toward the limit.
+    let non_commands = (1..=9)
+        .map(|i| format!("$A{i} w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let non_commands = read(&format!("gh {non_commands}"));
+    let readings = gh_readings(non_commands.commands[0].args());
+    assert!(!readings.is_too_many());
+    assert_eq!(readings.iter().count(), 1);
+
+    let helm_like = (1..=9)
+        .map(|i| format!("--set key{i} \"$V{i}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let helm_like = read(&format!("\"$BIN\" {helm_like} deploy"));
+    let readings = gh_readings(helm_like.commands[0].args());
+    assert!(!readings.is_too_many());
+    assert_eq!(readings.iter().count(), 1);
+
+    // 5 repeated `$A issue $B comment` groups give 25 command-first readings (<= MAX_GH_READINGS);
+    // 6 give 36 (> MAX_GH_READINGS).
+    const { assert!(25 <= MAX_GH_READINGS && 36 > MAX_GH_READINGS) };
+    let make_posts = |n: usize| {
+        let groups = (1..=n)
+            .map(|i| format!("$A{i} issue $B{i} comment"))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("gh {pairs}")
+        format!("gh {groups}")
     };
-    let at_limit = read(&make_pairs(8, "w"));
+    let at_limit = read(&make_posts(5));
     let readings = gh_readings(at_limit.commands[0].args());
     assert!(!readings.is_too_many());
-    assert_eq!(readings.iter().count(), 1 + 28);
+    assert_eq!(readings.iter().count(), 1 + 25);
 
-    let over_limit = read(&make_pairs(9, "w"));
+    let over_limit = read(&make_posts(6));
     let readings = gh_readings(over_limit.commands[0].args());
     assert!(readings.is_too_many());
     // TooMany still yields the original slice so callers keep today's refusal reason.
     assert_eq!(readings.iter().count(), 1);
+
+    // The `api` limit check inside the loop is reachable after post groups fill the budget.
+    const { assert!(4 * 8 == MAX_GH_READINGS) };
+    let issues = (1..=4)
+        .map(|i| format!("$A{i} issue"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let comments = (1..=8)
+        .map(|i| format!("$B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let full = read(&format!("gh {issues} {comments}"));
+    let readings = gh_readings(full.commands[0].args());
+    assert!(!readings.is_too_many());
+    assert_eq!(readings.iter().count(), 1 + MAX_GH_READINGS);
+    let plus_api = read(&format!("gh {issues} {comments} $C api"));
+    assert!(gh_readings(plus_api.commands[0].args()).is_too_many());
 
     let many_api = format!("gh{}", " $X api".repeat(MAX_GH_READINGS + 1));
     let many_api = read(&many_api);
@@ -1619,6 +1673,6 @@ fn gh_readings_bounds_branching_and_runs_in_linear_time() {
     let chain = read(&chain);
     let readings = gh_readings(chain.commands[0].args());
     assert!(!readings.is_too_many());
-    assert_eq!(readings.iter().count(), 3);
+    assert_eq!(readings.iter().count(), 2);
     clock.check("gh_readings 10_000 computed words");
 }

@@ -1353,11 +1353,28 @@ fn edge_forms_and_reading_limit_before_the_gh_command() {
             "gh issue --version x comment 1 --body 'Fixed in 2.1.0'",
             "gh issue comment --version x 1 --body 'Fixed in 2.1.0'",
         ),
+        (
+            "gh -cb --version pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb --version 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb \"$X\" pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb \"$X\" 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb $X pr 1 review --body 'Fixed in 2.1.0'",
+            "gh pr review -cb $X 1 --body 'Fixed in 2.1.0'",
+        ),
+        (
+            "gh -cb --version -c review pr 1 --body 'Fixed in 2.1.0'",
+            "gh pr review -cb --version -c 1 --body 'Fixed in 2.1.0'",
+        ),
     ] {
         let expected = desk.denial(first);
         assert!(!expected.is_empty(), "{first}");
         assert_eq!(desk.denial(before), expected, "{before}");
     }
+    desk.allows(&["gh -cb --version pr 1 review --body 'Thanks'"]);
     desk.refuses(
         "version `2.1.0`",
         &["gh issue --version comment 1 --body 'Fixed in 2.1.0'"],
@@ -1365,7 +1382,7 @@ fn edge_forms_and_reading_limit_before_the_gh_command() {
 }
 
 #[test]
-fn lone_dash_attached_short_options_and_reading_limit_before_the_gh_command() {
+fn lone_dash_and_attached_short_options_before_the_gh_command() {
     let desk = Desk::new();
 
     // A lone `-` is skipped without taking the next word.
@@ -1427,6 +1444,10 @@ fn lone_dash_attached_short_options_and_reading_limit_before_the_gh_command() {
             "gh --body \"$B\" issue comment 1",
             "gh issue comment --body \"$B\" 1",
         ),
+        (
+            "gh --body=$X 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment --body=$X 'Fixed in 2.1.0' 1",
+        ),
     ] {
         let expected = desk.denial(first);
         assert!(!expected.is_empty(), "{first}");
@@ -1437,23 +1458,51 @@ fn lone_dash_attached_short_options_and_reading_limit_before_the_gh_command() {
         "a word of the call is computed by the shell",
         &["gh --body=\"$B\" issue comment 1"],
     );
+}
 
-    // Readings are bounded: a call past the limit is refused without hanging or echoing arguments.
-    let under_limit = (1..=8)
+#[test]
+fn reading_limit_counts_only_gh_command_words() {
+    let desk = Desk::new();
+
+    // Non-command plain words do not trigger the reading limit; hostile neighbours stay refused.
+    let non_commands = (1..=9)
         .map(|i| format!("$A{i} w{i}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let over_limit = (1..=9)
-        .map(|i| format!("$A{i} w{i}"))
+    let helm_set = (1..=9)
+        .map(|i| format!("--set key{i} \"$V{i}\""))
         .collect::<Vec<_>>()
         .join(" ");
-    desk.allows(&[&format!("gh {under_limit}")]);
+    desk.allows(&[
+        &format!("gh {non_commands}"),
+        &format!("gh {non_commands} issue list"),
+        &format!("\"$BIN\" {helm_set} deploy"),
+    ]);
+    desk.refuses(
+        "computed by the shell",
+        &[
+            &format!("gh {non_commands} issue comment 1 --body 'Fixed in 2.1.0'"),
+            &format!("\"$BIN\" {helm_set} issue comment 1 --body 'Fixed in 2.1.0'"),
+        ],
+    );
+    desk.refuses(
+        "version `2.1.0`",
+        &[&format!(
+            "\"$BIN\" {helm_set} deploy; gh issue comment 1 --body 'Fixed in 2.1.0'"
+        )],
+    );
+
+    // Readings are bounded when parsed `gh` command words repeat past the limit.
+    let over_posts = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
     desk.refuses_matching(
         &["Claims gate refused", "subcommand first"],
-        &["$A1", "w1", "check-claims"],
+        &["$A1", "check-claims"],
         &[
-            &format!("gh {over_limit}"),
-            &format!("gh {over_limit} issue comment 1 --body 'Fixed in 2.1.0'"),
+            &format!("gh {over_posts}"),
+            &format!("gh {over_posts} 1 --body 'Fixed in 2.1.0'"),
         ],
     );
     let many_computed = (1..=30)
