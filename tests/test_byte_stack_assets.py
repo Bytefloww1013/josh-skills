@@ -584,9 +584,11 @@ class AssetTests(unittest.TestCase):
                     "it may belong to another agent. For your own server:",
                     "1. Start it on a free port, not the project's default. Record the PID or container ID that the start "
                     "itself gives you, never one that you looked up by port or name.",
-                    "2. Before the first request, confirm that every listener on that port is that process, a descendant of "
-                    "it, or that container. A matching working directory isn't proof, because another agent may work in the "
-                    "same checkout.",
+                    "2. Point each test tool, and each proxy in your server, at your own servers or at one that this brief "
+                    "names, not at the project's default ports. Before the first request, confirm that every listener on each "
+                    "port that the request is sent or forwarded to is a process you recorded, a descendant of one, or a "
+                    "container you recorded. Only a server that this brief names needs no such check. A matching working "
+                    "directory isn't proof, because another agent may work in the same checkout.",
                     "3. If the port is taken or a listener isn't yours, stop the server you just started and start it again "
                     "on another free port. If you can't confirm that every listener is yours, or the project can't run on "
                     "another port, send no request and report the gap.",
