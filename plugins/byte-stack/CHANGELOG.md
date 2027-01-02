@@ -2,6 +2,14 @@
 
 Each version lists user-visible changes to Byte Stack, newest first.
 
+## 1.13.1
+
+- Cover text-search counts in the explain-the-number card. <!-- #312 -->
+
+## 1.13.0
+
+- Check a review fix for the same fault elsewhere. <!-- #309 -->
+
 ## 1.12.0
 
 - Ask implementors to try the error, empty, retry and concurrent paths. <!-- #307 -->
