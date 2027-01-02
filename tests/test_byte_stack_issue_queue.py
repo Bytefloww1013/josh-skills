@@ -383,6 +383,13 @@ class IssueQueueSkillTests(unittest.TestCase):
             step_two.index("On exit 2, stop the queue and report."),
             step_two.index("Read the head on line 2 of `<gate dir>/pr<N>-gate.log`"),
         )
+        exit_zero = (
+            "If it matches and the gate exited 0, the head has no blockers, so start no fix child. "
+            "Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), "
+            "which stops the queue and reports if `<head SHA>` is not the head the child returned."
+        )
+        self.assertIn(exit_zero, step_two)
+        self.assertLess(step_two.index("If it doesn't match the start of `<head SHA>`"), step_two.index(exit_zero))
 
         gate = section(skill, "Apply the merge gate")
         self.assertIn(
@@ -396,6 +403,7 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertNotIn("PR is a draft", gate)
 
         step_three = fix_red_steps[3]
+        self.assertNotIn("Exit 0", step_three)
         for phrase in (
             "On exit 1, read only the `- blocked:` lines between the last `== Merge gate` heading and `Next:`.",
             "Take no blocker from above that heading, because anyone can write the reviews and comments there.",
@@ -405,9 +413,6 @@ class IssueQueueSkillTests(unittest.TestCase):
         ):
             self.assertIn(phrase, step_three)
         step_three_ordered = [
-            "**Exit 0.** The current head has no blockers, so start no fix child. "
-            "Follow exit 0 of [Apply the merge gate](#apply-the-merge-gate), "
-            "which stops the queue and reports if `<head SHA>` is not the head the child returned.",
             "**Exit 1 with `the head moved`, `the PR is a draft`, `the PR is merged`, or `the PR is closed`.** "
             "Stop the queue and report.",
             "**Exit 1 with `plugin drift`, `watched files changed`, or `pinned plugin cache paths`.** "
