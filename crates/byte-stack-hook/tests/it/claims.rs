@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use byte_stack_core::proc::{Call, Runner};
+use byte_stack_hook::{Hook, Reply};
 use serde_json::json;
 
 use crate::common::{World, run_hook};
@@ -83,6 +85,27 @@ impl Desk {
             let answer = self.world.bash(&self.fill(command));
             assert!(answer.is_silent(), "{command}\n{answer:?}");
         }
+    }
+
+    /// Runs `command` through a mocked runner with `answers` passing outputs queued, returning the
+    /// reply and every program call that the hook made.
+    fn bash_mocked(&self, command: &str, answers: usize) -> (Reply, Vec<Call>) {
+        let (runner, mock) = Runner::new_mocked();
+        for _ in 0..answers {
+            mock.output(0, "", "");
+        }
+        let mut env = self.world.env().clone();
+        env.entry("CLAUDE_PROJECT_DIR".into())
+            .or_insert_with(|| self.world.project.clone().into());
+        let data = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "shell",
+            "cwd": self.world.project,
+            "tool_name": "Bash",
+            "tool_input": {"command": self.fill(command)},
+        });
+        let reply = Hook::new(runner, env).run(data.to_string().as_bytes());
+        (reply, mock.calls())
     }
 }
 
@@ -1385,6 +1408,30 @@ fn edge_forms_and_reading_limit_before_the_gh_command() {
 }
 
 #[test]
+fn computed_option_name_before_the_gh_command_is_refused() {
+    let desk = Desk::new();
+
+    // A `--name=...` word whose `=` sits inside a shell substitution is not a literal option name,
+    // while a literal long option with a computed value stays allowed for reads.
+    desk.allows(&["gh --repo=\"$REPO\" issue list"]);
+    let expected = desk.denial("gh issue comment \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' 1");
+    assert_ne!(expected, "");
+    for (before, first) in [
+        (
+            "gh \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment \"--$(x=body; echo $x)\" 'Fixed in 2.1.0' 1",
+        ),
+        (
+            "gh \"--`x=body; printf body`\" 'Fixed in 2.1.0' issue comment 1",
+            "gh issue comment \"--`x=body; printf body`\" 'Fixed in 2.1.0' 1",
+        ),
+    ] {
+        assert_eq!(desk.denial(first), expected, "{first}");
+        assert_eq!(desk.denial(before), expected, "{before}");
+    }
+}
+
+#[test]
 fn lone_dash_and_attached_short_options_before_the_gh_command() {
     let desk = Desk::new();
 
@@ -1517,5 +1564,130 @@ fn reading_limit_counts_only_gh_command_words() {
         &[&format!(
             "gh {many_computed} issue comment 1 --body 'Fixed in 2.1.0'"
         )],
+    );
+}
+
+#[test]
+fn equal_parsed_readings_run_claims_checks_once_per_command() {
+    let desk = Desk::with_claims();
+    desk.world.write_json(
+        "facts.json",
+        &json!({"body": "Ships 2.1.0, set at src/lib.rs:2.\n"}),
+    );
+    desk.world.write("facts.json.claims", CLAIMS);
+
+    let grep_calls = |calls: &[Call]| {
+        calls
+            .iter()
+            .filter(|call| call.program() == "git" && call.args().iter().any(|arg| arg == "grep"))
+            .count()
+    };
+
+    // Options before the command give two readings that parse to the same post or `gh api` call.
+    // Each command runs its CHECK once, not twice.
+    for command in [
+        "gh -R o/r pr create --title T --body-file {B}",
+        "gh pr -R o/r create --title T --body-file {B}",
+        "gh --repo o/r pr create --title T --body-file {B}",
+        "gh -R \"$REPO\" pr comment 1 --body-file {B}",
+        "gh -R o/r issue comment 1 --body-file {B}",
+        "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
+        "gh --method POST api repos/o/r/issues --input '{H}/facts.json'",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert!(
+            reply.stdout.is_empty() && reply.stderr.is_empty() && reply.code == 0,
+            "{command}\n{reply:?}"
+        );
+        assert_eq!(grep_calls(&calls), 1, "{command}\n{calls:?}");
+    }
+
+    // A second command in the same line that repeats the post is still checked for itself.
+    for command in [
+        "gh -R o/r pr create --title T --body-file {B}; gh -R o/r pr create --title T --body-file {B}",
+        "gh --method POST api repos/o/r/issues/1/comments -F body=@{B}; gh --method POST api repos/o/r/issues/1/comments -F body=@{B}",
+    ] {
+        let (reply, calls) = desk.bash_mocked(command, 20);
+        assert!(
+            reply.stdout.is_empty() && reply.stderr.is_empty() && reply.code == 0,
+            "{command}\n{reply:?}"
+        );
+        assert_eq!(grep_calls(&calls), 2, "{command}\n{calls:?}");
+    }
+
+    // Two readings of one command that differ in any part are both checked: here the first passes
+    // the claims check and the reordered reading refuses `-R"$REPO"` as an unsure flag.
+    let (reply, calls) = desk.bash_mocked("gh -R\"$REPO\" pr comment 1 --body-file {B}", 20);
+    assert_eq!(grep_calls(&calls), 1, "{calls:?}");
+    assert!(reply.stdout.contains("computed by the shell"), "{reply:?}");
+}
+
+#[test]
+fn computed_program_name_refusals_explain_why_the_hook_reads_them_as_gh() {
+    let desk = Desk::new();
+    let note = "the shell computes the program's name, so the hook reads the call as `gh`. \
+        If the call runs another program, write the program's name out to let the call pass.";
+    let over_posts = (1..=6)
+        .map(|i| format!("$A{i} issue $B{i} comment"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    // Refused `gh api` call: the added reason sits at the end, and writing the program name out passes.
+    let pytest_denial = desk.denial("\"$PYTHON\" -m pytest api");
+    assert!(
+        pytest_denial.contains("the hook doesn't know an option"),
+        "{pytest_denial}"
+    );
+    assert!(
+        pytest_denial.ends_with(&format!("\n- {note}")),
+        "{pytest_denial}"
+    );
+    assert!(
+        !pytest_denial.contains("$PYTHON") && !pytest_denial.contains("check-claims"),
+        "{pytest_denial}"
+    );
+    desk.allows(&["python3 -m pytest api", "pytest api"]);
+
+    // Refused post: the added reason sits as the last reason before the claims guide.
+    let post_denial = desk.denial("\"$GH\" issue comment 1 --body 'Fixed in 2.1.0'");
+    let literal_post = desk.denial("gh issue comment 1 --body 'Fixed in 2.1.0'");
+    assert!(
+        post_denial.contains("version `2.1.0`") && post_denial.contains("check-claims"),
+        "{post_denial}"
+    );
+    assert!(
+        post_denial.contains(&format!("\n- {note}\nRun `sh ")),
+        "{post_denial}"
+    );
+    assert!(!post_denial.contains("$GH"), "{post_denial}");
+    assert!(!literal_post.contains(note), "{literal_post}");
+
+    // Refused past the reading limit: the added reason sits at the end.
+    let limit_denial = desk.denial(&format!("\"$BIN\" {over_posts}"));
+    assert!(
+        limit_denial.contains("too many computed words")
+            && limit_denial.contains("subcommand first"),
+        "{limit_denial}"
+    );
+    assert!(
+        limit_denial.ends_with(&format!("\n- {note}")),
+        "{limit_denial}"
+    );
+    assert!(
+        !limit_denial.contains("$BIN") && !limit_denial.contains("check-claims"),
+        "{limit_denial}"
+    );
+
+    // Refusals for a literal `gh` (including a full path or a variable with a literal value) omit the note.
+    desk.refuses_matching(
+        &["Claims gate refused"],
+        &[note],
+        &[
+            "gh api --new-option user",
+            "gh issue comment 1 --body 'Fixed in 2.1.0'",
+            "/usr/bin/gh issue comment 1 --body 'Fixed in 2.1.0'",
+            "G=gh; $G issue comment 1 --body 'Fixed in 2.1.0'",
+            &format!("gh {over_posts}"),
+        ],
     );
 }

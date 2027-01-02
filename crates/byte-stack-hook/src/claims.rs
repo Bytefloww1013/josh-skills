@@ -71,6 +71,10 @@ const ALSO_REST: &str = "the hook can't tell the endpoint, so it checks the call
 const TOO_MANY_READINGS: &str = "too many computed words stand before the `gh` command, so the hook can't tell \
     which command runs. Put the `gh` subcommand first, before its options, and quote option values";
 
+/// Added when the shell computes the program's name, so an agent calling another program knows how to make it pass.
+const COMPUTED_PROGRAM: &str = "the shell computes the program's name, so the hook reads the call as `gh`. \
+    If the call runs another program, write the program's name out to let the call pass.";
+
 /// Why a post is refused, one line for each reason.
 type Refused = Vec<String>;
 
@@ -139,39 +143,19 @@ fn check(context: &Context<'_>, command: &Command<'_>) -> Result<(), Refusal> {
     };
     for (at, one) in analysis.commands.iter().enumerate() {
         // A program that only the shell knows can be `gh` too.
-        let is_gh = one.name() == Some("gh")
-            || one
-                .argv
-                .first()
-                .is_some_and(|program| program.known().is_none());
-        if !is_gh {
+        let is_computed_program = one
+            .argv
+            .first()
+            .is_some_and(|program| program.known().is_none());
+        if one.name() != Some("gh") && !is_computed_program {
             continue;
         }
-        let readings = gh_readings(one.args());
-        for args in readings.iter() {
-            if let Some(post) = parse_gh_post(args).filter(GhPost::posts) {
-                gate.post(at, one, &post).map_err(|reasons| Refusal {
-                    label: post.command,
-                    reasons,
-                    with_guide: true,
-                })?;
-            } else if let Some(call) = parse_gh_api(args).filter(GhApiCommand::is_write) {
-                // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
-                let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
-                gate.api(at, one, &call).map_err(|reasons| Refusal {
-                    label: "api",
-                    reasons,
-                    with_guide,
-                })?;
+        gate.command(at, one).map_err(|mut refusal| {
+            if is_computed_program {
+                refusal.reasons.push(COMPUTED_PROGRAM.to_owned());
             }
-        }
-        if readings.is_too_many() {
-            return Err(Refusal {
-                label: "post",
-                reasons: vec![TOO_MANY_READINGS.to_owned()],
-                with_guide: false,
-            });
-        }
+            refusal
+        })?;
     }
     if !analysis.complete && mentions_post(command.text) {
         return refuse_unread();
@@ -214,6 +198,46 @@ struct Gate<'a> {
 }
 
 impl Gate<'_> {
+    /// Checks every reading of one `gh` (or computed-program) command.
+    fn command(&self, at: usize, one: &SimpleCommand) -> Result<(), Refusal> {
+        let readings = gh_readings(one.args());
+        // Two readings often give the same post. Its checks can take minutes, so each post is checked once.
+        let (mut posts, mut calls) = (Vec::new(), Vec::new());
+        for args in readings.iter() {
+            if let Some(post) = parse_gh_post(args).filter(GhPost::posts) {
+                if posts.contains(&post) {
+                    continue;
+                }
+                self.post(at, one, &post).map_err(|reasons| Refusal {
+                    label: post.command,
+                    reasons,
+                    with_guide: true,
+                })?;
+                posts.push(post);
+            } else if let Some(call) = parse_gh_api(args).filter(GhApiCommand::is_write) {
+                if calls.contains(&call) {
+                    continue;
+                }
+                // `api` refuses an unknown option first and any other unsure call next, each with its own fixed text.
+                let with_guide = !call.unknown_option && (!call.unsure || call.shows_write());
+                self.api(at, one, &call).map_err(|reasons| Refusal {
+                    label: "api",
+                    reasons,
+                    with_guide,
+                })?;
+                calls.push(call);
+            }
+        }
+        if readings.is_too_many() {
+            return Err(Refusal {
+                label: "post",
+                reasons: vec![TOO_MANY_READINGS.to_owned()],
+                with_guide: false,
+            });
+        }
+        Ok(())
+    }
+
     /// Checks one `gh issue` or `gh pr` post.
     fn post(&self, at: usize, command: &SimpleCommand, post: &GhPost) -> Result<(), Refused> {
         if post.unsure {
