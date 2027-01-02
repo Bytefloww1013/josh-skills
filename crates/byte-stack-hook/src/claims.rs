@@ -56,11 +56,12 @@ const UNKNOWN_API_OPTION: &str = "the hook doesn't know an option of this call, 
 
 /// Fixed refusal for `gh api` calls with a word the shell can split or hide. Shared by REST and GraphQL.
 const UNSURE_API: &str = "a part of the call is computed by the shell and can add a flag, so the hook can't read it. \
-    Write each option out, with its value as a separate word: `--header \"$VALUE\"`. Put double quotes around the \
-    endpoint, a header value or any other value that holds a variable, a command substitution, `*`, `?`, `[` or \
-    `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`. For any other expansion, such as `$1`, \
-    `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain variable first, and one more for each command \
-    substitution or `$((...))` inside it: `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
+    Write a switch such as `--silent` without a value, and any other option with its value as a separate word: \
+    `--header \"$VALUE\"`. Put double quotes around the endpoint, a header value or any other value that holds a \
+    variable, a command substitution, `*`, `?`, `[` or `{a,b}`. Inside the quotes, use only `$NAME`, `${NAME}` or \
+    `$(command)`. For any other expansion, such as `$1`, `${NAME:-x}`, `${NAME%.git}` or `$((N + 1))`, set a plain \
+    variable first, and one more for each command substitution or `$((...))` inside it: \
+    `D=$(git rev-parse HEAD); N=${SHA:-$D}; gh api \"repos/o/r/commits/$N\"`.";
 
 /// Names the way out for a GraphQL call that the gate also checks as a REST post.
 const ALSO_REST: &str = "the hook can't tell the endpoint, so it checks the call as a REST post too. For a GraphQL call, \

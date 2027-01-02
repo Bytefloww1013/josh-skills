@@ -656,7 +656,8 @@ fn unquoted_gh_api_refusal_tells_agent_to_quote_without_claims_for_reads() {
     // Whole sentences, because single words survive an edit that reverses the advice.
     let quoting = [
         "a part of the call is computed by the shell and can add a flag, so the hook can't read it.",
-        "Write each option out, with its value as a separate word: `--header \"$VALUE\"`.",
+        "Write a switch such as `--silent` without a value, and any other option with its value as a separate word: \
+         `--header \"$VALUE\"`.",
         "Put double quotes around the endpoint, a header value or any other value that holds a variable, a command \
          substitution, `*`, `?`, `[` or `{a,b}`.",
         "Inside the quotes, use only `$NAME`, `${NAME}` or `$(command)`.",
