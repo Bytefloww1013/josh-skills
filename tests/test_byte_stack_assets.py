@@ -487,6 +487,24 @@ class AssetTests(unittest.TestCase):
         self.assertIn("reuse its worktree", text)
         self.assertIn("new checkout", text)
 
+    def test_explain_the_number_card_covers_text_search_counts(self):
+        text = (SKILLS / "bmode/references/principles/principle-explain-the-number.md").read_text(encoding="utf-8")
+        _, frontmatter, body = text.split("---\n", 2)
+        # Whole phrases, because single words such as "count" survive an edit that reverses the rule.
+        self.assertIn("before you trust, report, or act on a number you measured or counted", frontmatter)
+        self.assertIn("or a count from a text search", frontmatter)
+        for phrase in (
+            "For a count from a text search, include the pattern and the scope searched.",
+            "For a performance number, run the before and the after with the same command, data, machine, and runtime version",
+            "For an eval result, ask the same of the trials",
+            "For a count from a text search, widen the pattern once and read what it newly matches before you report it.",
+            "when the evidence behind a measured number has no run count, no spread, or no named limiter",
+            "you skipped this when you reported the count without widening the pattern once and reading the new matches",
+        ):
+            self.assertIn(phrase, body)
+        investigation = (SKILLS / "bmode/playbooks/investigation.md").read_text(encoding="utf-8").split("---\n", 2)[2]
+        self.assertIn("Before you report a number or a count, apply `principle-explain-the-number`.", investigation)
+
     def test_every_brief_tells_delegates_to_write_rerunnable_probes(self):
         rule = "takes the checkout path as its first argument"
         common = {"TASK_ID": "fixture", "RUN_DIR": str(self.temp), "REPO_ROOT": str(self.repo), "EXTRA_CONSTRAINTS": "none"}
@@ -1377,11 +1395,17 @@ class ExpandPlaybookTests(unittest.TestCase):
         out_md, _ = self.run_assets(resolver, "expand", "playbooks", "refactoring.md", "--strict")
         self.assertEqual(out_md, out)
 
-        # Investigation declares only its read-only skills.
+        # Investigation declares its read-only skill and number-check principle.
         inv_out, _ = self.run_assets(resolver, "expand", "playbooks", "investigation")
         inv_rows = [line.split("\t") for line in inv_out.splitlines()[1:]]
-        declared_refs = {row[1] for row in inv_rows}
-        self.assertEqual(declared_refs, {"unslop"})
+        inv_by_ref = {row[1]: row for row in inv_rows}
+        self.assertEqual(set(inv_by_ref), {"unslop", "principle-explain-the-number"})
+        self.assertEqual(inv_by_ref["principle-explain-the-number"][0], "principles")
+        self.assertEqual(inv_by_ref["principle-explain-the-number"][2], "installed")
+        self.assertEqual(
+            Path(inv_by_ref["principle-explain-the-number"][3]),
+            SKILLS / "bmode/references/principles/principle-explain-the-number.md",
+        )
 
     def test_expand_selective_install_fallback_and_strict_failure(self):
         resolver = self.selective / "bin/launch.sh"
