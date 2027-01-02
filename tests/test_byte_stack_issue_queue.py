@@ -137,7 +137,8 @@ class IssueQueueSkillTests(unittest.TestCase):
         self.assertRegex(
             fix,
             r"(?m)^4\. Run `git fetch origin`, then do step 6 to review the new head\. "
-            r"From here on, `<base SHA>` is the output of `git merge-base origin/<base branch> HEAD`, ",
+            r"From here on, `<base SHA>` is the output of `git merge-base origin/<base branch> HEAD`, "
+            r"where `<base branch>` is the PR's `baseRefName`\.",
         )
 
     def test_child_brief_guards_every_home_repo_path(self):
