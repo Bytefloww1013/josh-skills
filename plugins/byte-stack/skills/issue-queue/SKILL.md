@@ -122,7 +122,7 @@ Stop the queue, keep the ledger, and report to the user in each of these cases:
 - A blocker stays unresolved, such as a failed drift check or a review finding that a fix child could not fix or answer.
 - A PR is still red after two fix attempts. Report the raw CI logs of the failed checks. Under T3, get them from `ci_logs`. Otherwise, get each failed `<run id>` with `gh run list --repo <owner/name> --commit <head SHA> --status failure --json databaseId --jq '.[].databaseId'` and run `gh run view --repo <owner/name> <run id> --log-failed`.
 
-A stopped queue starts no further child. A stop skips step 10 of the loop, so write the current issue's result line to the ledger before you report. Include the path of each worktree that the queue made for that issue, including its newest child's worktree if one ran.
+A stopped queue starts no further child. A stop skips step 10 of the loop, so write the current issue's result line to the ledger before you report. Include the path of each worktree that the queue made for that issue, including the newest child's worktree if that folder exists.
 
 Report the ledger, the stop reason, each open PR, and any earlier work found for skipped issues. Name each worktree that the queue made so the user can find what a child left there. Tell the user to finish or remove any earlier work outside the queue.
 
