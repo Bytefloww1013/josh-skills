@@ -277,7 +277,7 @@ class IssueQueueSkillTests(unittest.TestCase):
 
         self.assertIn('skip steps 1 to 3 of "Do the issue"', fix.split("\n1. ", 1)[0])
         self.assertIn("git switch --detach <head SHA>", steps[1])
-        self.assertIn("git merge --no-edit origin/<base branch>", steps[2])
+        self.assertIn("git merge --no-ff --no-edit origin/<base branch>", steps[2])
         self.assertIn("commit any uncommitted fix or resolved merge", steps[3])
         self.assertIn("review the new head", steps[4])
         self.assertIn("Post neither the PR body nor any review-thread reply yet.", steps[5])
@@ -473,7 +473,7 @@ class IssueQueueSkillTests(unittest.TestCase):
         step_two = fix_steps[2]
         self.assertIn(
             "For a merge conflict or a branch behind its base, merge with "
-            "`git merge --no-edit origin/<base branch>` before you fix any other blocker, and never rebase.",
+            "`git merge --no-ff --no-edit origin/<base branch>` before you fix any other blocker, and never rebase.",
             step_two,
         )
         for removed in ("Before you create a new file", "git commit-tree", "git ls-files"):
@@ -793,6 +793,8 @@ class IssueQueueSkillTests(unittest.TestCase):
                     run_git(seed, "push", "-q", "origin", "main")
 
                     run_git(root, "clone", "-q", str(remote), str(clone))
+                    # A user can have this set. The base merge has to work with it too.
+                    run_git(clone, "config", "merge.ff", "only")
                     run_git(clone, "worktree", "add", "-q", "-b", branch, str(old_wt), "origin/main")
 
                     # Initial PR commit pushed from old_wt, then every kind of leftover work left there.
