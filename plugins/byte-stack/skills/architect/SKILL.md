@@ -89,7 +89,7 @@ Stop and present the result, unless the invoker asked you to build it (then go o
 - What was revised in the winner and what it took over from the loser.
 - The fitness functions the decision review proposed.
 - The open questions and the decision's ADR, with status Proposed. A Type 1 (one-way door, hard to reverse) decision needs a named person to accept it.
-- The paths to `final-plan.md`, `decision.md`, both plans and both reviews.
+- The paths to `final-plan.md`, `brief.md`, `decision.md`, both plans and both reviews.
 - The first implementation step.
 
 When you compared the plans yourself (Fallback 2 in [references/review-and-pick.md](references/review-and-pick.md)), the run has no review reports, `decision.md`, fitness functions or ADR. Report these items instead:
@@ -97,7 +97,7 @@ When you compared the plans yourself (Fallback 2 in [references/review-and-pick.
 - The chosen plan and the one reason that decided it, from **Selection** in `final-plan.md`.
 - A table of both plans' red-flag and boundary-crossing counts.
 - The open questions and risks.
-- The paths to `final-plan.md` and both plans.
+- The paths to `final-plan.md`, `brief.md` and both plans.
 - The first implementation step.
 
 When there is an ADR, it stays inline in `decision.md`. Write it into the repo's ADR folder only when the invoker says to, or when a calling skill's rules say where it goes.

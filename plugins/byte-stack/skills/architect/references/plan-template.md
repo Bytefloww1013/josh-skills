@@ -6,11 +6,11 @@ An arch-skills reviewer reads only the plan and `brief.md`, so refer to `brief.m
 
 ## Direction
 
-*One or two sentences: the direction this plan commits to from `brief.md`, and the load-bearing decision that follows from it.*
+*One or two sentences: the direction from `brief.md` that this plan commits to, and the load-bearing decision that follows from it.*
 
 ## Problem
 
-*One paragraph. Refer to `brief.md` instead of repeating its problem statement or constraint list. State what makes the shape non-obvious and which constraints from `brief.md` the design must honor.*
+*One paragraph. Refer to `brief.md` instead of repeating its problem statement or constraint list. State what makes the shape non-obvious, and name the constraints that decide the shape.*
 
 ## Usage (caller's view)
 

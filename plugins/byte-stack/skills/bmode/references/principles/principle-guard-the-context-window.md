@@ -17,7 +17,7 @@ Treat the context window as a budget. Spend the main thread's context on decisio
 - **Keep reasoning proportionate.** Routine steps don't need long reasoning.
 - **Keep mod and plugin development in its own session.** Each reload re-adds the skill list.
 - **Cap each subagent.** Give every brief a file and turn limit. A subagent with no cap spends tokens with nothing to show for it.
-- **Run a queue in fresh children.** A coordinator keeps the queue and one result line per issue, runs each issue in its own fresh child (see [issue-queue](../../../issue-queue/SKILL.md)) and reads each report's `## Summary` with `bmode`'s `byte-stack check-report --summary`, not the whole file. In Claude Code the handoff guard caps Bash output at 8 KB.
+- **Run a queue in fresh children.** A coordinator keeps the queue and one result line per issue, runs each issue in its own fresh child (see [issue-queue](../../../issue-queue/SKILL.md)) and reads each report's `## Summary` with `bmode`'s `byte-stack check-report --summary <report.md>`, not the whole file. In Claude Code the handoff guard caps Bash output at 8 KB.
 - **Hand off before overflow.** When the window nears its limit, write a handoff and continue fresh, rather than let compaction drop detail you needed.
 
 **The test:** for each large block in your context, can you name the decision it fed? If not, it belonged in a subagent.
