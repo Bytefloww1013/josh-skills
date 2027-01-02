@@ -966,9 +966,21 @@ class ScanCliSyntheticTests(unittest.TestCase):
 
         self.cfg = json.loads((PERF_DIR / "config.json").read_text(encoding="utf-8"))
         self.cfg_sha = base_mod.file_sha256(PERF_DIR / "config.json")
+        # scan.py reads the host's facts too, so the readers themselves give fixed ones. Only the fake hyperfine runs.
+        host = mock.patch.multiple(
+            fp_mod,
+            read_cpu_model=lambda: "Test CPU",
+            read_core_count=lambda: 8,
+            read_governor=lambda: "performance",
+            read_kernel_major=lambda: "6",
+            read_python_version=lambda: "3.12.0",
+            read_rust_tool_version=lambda tool: "1.89.0",
+        )
+        host.start()
+        self.addCleanup(host.stop)
         self.fp_hash, self.fp_facts = fp_mod.host_fingerprint(hyperfine_bin=str(self.fake_hf))
 
-        # Write a valid calibration.json matching this host's fingerprint & config_sha256.
+        # Write a valid calibration.json matching that fingerprint & config_sha256.
         anchors = {
             b["id"]: {
                 "L": {"g": 0.015, "k": 0.120, "p50": 0.030, "p95": 0.030},
